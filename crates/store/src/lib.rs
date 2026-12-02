@@ -535,27 +535,40 @@ impl Store for UnimplementedStore {
 }
 
 /// Compute the canonical hash for an audit event (includes `prev_hash`).
+/// Uses the same canonical payload serialization as
+/// [`scopegate_core::audit::AuditEntry::canonical_payload`] so that
+/// store-computed hashes are consistent with core chain verification.
+/// Seq is 0-based to match core's `AuditEntry.seq` adjustment (store seq starts at 1).
 pub fn compute_audit_hash(ev: &AuditEvent) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(ev.seq.to_be_bytes());
-    h.update(ev.ts.as_bytes());
-    h.update([0]);
-    h.update(ev.task_id.as_deref().unwrap_or("").as_bytes());
-    h.update([0]);
-    h.update(ev.tool.as_deref().unwrap_or("").as_bytes());
-    h.update([0]);
-    h.update(ev.decision.as_bytes());
-    h.update([0]);
-    h.update(ev.reason.as_deref().unwrap_or("").as_bytes());
-    h.update([0]);
-    h.update(ev.args_digest.as_deref().unwrap_or("").as_bytes());
-    h.update([0]);
-    h.update(ev.result_digest.as_deref().unwrap_or("").as_bytes());
-    h.update([0]);
-    if let Some(p) = &ev.prev_hash {
-        h.update(p);
-    }
-    h.finalize().to_vec()
+    let core_seq = ev.seq.saturating_sub(1);
+    let mut payload = String::new();
+    payload.push_str(&format!("seq={}", core_seq));
+    payload.push_str(&format!("\nts={}", ev.ts));
+    payload.push_str(&format!(
+        "\ntask_id={}",
+        ev.task_id.as_deref().unwrap_or("")
+    ));
+    payload.push_str(&format!("\ntool={}", ev.tool.as_deref().unwrap_or("")));
+    payload.push_str(&format!("\ndecision={}", ev.decision));
+    payload.push_str(&format!("\nreason={}", ev.reason.as_deref().unwrap_or("")));
+    payload.push_str(&format!(
+        "\nargs_digest={}",
+        ev.args_digest.as_deref().unwrap_or("")
+    ));
+    payload.push_str(&format!(
+        "\nresult_digest={}",
+        ev.result_digest.as_deref().unwrap_or("")
+    ));
+    payload.push_str(&format!(
+        "\nprev_hash={}",
+        ev.prev_hash
+            .as_deref()
+            .map(hex::encode)
+            .unwrap_or_else(|| "genesis".to_string())
+    ));
+    let mut hasher = Sha256::new();
+    Digest::update(&mut hasher, payload.as_bytes());
+    Digest::finalize(hasher).to_vec()
 }
 
 /// Verify a sequence of audit events as an ordered hash chain.

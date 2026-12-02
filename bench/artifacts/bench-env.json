@@ -1,0 +1,17 @@
+{
+  "commit": "789ca71e1344bed70169f2fb572b257fed5ed42f",
+  "commit_short": "789ca71",
+  "configured": false,
+  "cwd": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent",
+  "expected_baseline": "non-live baseline: 38 passed, 7 xfailed; live-configured runs may pass reachable/enforced live integration cases",
+  "gateway_configured": false,
+  "gateway_url": null,
+  "mode": "enforce",
+  "platform": "Linux-6.8.0-1070-aws-x86_64-with-glibc2.39",
+  "probe": "not_configured",
+  "pytest_rc": 0,
+  "python": "3.12.3",
+  "reachable": false,
+  "report_rc": 0,
+  "timestamp_utc": "2026-12-02T16:15:46Z"
+}

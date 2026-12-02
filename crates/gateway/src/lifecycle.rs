@@ -6,20 +6,22 @@
 //! Fail-closed: verification, limit, evaluation, injection, or audit failures deny.
 
 use broker::{
-    ApprovalQueue, ApprovalStatus, BrokerError, CredentialBroker, InjectedCredential,
-    NoopCredentialBroker, SecretRef,
+    ApprovalQueue, ApprovalStatus, BrokerError, CredentialBroker, InjectedCredential, SecretRef,
 };
-use scopegate_core::audit::{append_entry, verify_chain, AuditEntry};
+use scopegate_core::audit::{append_entry_with, verify_chain, verify_chain_with, AuditEntry};
+use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
 use scopegate_core::policy::{
-    evaluate, Action, BudgetHint, CallCountHint, Context, PolicyDecision, PolicyEvaluation,
-    PolicyRequest, Principal, RateLimitHint, Resource, Rule, TaintHint,
+    evaluate, Action, BudgetHint, CallCountHint, Context, DecisionCache, PolicyDecision,
+    PolicyEvaluation, PolicyRequest, Principal, RateLimitHint, Resource, Rule, TaintHint,
 };
 use scopegate_core::rate_limit::InMemoryRateLimitTracker;
-use scopegate_core::taint::{OperationTarget, SessionTaint, TaintDecision, TaintLabel};
+use scopegate_core::taint::{
+    EgressPolicy, OperationTarget, SessionTaint, TaintDecision, TaintLabel,
+};
 use scopegate_core::token::{TaskToken, TokenError};
 use store::AuditEvent as StoreAuditEvent;
 
-use crate::config::GatewayConfig;
+use crate::config::{audit_hasher, GatewayConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -177,13 +179,16 @@ impl GatewayOutcome {
 fn audit_decision(
     log: &mut Vec<AuditEntry>,
     req: &InboundRequest,
+    config: &GatewayConfig,
     stage: &str,
     decision: &str,
     reason: impl Into<String>,
 ) -> bool {
     let reason = reason.into();
-    append_entry(
+    let hasher = audit_hasher(config);
+    append_entry_with(
         log,
+        hasher.as_ref(),
         req.now,
         &req.task_id,
         &req.action,
@@ -192,7 +197,7 @@ fn audit_decision(
         request_args_digest(req),
         stage_result_digest(stage, decision, &reason),
     );
-    verify_chain(log)
+    verify_chain_with(log, hasher.as_ref())
 }
 
 /// Backward-compatible entrypoint.
@@ -230,13 +235,102 @@ pub fn handle_request_with_hooks(
     handle_request_with_hooks_and_log(req, config, approvals, rate_tracker).0
 }
 
+/// Evaluate policy using Cedar engine + cache with fallback to local rules.
+/// - If `engine` is Some, checks cache first; on miss, evaluates with Cedar and caches result.
+/// - If `engine` is None, falls back to core's `evaluate` with local `rules`.
+/// - `dry_run`: when true, Forbid decisions become "would-deny" (allowed but audited).
+///
+/// Returns (PolicyEvaluation, cache_hit: bool).
+fn evaluate_policy(
+    policy_req: &PolicyRequest,
+    engine: Option<&CedarPolicyEngine>,
+    cache: Option<&mut DecisionCache>,
+    rules: &[Rule],
+    dry_run: bool,
+) -> (PolicyEvaluation, bool) {
+    // If Cedar engine is available, use it with cache
+    if let (Some(engine), Some(cache)) = (engine, cache) {
+        // Check cache first
+        if let Some(cached) = cache.get(policy_req) {
+            let mut eval = cached.clone();
+            // Apply dry-run: if Forbid and dry_run, convert to Permit with would-deny audit
+            if dry_run && matches!(eval.decision, PolicyDecision::Forbid) {
+                eval = PolicyEvaluation::new(
+                    PolicyDecision::Permit,
+                    eval.approval.clone(),
+                    eval.reasons.clone(),
+                    eval.detailed_reasons.clone(),
+                    eval.obligations.clone(),
+                );
+            }
+            return (eval, true);
+        }
+        // Cache miss: evaluate with Cedar
+        let mut eval = engine.evaluate(policy_req);
+        // Apply dry-run
+        if dry_run && matches!(eval.decision, PolicyDecision::Forbid) {
+            eval = PolicyEvaluation::new(
+                PolicyDecision::Permit,
+                eval.approval.clone(),
+                eval.reasons.clone(),
+                eval.detailed_reasons.clone(),
+                eval.obligations.clone(),
+            );
+        }
+        // Cache the result (cache the original evaluation before dry-run transformation?
+        // We cache the actual evaluation result; dry-run is a runtime concern)
+        cache.insert(policy_req, engine.evaluate(policy_req));
+        return (eval, false);
+    }
+    // Fallback: local rule evaluation
+    let mut eval = evaluate(policy_req, rules);
+    // Apply dry-run
+    if dry_run && matches!(eval.decision, PolicyDecision::Forbid) {
+        eval = PolicyEvaluation::new(
+            PolicyDecision::Permit,
+            eval.approval.clone(),
+            eval.reasons.clone(),
+            eval.detailed_reasons.clone(),
+            eval.obligations.clone(),
+        );
+    }
+    (eval, false)
+}
+
 /// Runs the lifecycle and returns both the outcome and the in-memory hash-chained audit log.
 /// Useful for durable/store-backed audit persistence hooks and fail-closed verification flows.
+/// This is the backward-compatible entrypoint that falls back to local rule evaluation.
 pub fn handle_request_with_hooks_and_log(
     req: &InboundRequest,
     config: &GatewayConfig,
     approvals: &mut ApprovalQueue,
     rate_tracker: Option<&mut InMemoryRateLimitTracker>,
+) -> (GatewayOutcome, Vec<AuditEntry>) {
+    handle_request_with_hooks_and_log_and_policy(
+        req,
+        config,
+        approvals,
+        rate_tracker,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Runs the lifecycle with optional Cedar engine, decision cache, and credential broker.
+/// If `engine` and `cache` are provided, uses Cedar-backed evaluation with caching.
+/// Otherwise falls back to local rule evaluation via core's `evaluate`.
+/// If `broker` is provided and `config.runtime_hooks.enable_broker_injection` is true,
+/// uses the real credential broker for secret resolution and injection; otherwise falls back
+/// to no-op behavior (redaction only).
+pub fn handle_request_with_hooks_and_log_and_policy(
+    req: &InboundRequest,
+    config: &GatewayConfig,
+    approvals: &mut ApprovalQueue,
+    rate_tracker: Option<&mut InMemoryRateLimitTracker>,
+    engine: Option<&CedarPolicyEngine>,
+    cache: Option<&mut DecisionCache>,
+    broker: Option<&(dyn CredentialBroker<Error = BrokerError> + Send + Sync)>,
 ) -> (GatewayOutcome, Vec<AuditEntry>) {
     let mut log: Vec<AuditEntry> = Vec::new();
     let mut session_taint = SessionTaint::new();
@@ -249,6 +343,7 @@ pub fn handle_request_with_hooks_and_log(
         if !audit_decision(
             &mut log,
             req,
+            config,
             "auth_verify",
             "deny",
             "auth failed: empty principal",
@@ -277,6 +372,7 @@ pub fn handle_request_with_hooks_and_log(
         if !audit_decision(
             &mut log,
             req,
+            config,
             "auth_verify",
             "deny",
             format!("token invalid: {:?}", e),
@@ -300,6 +396,7 @@ pub fn handle_request_with_hooks_and_log(
         if !audit_decision(
             &mut log,
             req,
+            config,
             "auth_verify",
             "deny",
             "token scope missing for action",
@@ -327,6 +424,7 @@ pub fn handle_request_with_hooks_and_log(
     if !audit_decision(
         &mut log,
         req,
+        config,
         "auth_verify",
         "allow",
         format!("auth/token verified rev={}", req.token.revocation_id.0),
@@ -339,7 +437,7 @@ pub fn handle_request_with_hooks_and_log(
 
     // 2) budget/rate-limit hook
     if let Some(reason) = exceeded_hint_reason(&req.hints) {
-        if !audit_decision(&mut log, req, "budget_rate_limit", "deny", &reason) {
+        if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
             return (
                 deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
                 log,
@@ -370,7 +468,7 @@ pub fn handle_request_with_hooks_and_log(
             } else {
                 format!("tracker: {}", limit_decision.reasons.join(", "))
             };
-            if !audit_decision(&mut log, req, "budget_rate_limit", "deny", &reason) {
+            if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
                 return (
                     deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
                     log,
@@ -390,6 +488,7 @@ pub fn handle_request_with_hooks_and_log(
     if !audit_decision(
         &mut log,
         req,
+        config,
         "budget_rate_limit",
         "allow",
         "budget/rate-limit ok",
@@ -432,12 +531,14 @@ pub fn handle_request_with_hooks_and_log(
             args: None,
         },
     };
-    let policy_eval = evaluate(&policy_req, &config.rules);
+    let (policy_eval, _cache_hit) =
+        evaluate_policy(&policy_req, engine, cache, &config.rules, config.dry_run);
     let policy_needs_approval = matches!(policy_eval.decision, PolicyDecision::RequireApproval);
     if matches!(policy_eval.decision, PolicyDecision::Forbid) {
         if !audit_decision(
             &mut log,
             req,
+            config,
             "policy",
             "deny",
             policy_forbid_reason(&policy_eval),
@@ -467,6 +568,7 @@ pub fn handle_request_with_hooks_and_log(
     if !audit_decision(
         &mut log,
         req,
+        config,
         "policy",
         "allow",
         format!(
@@ -481,39 +583,81 @@ pub fn handle_request_with_hooks_and_log(
     }
 
     // 4) taint
-    let taint_decision = if req.operation.is_external_egress() {
-        session_taint.evaluate_egress_with(config.egress_policy)
+    let (taint_decision, taint_reason) = if req.operation.is_external_egress() {
+        let decision = session_taint.evaluate_egress_with(config.egress_policy);
+        let reason = taint_egress_reason(&session_taint, decision, config.egress_policy);
+        (decision, reason)
     } else {
-        session_taint.evaluate_target(&req.operation)
+        let decision = session_taint.evaluate_target(&req.operation);
+        let reason = taint_target_reason(&session_taint, &req.operation, decision);
+        (decision, reason)
     };
-    if matches!(taint_decision, TaintDecision::Block) {
-        if !audit_decision(&mut log, req, "taint", "deny", "taint blocked") {
-            return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
-                log,
-            );
+    // Track whether taint still requires approval after dry-run handling.
+    let mut taint_needs_approval = false;
+    match taint_decision {
+        TaintDecision::Block => {
+            if config.dry_run {
+                // Preview: record the would-block decision but allow the request.
+                if !audit_decision(
+                    &mut log,
+                    req,
+                    config,
+                    "taint",
+                    "would-deny",
+                    format!("{taint_reason} (dry-run would-block)"),
+                ) {
+                    return (
+                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        log,
+                    );
+                }
+            } else {
+                if !audit_decision(&mut log, req, config, "taint", "deny", &taint_reason) {
+                    return (
+                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        log,
+                    );
+                }
+                return (
+                    deny(&log, Stage::Denied, GatewayError::TaintBlocked, None),
+                    log,
+                );
+            }
         }
-        return (
-            deny(&log, Stage::Denied, GatewayError::TaintBlocked, None),
-            log,
-        );
-    }
-    let taint_needs_approval = matches!(taint_decision, TaintDecision::RequireApproval);
-    if !audit_decision(
-        &mut log,
-        req,
-        "taint",
-        "allow",
-        format!(
-            "taint {:?} labels={:?}",
-            taint_decision,
-            session_taint.label_names()
-        ),
-    ) {
-        return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
-            log,
-        );
+        TaintDecision::RequireApproval => {
+            if config.dry_run {
+                // Preview: record the would-require-approval decision but allow.
+                if !audit_decision(
+                    &mut log,
+                    req,
+                    config,
+                    "taint",
+                    "would-deny",
+                    format!("{taint_reason} (dry-run would-require-approval)"),
+                ) {
+                    return (
+                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        log,
+                    );
+                }
+            } else {
+                taint_needs_approval = true;
+                if !audit_decision(&mut log, req, config, "taint", "allow", &taint_reason) {
+                    return (
+                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        log,
+                    );
+                }
+            }
+        }
+        TaintDecision::Allow => {
+            if !audit_decision(&mut log, req, config, "taint", "allow", &taint_reason) {
+                return (
+                    deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                    log,
+                );
+            }
+        }
     }
 
     // 5) approval
@@ -533,6 +677,7 @@ pub fn handle_request_with_hooks_and_log(
                 if !audit_decision(
                     &mut log,
                     req,
+                    config,
                     "approval",
                     "deny",
                     format!("approval create failed: {:?}", e),
@@ -558,6 +703,7 @@ pub fn handle_request_with_hooks_and_log(
                     if !audit_decision(
                         &mut log,
                         req,
+                        config,
                         "approval",
                         "deny",
                         format!("approval resolve failed: {:?}", e),
@@ -583,6 +729,7 @@ pub fn handle_request_with_hooks_and_log(
             if !audit_decision(
                 &mut log,
                 req,
+                config,
                 "approval",
                 "deny",
                 format!("approval not granted/timeout id={approval_id} status={status:?}"),
@@ -600,6 +747,7 @@ pub fn handle_request_with_hooks_and_log(
         if !audit_decision(
             &mut log,
             req,
+            config,
             "approval",
             "allow",
             format!("approval granted id={approval_id}"),
@@ -609,7 +757,14 @@ pub fn handle_request_with_hooks_and_log(
                 log,
             );
         }
-    } else if !audit_decision(&mut log, req, "approval", "allow", "approval not required") {
+    } else if !audit_decision(
+        &mut log,
+        req,
+        config,
+        "approval",
+        "allow",
+        "approval not required",
+    ) {
         return (
             deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
             log,
@@ -617,41 +772,56 @@ pub fn handle_request_with_hooks_and_log(
     }
 
     // 6) broker inject
-    let broker_impl = NoopCredentialBroker;
     let mut injected: Option<InjectedCredential> = None;
     let mut broker_audit_detail = "credentials brokered/redacted".to_string();
     if let Some(secret) = &req.secret {
+        // Only attempt injection if a broker is explicitly provided.
+        // If broker is None, treat as injection disabled (backward compatibility for standalone functions).
         if config.runtime_hooks.enable_broker_injection {
-            let mut target = String::new();
-            match broker_impl.inject(&req.action, secret, &mut target) {
-                Ok(meta) => {
-                    let _redacted_target = broker_impl.redact(&target);
-                    injected = Some(meta);
-                }
-                Err(e) => {
-                    if !audit_decision(
-                        &mut log,
-                        req,
-                        "broker",
-                        "deny",
-                        format!("broker inject failed: {:?}", e),
-                    ) {
+            if let Some(broker_impl) = broker {
+                let mut target = String::new();
+                match broker_impl.inject(&req.action, secret, &mut target) {
+                    Ok(meta) => {
+                        let _redacted_target = broker_impl.redact(&target);
+                        injected = Some(meta);
+                    }
+                    Err(e) => {
+                        if !audit_decision(
+                            &mut log,
+                            req,
+                            config,
+                            "broker",
+                            "deny",
+                            format!("broker inject failed: {:?}", e),
+                        ) {
+                            return (
+                                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                                log,
+                            );
+                        }
                         return (
-                            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                            deny(&log, Stage::Denied, GatewayError::Broker(e), None),
                             log,
                         );
                     }
-                    return (
-                        deny(&log, Stage::Denied, GatewayError::Broker(e), None),
-                        log,
-                    );
                 }
+            } else {
+                // Injection enabled in config but no broker provided: treat as disabled for backward compat.
+                broker_audit_detail =
+                    "broker injection enabled but no broker provided; skipping".to_string();
             }
         } else {
             broker_audit_detail = "broker injection disabled by config".to_string();
         }
     }
-    if !audit_decision(&mut log, req, "broker", "allow", broker_audit_detail) {
+    if !audit_decision(
+        &mut log,
+        req,
+        config,
+        "broker",
+        "allow",
+        broker_audit_detail,
+    ) {
         return (
             deny(&log, Stage::Audit, GatewayError::AuditInvalid, injected),
             log,
@@ -661,7 +831,7 @@ pub fn handle_request_with_hooks_and_log(
     // 7) upstream placeholder
     let upstream_ok = true;
     if !upstream_ok {
-        if !audit_decision(&mut log, req, "upstream", "deny", "upstream failed") {
+        if !audit_decision(&mut log, req, config, "upstream", "deny", "upstream failed") {
             return (
                 deny(
                     &log,
@@ -685,6 +855,7 @@ pub fn handle_request_with_hooks_and_log(
     if !audit_decision(
         &mut log,
         req,
+        config,
         "upstream",
         "allow",
         "upstream placeholder ok",
@@ -696,7 +867,8 @@ pub fn handle_request_with_hooks_and_log(
     }
 
     // 8) audit finalize
-    let audit_verified = verify_chain(&log);
+    let hasher = audit_hasher(config);
+    let audit_verified = verify_chain_with(&log, hasher.as_ref());
     if !audit_verified && config.fail_closed {
         return (
             deny(&log, Stage::Audit, GatewayError::AuditInvalid, injected),
@@ -707,7 +879,7 @@ pub fn handle_request_with_hooks_and_log(
         GatewayOutcome {
             allowed: true,
             stage: Stage::Audit,
-            audit_verified: verify_chain(&log),
+            audit_verified: verify_chain_with(&log, hasher.as_ref()),
             audit_entries: log.len(),
             injected,
             error: None,
@@ -735,6 +907,34 @@ fn policy_forbid_reason(eval: &PolicyEvaluation) -> String {
     } else {
         format!("policy forbid: {}", eval.reasons.join("; "))
     }
+}
+
+/// Explicit, redaction-safe audit reason for an external-egress taint decision.
+/// Surfaces the conflicting labels (private-data + untrusted-content) and the
+/// configured [`EgressPolicy`] so the enforcement basis is auditable.
+fn taint_egress_reason(
+    taint: &SessionTaint,
+    decision: TaintDecision,
+    policy: EgressPolicy,
+) -> String {
+    let labels = taint.label_names().join(",");
+    format!(
+        "taint {decision:?} external_egress conflict={} labels=[{labels}] policy={policy:?}",
+        taint.is_conflicted_for_egress()
+    )
+}
+
+/// Explicit audit reason for a non-egress taint target evaluation.
+fn taint_target_reason(
+    taint: &SessionTaint,
+    target: &OperationTarget,
+    decision: TaintDecision,
+) -> String {
+    let labels = taint.label_names().join(",");
+    format!(
+        "taint {decision:?} target={} labels=[{labels}]",
+        target.as_str()
+    )
 }
 
 fn deny(
@@ -799,8 +999,8 @@ mod tests {
         assert_eq!(out.stage, Stage::Audit);
         assert!(out.audit_verified);
         assert!(out.audit_entries >= 7); // auth+budget+policy+taint+approval+broker+upstream
-        assert!(out.injected.is_some());
-        assert_eq!(out.injected.unwrap().redacted, "[REDACTED]");
+                                         // Backward-compatible handle_request doesn't provide a broker, so injection is skipped.
+        assert!(out.injected.is_none());
     }
 
     #[test]
@@ -1151,5 +1351,124 @@ mod tests {
             e.tool == req.action && e.decision == "deny" && e.reason.contains("rate limit exceeded")
         }));
         assert!(log.iter().all(|e| to_store_audit_event(e).seq == 0));
+    }
+
+    #[test]
+    fn cedar_policy_engine_forbid_permit_require_approval_and_cache_invalidation() {
+        use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
+        use scopegate_core::policy::{
+            Action, Context, DecisionCache, PolicyDecision, PolicyRequest, Principal, Resource,
+        };
+
+        // Cedar policy: permit tool.invoke for agent, forbid delete.action
+        // Use policy IDs that will appear in reasons
+        let cedar_policy = r#"
+permit (
+    principal == Principal::"agent",
+    action == Action::"tool.invoke",
+    resource == Resource::"tool"
+);
+forbid (
+    principal,
+    action == Action::"delete.action",
+    resource
+);
+"#;
+
+        let engine = CedarPolicyEngine::compile(cedar_policy).expect("compile cedar policy");
+        let mut cache = DecisionCache::new(10);
+
+        // Helper to create a policy request
+        fn make_req(principal: &str, action: &str, resource: &str) -> PolicyRequest {
+            PolicyRequest {
+                principal: Principal::new(principal),
+                action: Action::new(action),
+                resource: Resource::new(resource),
+                context: Context::default(),
+            }
+        }
+
+        // Test 1: Permit decision (agent -> tool.invoke -> tool)
+        let req_permit = make_req("agent", "tool.invoke", "tool");
+        let eval1 = engine.evaluate(&req_permit);
+        assert_eq!(
+            eval1.decision,
+            PolicyDecision::Permit,
+            "expected Permit for agent tool.invoke"
+        );
+        // Cedar reasons include the policy ID
+        assert!(
+            eval1.reasons.iter().any(|r| r.contains("cedar reason")),
+            "reasons: {:?}",
+            eval1.reasons
+        );
+
+        // Cache the result
+        cache.insert(&req_permit, eval1.clone());
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(&req_permit).is_some());
+
+        // Test 2: Forbid decision (any -> delete.action -> any)
+        let req_forbid = make_req("agent", "delete.action", "resource");
+        let eval3 = engine.evaluate(&req_forbid);
+        assert_eq!(
+            eval3.decision,
+            PolicyDecision::Forbid,
+            "expected Forbid for delete.action"
+        );
+        assert!(
+            eval3
+                .reasons
+                .iter()
+                .any(|r| r.contains("cedar") || r.contains("forbid")),
+            "reasons: {:?}",
+            eval3.reasons
+        );
+
+        // Cache the forbid result
+        cache.insert(&req_forbid, eval3.clone());
+        assert_eq!(cache.len(), 2);
+
+        // Test 3: Cache hit returns cached evaluation
+        let cached = cache.get(&req_permit).expect("cache hit for permit");
+        assert_eq!(cached.decision, PolicyDecision::Permit);
+
+        // Test 4: Policy change (version bump) invalidates cache
+        cache.set_version(42); // Simulate policy config hash change
+        assert_eq!(cache.len(), 0, "cache should be cleared on version change");
+        assert!(
+            cache.get(&req_permit).is_none(),
+            "cache miss after version bump"
+        );
+        assert!(
+            cache.get(&req_forbid).is_none(),
+            "cache miss after version bump"
+        );
+
+        // Test 5: New version - re-evaluate and cache
+        let eval1_v2 = engine.evaluate(&req_permit);
+        assert_eq!(eval1_v2.decision, PolicyDecision::Permit);
+        cache.insert(&req_permit, eval1_v2);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(&req_permit).is_some());
+
+        // Test 6: RequireApproval via core context hooks (budget exceeded)
+        let mut req_budget = make_req("agent", "tool.invoke", "tool");
+        req_budget.context.budget = Some(scopegate_core::policy::BudgetHint {
+            used: 10,
+            limit: 5,
+            exceeded: true,
+        });
+        let eval_budget = engine.evaluate(&req_budget);
+        // Core hooks should escalate to RequireApproval when budget exceeded
+        assert_eq!(
+            eval_budget.decision,
+            PolicyDecision::RequireApproval,
+            "budget exceeded should require approval"
+        );
+        assert!(eval_budget
+            .obligations
+            .iter()
+            .any(|o| matches!(o, scopegate_core::policy::PolicyObligation::Budget { .. })));
     }
 }

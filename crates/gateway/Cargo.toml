@@ -12,12 +12,16 @@ path = "src/lib.rs"
 name = "gateway"
 path = "src/main.rs"
 
+[features]
+default = []
+sha2 = ["scopegate-core/sha2"]
+
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 broker = { path = "../broker" }
-scopegate-core = { path = "../core", package = "core", features = ["biscuit"] }
+scopegate-core = { path = "../core", package = "core", features = ["biscuit", "cedar", "sha2"] }
 biscuit-auth.workspace = true
 base64 = "0.22"
 futures-core = "0.3"

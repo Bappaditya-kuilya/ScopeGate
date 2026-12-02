@@ -8,12 +8,17 @@ use std::sync::{
     Arc,
 };
 
-use broker::{ApprovalQueue, ApprovalRequest};
+use broker::{
+    ApprovalQueue, ApprovalRequest, BrokerError, CredentialBroker, ResolvingCredentialBroker,
+    SecretRef, SecretResolutionContext, SecretResolver,
+};
 use mcp_pool::{
     CallRequest, Dispatcher, ForwardRequest, ForwardResponse, McpClientSession, McpPool, PoolError,
     TransportKind, TransportSpec, UpstreamId,
 };
 use scopegate_core::audit::AuditEntry;
+use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
+use scopegate_core::policy::DecisionCache;
 use scopegate_core::rate_limit::InMemoryRateLimitTracker;
 use serde::Serialize;
 use serde_json::Value;
@@ -23,11 +28,298 @@ use store::{
 };
 use tokio::sync::broadcast;
 
-use crate::config::GatewayConfig;
+use crate::config::{BrokerConfig, GatewayConfig};
 use crate::lifecycle::{
-    audit_persistence_denied, handle_request_with_hooks_and_log, runtime_integration_denied,
-    to_store_audit_event, GatewayOutcome, InboundRequest, Stage,
+    audit_persistence_denied, handle_request_with_hooks_and_log_and_policy,
+    runtime_integration_denied, to_store_audit_event, GatewayOutcome, InboundRequest, Stage,
 };
+
+// Metrics primitives live in `metrics.rs`; declared here because `lib.rs` is owned elsewhere.
+#[path = "metrics.rs"]
+mod metrics;
+use metrics::Histogram;
+
+/// Composite secret resolver that routes based on secret ref scheme:
+/// - `env:NAME` or raw name -> EnvSecretResolver (with optional prefix)
+/// - `file:PATH` or raw path -> FileSecretResolver (with optional base dir)
+/// - `vault:KEY` -> HttpVaultSecretResolver (with configured URL/field/timeout)
+/// - other schemes -> fail-closed (SecretNotFound)
+#[derive(Debug, Clone)]
+pub struct GatewaySecretResolver {
+    env_prefix: Option<String>,
+    file_dir: Option<String>,
+    vault_url: Option<String>,
+    vault_field: String,
+    vault_timeout_ms: u64,
+}
+
+impl GatewaySecretResolver {
+    pub fn from_config(cfg: &BrokerConfig) -> Self {
+        Self {
+            env_prefix: cfg.env_prefix.clone(),
+            file_dir: cfg.file_dir.clone(),
+            vault_url: cfg.vault_url.clone(),
+            vault_field: cfg.vault_field().to_string(),
+            vault_timeout_ms: cfg.vault_timeout_ms(),
+        }
+    }
+}
+
+impl SecretResolver for GatewaySecretResolver {
+    type Error = BrokerError;
+
+    fn resolve(
+        &self,
+        secret: &SecretRef,
+        _ctx: &SecretResolutionContext,
+    ) -> Result<broker::ResolvedSecret, Self::Error> {
+        let s = secret.0.trim();
+        if let Some(name) = s.strip_prefix("env:") {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(BrokerError::SecretNotFound(secret.clone()));
+            }
+            let env_name = match &self.env_prefix {
+                Some(prefix) => format!("{}{}", prefix, name),
+                None => name.to_string(),
+            };
+            match std::env::var(&env_name) {
+                Ok(v) if !v.is_empty() => Ok(broker::ResolvedSecret {
+                    reference: secret.clone(),
+                    value: v,
+                }),
+                Ok(_) => Err(BrokerError::ResolutionFailed(format!(
+                    "empty env secret: {env_name}"
+                ))),
+                Err(_) => Err(BrokerError::SecretNotFound(secret.clone())),
+            }
+        } else if let Some(path) = s.strip_prefix("file:") {
+            let path = path.trim();
+            if path.is_empty() {
+                return Err(BrokerError::SecretNotFound(secret.clone()));
+            }
+            let full_path = match &self.file_dir {
+                Some(dir) if !path.starts_with('/') => std::path::Path::new(dir)
+                    .join(path)
+                    .to_string_lossy()
+                    .into_owned(),
+                _ => path.to_string(),
+            };
+            let value = std::fs::read_to_string(&full_path).map_err(|e| {
+                BrokerError::ResolutionFailed(format!(
+                    "file secret read failed for {full_path}: {e}"
+                ))
+            })?;
+            if value.is_empty() {
+                return Err(BrokerError::ResolutionFailed(format!(
+                    "empty file secret: {full_path}"
+                )));
+            }
+            Ok(broker::ResolvedSecret {
+                reference: secret.clone(),
+                value,
+            })
+        } else if let Some(key) = s.strip_prefix("vault:") {
+            let _key = key.trim(); // reserved for future per-key vault paths
+            let url = self
+                .vault_url
+                .as_ref()
+                .ok_or_else(|| BrokerError::ResolutionFailed("vault URL not configured".into()))?;
+            let (host, port, path) = parse_vault_http_url(url)?;
+            let body = http_get_vault(&host, port, &path, self.vault_timeout_ms)?;
+            let value = extract_json_string_field_vault(&body, &self.vault_field)
+                .ok_or_else(|| BrokerError::SecretNotFound(secret.clone()))?;
+            if value.is_empty() {
+                return Err(BrokerError::ResolutionFailed(
+                    "vault secret field is empty".into(),
+                ));
+            }
+            Ok(broker::ResolvedSecret {
+                reference: secret.clone(),
+                value,
+            })
+        } else {
+            // Unknown scheme: fail-closed
+            Err(BrokerError::SecretNotFound(secret.clone()))
+        }
+    }
+}
+
+fn parse_vault_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        BrokerError::ResolutionFailed("vault URL must use http:// (https unsupported)".into())
+    })?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.starts_with('[') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL host is missing or unsupported".into(),
+        ));
+    }
+    if authority.contains('@') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL userinfo is unsupported".into(),
+        ));
+    }
+    if path.contains('\r') || path.contains('\n') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL path contains control characters".into(),
+        ));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (
+            h,
+            p.parse::<u16>()
+                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?,
+        ),
+        None => (authority, 80),
+    };
+    if host.is_empty() {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL host is missing".into(),
+        ));
+    }
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+fn http_get_vault(
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout_ms: u64,
+) -> Result<String, BrokerError> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let timeout = Duration::from_millis(timeout_ms);
+    let addr = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?
+        .next()
+        .ok_or_else(|| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|_| BrokerError::ResolutionFailed("vault connection failed".into()))?;
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| BrokerError::ResolutionFailed("vault request failed".into()))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
+    parse_vault_http_body(&raw)
+}
+
+fn parse_vault_http_body(raw: &[u8]) -> Result<String, BrokerError> {
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| {
+            BrokerError::ResolutionFailed("vault response has no header boundary".into())
+        })?;
+    let head = std::str::from_utf8(&raw[..sep])
+        .map_err(|_| BrokerError::ResolutionFailed("vault response header is invalid".into()))?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap_or("");
+    let code = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or_else(|| BrokerError::ResolutionFailed("vault response status is invalid".into()))?;
+    if !(200..300).contains(&code) {
+        return Err(BrokerError::ResolutionFailed(
+            "vault returned a non-success status".into(),
+        ));
+    }
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("transfer-encoding:") && lower.contains("chunked") {
+            return Err(BrokerError::ResolutionFailed(
+                "vault chunked response is unsupported".into(),
+            ));
+        }
+    }
+    let body = std::str::from_utf8(&raw[sep + 4..])
+        .map_err(|_| BrokerError::ResolutionFailed("vault response body is not utf8".into()))?;
+    if body.trim().is_empty() {
+        return Err(BrokerError::ResolutionFailed(
+            "vault response body is empty".into(),
+        ));
+    }
+    Ok(body.to_string())
+}
+
+fn extract_json_string_field_vault(body: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{}\"", field.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut from = 0;
+    loop {
+        let rel = body.get(from..)?.find(&needle)?;
+        let key_end = from + rel + needle.len();
+        let after = body.get(key_end..)?.trim_start();
+        if let Some(value) = after.strip_prefix(':') {
+            let value = value.trim_start().strip_prefix('"')?;
+            let parsed = parse_json_string_vault(value)?;
+            return if parsed.is_empty() {
+                None
+            } else {
+                Some(parsed)
+            };
+        }
+        from = key_end;
+    }
+}
+
+fn parse_json_string_vault(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let high = hex4_vault(&mut chars)?;
+                    let ch = if (0xD800..=0xDBFF).contains(&high) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = hex4_vault(&mut chars)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
+                    } else {
+                        char::from_u32(high)?
+                    };
+                    out.push(ch);
+                }
+                _ => return None,
+            },
+            c if c.is_control() => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn hex4_vault(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let raw: String = (0..4).map(|_| chars.next()).collect::<Option<_>>()?;
+    u32::from_str_radix(&raw, 16).ok()
+}
 
 #[derive(Debug, Default)]
 pub struct Metrics {
@@ -36,6 +328,16 @@ pub struct Metrics {
     pub requests_allowed: AtomicU64,
     pub audit_appends: AtomicU64,
     pub audit_append_failures: AtomicU64,
+    /// Scopegate hot-path counters (PRD F11 §16, M6).
+    pub calls_allowed: AtomicU64,
+    pub calls_denied: AtomicU64,
+    pub upstream_errors: AtomicU64,
+    /// Gauge: approvals currently pending.
+    pub approvals_pending: AtomicU64,
+    /// Gauge: audit entries awaiting durable persistence (lag).
+    pub audit_lag: AtomicU64,
+    /// Histogram of decision latency (ms).
+    pub decision_latency_ms: Histogram,
 }
 
 impl Metrics {
@@ -45,9 +347,44 @@ impl Metrics {
         let allowed = self.requests_allowed.load(Ordering::Relaxed);
         let app = self.audit_appends.load(Ordering::Relaxed);
         let app_fail = self.audit_append_failures.load(Ordering::Relaxed);
-        format!(
+        let mut out = format!(
             "# HELP gateway_requests_total Total handled requests\n# TYPE gateway_requests_total counter\ngateway_requests_total {total}\n# HELP gateway_requests_denied_total Denied requests\n# TYPE gateway_requests_denied_total counter\ngateway_requests_denied_total {denied}\n# HELP gateway_requests_allowed_total Allowed requests\n# TYPE gateway_requests_allowed_total counter\ngateway_requests_allowed_total {allowed}\n# HELP gateway_audit_appends_total Audit append attempts persisted\n# TYPE gateway_audit_appends_total counter\ngateway_audit_appends_total {app}\n# HELP gateway_audit_append_failures_total Audit append failures\n# TYPE gateway_audit_append_failures_total counter\ngateway_audit_append_failures_total {app_fail}\n"
-        )
+        );
+        out.push_str(&self.snapshot_scopegate_prometheus());
+        out
+    }
+
+    /// Render the Scopegate hot-path series appended to the gateway snapshot.
+    pub fn snapshot_scopegate_prometheus(&self) -> String {
+        let calls_allowed = self.calls_allowed.load(Ordering::Relaxed);
+        let calls_denied = self.calls_denied.load(Ordering::Relaxed);
+        let _upstream_errors = self.upstream_errors.load(Ordering::Relaxed);
+        let _approvals_pending = self.approvals_pending.load(Ordering::Relaxed);
+        let _audit_lag = self.audit_lag.load(Ordering::Relaxed);
+        let mut out = String::new();
+        out.push_str(
+            "# HELP scopegate_calls_total Total lifecycle calls by decision\n# TYPE scopegate_calls_total counter\n",
+        );
+        out.push_str(&format!(
+            "scopegate_calls_total{{decision=\"allow\"}} {calls_allowed}\n"
+        ));
+        out.push_str(&format!(
+            "scopegate_calls_total{{decision=\"deny\"}} {calls_denied}\n"
+        ));
+        out.push_str(
+            "# HELP scopegate_approvals_pending Approvals currently pending\n# TYPE scopegate_approvals_pending gauge\nscopegate_approvals_pending {_approvals_pending}\n",
+        );
+        out.push_str(
+            "# HELP scopegate_upstream_errors_total Upstream stage failures\n# TYPE scopegate_upstream_errors_total counter\nscopegate_upstream_errors_total {_upstream_errors}\n",
+        );
+        out.push_str(
+            "# HELP scopegate_audit_lag Audit entries awaiting durable persistence\n# TYPE scopegate_audit_lag gauge\nscopegate_audit_lag {_audit_lag}\n",
+        );
+        out.push_str(&self.decision_latency_ms.render_prometheus(
+            "scopegate_decision_latency_ms",
+            "Decision latency in milliseconds",
+        ));
+        out
     }
 
     pub fn record_audit_append_success(&self) {
@@ -56,6 +393,28 @@ impl Metrics {
 
     pub fn record_audit_append_failure(&self) {
         self.audit_append_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record one lifecycle decision with its latency (ms).
+    pub fn record_decision(&self, allowed: bool, latency_ms: u64) {
+        if allowed {
+            self.calls_allowed.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.calls_denied.fetch_add(1, Ordering::Relaxed);
+        }
+        self.decision_latency_ms.observe_ms(latency_ms as f64);
+    }
+
+    pub fn record_upstream_error(&self) {
+        self.upstream_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_approvals_pending(&self, n: u64) {
+        self.approvals_pending.store(n, Ordering::Relaxed);
+    }
+
+    pub fn set_audit_lag(&self, n: u64) {
+        self.audit_lag.store(n, Ordering::Relaxed);
     }
 }
 
@@ -358,6 +717,13 @@ pub struct AppState {
     pub mcp: tokio::sync::Mutex<Option<McpRuntime>>,
     /// Tracks whether in-memory rate/budget counters changed since last durable snapshot persist.
     pub(crate) rate_limit_snapshot_dirty: AtomicBool,
+    /// Cedar policy engine (optional, initialized when Cedar policy source is configured).
+    pub(crate) cedar_engine: std::sync::Mutex<Option<CedarPolicyEngine>>,
+    /// Decision cache for policy evaluations, versioned by policy config hash.
+    pub(crate) decision_cache: std::sync::Mutex<DecisionCache>,
+    /// Credential broker for secret resolution and injection (fail-closed when disabled/missing).
+    pub credential_broker:
+        std::sync::Mutex<Option<Box<dyn CredentialBroker<Error = BrokerError> + Send + Sync>>>,
 }
 
 impl Default for AppState {
@@ -380,7 +746,28 @@ impl AppState {
             events_tx,
             mcp: tokio::sync::Mutex::new(None),
             rate_limit_snapshot_dirty: AtomicBool::new(false),
+            cedar_engine: std::sync::Mutex::new(None),
+            decision_cache: std::sync::Mutex::new(DecisionCache::new(1024)),
+            credential_broker: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Configure the credential broker from gateway config.
+    /// Called during startup or config reload.
+    pub fn configure_credential_broker(&self) {
+        if !self.config.runtime_hooks.enable_broker_injection {
+            *self
+                .credential_broker
+                .lock()
+                .expect("credential broker lock") = None;
+            return;
+        }
+        let resolver = GatewaySecretResolver::from_config(&self.config.broker);
+        let broker = ResolvingCredentialBroker::new(resolver);
+        *self
+            .credential_broker
+            .lock()
+            .expect("credential broker lock") = Some(Box::new(broker));
     }
 
     pub fn with_store(mut self, store: Arc<dyn Store>) -> Self {
@@ -398,7 +785,10 @@ impl AppState {
         self.store.is_some()
     }
     pub fn has_broker(&self) -> bool {
-        true
+        self.credential_broker
+            .lock()
+            .expect("credential broker lock")
+            .is_some()
     }
 
     pub fn has_rate_tracker(&self) -> bool {
@@ -695,6 +1085,7 @@ impl AppState {
     /// Fail-closed on store sync/rehydration errors when hooks require durable state.
     pub async fn prepare_runtime_hooks(&self) -> Result<(), String> {
         self.configure_rate_limit_state();
+        self.configure_credential_broker();
         if self.config.runtime_hooks.sync_revocations_from_store && self.store.is_none() {
             return Err("revocation sync hook requires store (fail-closed)".into());
         }
@@ -808,6 +1199,61 @@ impl AppState {
         });
     }
 
+    /// Initialize Cedar policy engine and decision cache from config.
+    /// Called during gateway startup or config reload.
+    /// If config has a Cedar policy source (inline or path), compiles it; otherwise leaves engine as None
+    /// to fall back to local rule evaluation via core's `evaluate`.
+    /// Returns the policy config hash for cache versioning.
+    pub fn initialize_cedar_engine(&self) -> Result<u64, String> {
+        let policy_source = if let Some(ref policy) = self.config.cedar_policy {
+            policy.as_str()
+        } else if let Some(ref path) = self.config.cedar_policy_path {
+            // Read the policy file at initialization time
+            let path_buf = std::path::Path::new(path);
+            std::fs::read_to_string(path_buf)
+                .map_err(|e| format!("cedar policy load error ({}): {e}", path_buf.display()))?
+                .leak() // We'll store it in the engine, so leak is acceptable for static config
+        } else {
+            // No Cedar policy source configured; fall back to local rules
+            return Ok(0);
+        };
+
+        let engine = CedarPolicyEngine::compile(policy_source)?;
+        let mut engine_lock = self.cedar_engine.lock().expect("cedar engine lock");
+        *engine_lock = Some(engine);
+
+        // Compute a simple hash of the policy source for cache versioning
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        policy_source.hash(&mut hasher);
+        let version = hasher.finish();
+
+        // Set cache version (bumping version clears the cache)
+        self.decision_cache
+            .lock()
+            .expect("decision cache lock")
+            .set_version(version);
+
+        Ok(version)
+    }
+
+    /// Reload Cedar policy engine from config (e.g., on config change).
+    /// Returns new policy version hash.
+    pub fn reload_cedar_engine(&self) -> Result<u64, String> {
+        self.initialize_cedar_engine()
+    }
+
+    /// Get a reference to the Cedar engine if initialized.
+    pub fn cedar_engine(&self) -> std::sync::MutexGuard<'_, Option<CedarPolicyEngine>> {
+        self.cedar_engine.lock().expect("cedar engine lock")
+    }
+
+    /// Get a mutable reference to the decision cache.
+    pub fn decision_cache(&self) -> std::sync::MutexGuard<'_, DecisionCache> {
+        self.decision_cache.lock().expect("decision cache lock")
+    }
+
     /// Dispatch an MCP call through pool→upstream abstraction with live stdio session forwarding.
     /// Fail-closed on unavailable/connect/dispatch errors; preserves pool health/metrics hooks.
     /// Uses internal MCP runtime lock so concurrent MCP requests do not serialize on global AppState.
@@ -889,17 +1335,47 @@ impl AppState {
 
     /// Execute request lifecycle and return the in-memory audit log for durable/store-backed hooks.
     /// Preserves existing lifecycle behavior and fail-closed semantics.
+    /// Uses Cedar engine + cache if initialized; otherwise falls back to local rules.
     pub fn handle_with_audit_log(&self, req: &InboundRequest) -> (GatewayOutcome, Vec<AuditEntry>) {
         let cfg = self.effective_config_for_lifecycle();
+        let __t0 = std::time::Instant::now();
         let (out, audit_log) = {
             let mut approvals = self.approvals.lock().expect("approvals lock");
             let mut rate_tracker = self.rate_tracker.lock().expect("rate tracker lock");
             let rate_mut_before = rate_tracker.as_ref().map(|t| t.mutation_count());
+
+            // Get engine and cache if Cedar is configured
+            let engine_guard = self.cedar_engine.lock().expect("cedar engine lock");
+            let mut cache_guard = self.decision_cache.lock().expect("decision cache lock");
+            let engine_ref = engine_guard.as_ref();
+            let cache_ref = Some(&mut *cache_guard);
+
+            // Get credential broker if configured
+            let broker_guard = self
+                .credential_broker
+                .lock()
+                .expect("credential broker lock");
+            let broker_ref = broker_guard.as_deref();
+
             let (out, audit_log) = match rate_tracker.as_mut() {
-                Some(tracker) => {
-                    handle_request_with_hooks_and_log(req, &cfg, &mut approvals, Some(tracker))
-                }
-                None => handle_request_with_hooks_and_log(req, &cfg, &mut approvals, None),
+                Some(tracker) => handle_request_with_hooks_and_log_and_policy(
+                    req,
+                    &cfg,
+                    &mut approvals,
+                    Some(tracker),
+                    engine_ref,
+                    cache_ref,
+                    broker_ref,
+                ),
+                None => handle_request_with_hooks_and_log_and_policy(
+                    req,
+                    &cfg,
+                    &mut approvals,
+                    None,
+                    engine_ref,
+                    cache_ref,
+                    broker_ref,
+                ),
             };
             if let Some(before) = rate_mut_before {
                 if rate_tracker
@@ -910,8 +1386,20 @@ impl AppState {
                         .store(true, Ordering::Relaxed);
                 }
             }
+            if self.config.metrics_enabled {
+                let pending = approvals.pending(req.now).len() as u64;
+                self.metrics.set_approvals_pending(pending);
+            }
             (out, audit_log)
         };
+        if self.config.metrics_enabled {
+            let latency_ms = __t0.elapsed().as_millis() as u64;
+            self.metrics.record_decision(out.allowed, latency_ms);
+            if !out.allowed && out.stage == Stage::Upstream {
+                self.metrics.record_upstream_error();
+            }
+            self.metrics.set_audit_lag(audit_log.len() as u64);
+        }
         self.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
         if out.allowed {
             self.metrics

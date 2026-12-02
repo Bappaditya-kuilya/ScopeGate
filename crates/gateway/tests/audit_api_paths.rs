@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use gateway::api::{
-    handle_v1_approval_resolve, handle_v1_approvals, handle_v1_audit_verify, handle_v1_policies,
-    handle_v1_task_revoke, handle_v1_tasks, ApprovalDecisionRequest, ApprovalPathResolveRequest,
-    HttpStatus, PolicyUpsertRequest, TaskCreateRequest, TaskRevokeRequest, TaskTokenDto,
+    handle_v1_approval_resolve, handle_v1_approvals, handle_v1_audit_anchor,
+    handle_v1_audit_verify, handle_v1_policies, handle_v1_task_revoke, handle_v1_tasks,
+    ApprovalDecisionRequest, ApprovalPathResolveRequest, HttpStatus, PolicyUpsertRequest,
+    TaskCreateRequest, TaskRevokeRequest, TaskTokenDto,
 };
 use gateway::state::AppState;
+use scopegate_core::audit::{sha256_chain_anchor, verify_sha256_chain_anchor, Sha256Hasher};
 use scopegate_core::policy::{PolicyDecision, Rule};
 use store::{AuditEvent, AuditQuery, InMemoryStore, Store, StoreError};
 
@@ -17,6 +19,18 @@ fn state_with_store() -> AppState {
         "tool",
         PolicyDecision::Permit,
     )]);
+    st
+}
+
+fn state_with_store_sha256() -> AppState {
+    let mut st = AppState::fail_closed().with_store(Arc::new(InMemoryStore::default()));
+    st.config = st.config.clone().with_rules(vec![Rule::exact(
+        "agent",
+        "tool.invoke",
+        "tool",
+        PolicyDecision::Permit,
+    )]);
+    st.config.audit_algorithm = Some("sha256".to_string());
     st
 }
 
@@ -353,4 +367,151 @@ async fn mutation_audit_chain_remains_verifiable_across_paths() {
         "audit chain should verify after mixed mutations: {rep:?}"
     );
     assert!(rep.checked_events >= 4);
+}
+
+#[tokio::test]
+async fn sha256_audit_anchor_returns_anchor_when_configured() {
+    let st = state_with_store_sha256();
+    let _ = handle_v1_tasks(&st, task_req("t1")).await;
+    let _ = handle_v1_task_revoke(&st, "t1", TaskRevokeRequest::default()).await;
+
+    let resp = handle_v1_audit_anchor(&st).await;
+    assert_eq!(resp.status, HttpStatus::Ok);
+    let body = resp.body.unwrap();
+    assert_eq!(body.algorithm, "sha256");
+    assert_eq!(body.anchor.len(), 64); // SHA-256 hex = 64 chars
+    assert!(body.head_seq > 0);
+    assert_eq!(body.head_hash.len(), 64);
+}
+
+#[tokio::test]
+async fn sha256_audit_anchor_404_when_fnv_configured() {
+    let st = state_with_store(); // default is fnv
+    let _ = handle_v1_tasks(&st, task_req("t1")).await;
+
+    let resp = handle_v1_audit_anchor(&st).await;
+    assert_eq!(resp.status, HttpStatus::NotFound);
+    assert!(resp.fail_closed);
+    assert!(resp.error.unwrap().contains("audit anchor unsupported"));
+}
+
+#[tokio::test]
+async fn sha256_audit_chain_verifies_and_anchor_matches() {
+    let st = state_with_store_sha256();
+    let _ = handle_v1_tasks(&st, task_req("t1")).await;
+    let _ = handle_v1_task_revoke(&st, "t1", TaskRevokeRequest::default()).await;
+
+    // Get the anchor
+    let anchor_resp = handle_v1_audit_anchor(&st).await;
+    assert_eq!(anchor_resp.status, HttpStatus::Ok);
+    let anchor = anchor_resp.body.unwrap().anchor;
+
+    // Verify the chain against the anchor using core helpers
+    // Store uses seq starting at 1; core expects seq starting at 0. Adjust by -1.
+    let store = st.store.as_ref().unwrap();
+    let events = store.query_audit(AuditQuery::default()).await.unwrap();
+    let mut chain: Vec<scopegate_core::audit::AuditEntry> = Vec::with_capacity(events.len());
+    for ev in &events {
+        let prev_hash_bytes = ev.prev_hash.clone().unwrap_or_default();
+        let prev_hash = if prev_hash_bytes.is_empty() {
+            "genesis".to_string()
+        } else {
+            String::from_utf8(prev_hash_bytes.clone())
+                .unwrap_or_else(|_| hex::encode(&prev_hash_bytes))
+        };
+        let hash_bytes = ev.hash.clone().unwrap_or_default();
+        let hash = if hash_bytes.is_empty() {
+            String::new()
+        } else {
+            String::from_utf8(hash_bytes.clone()).unwrap_or_else(|_| hex::encode(&hash_bytes))
+        };
+        chain.push(scopegate_core::audit::AuditEntry {
+            seq: ev.seq.saturating_sub(1) as u64,
+            ts: ev.ts.parse().unwrap_or(0),
+            task_id: ev.task_id.clone().unwrap_or_default(),
+            tool: ev.tool.clone().unwrap_or_default(),
+            decision: ev.decision.clone(),
+            reason: ev.reason.clone().unwrap_or_default(),
+            args_digest: ev.args_digest.clone().unwrap_or_default(),
+            result_digest: ev.result_digest.clone().unwrap_or_default(),
+            prev_hash,
+            hash,
+            metadata: Vec::new(),
+        });
+    }
+
+    // Chain should verify with SHA-256
+    let verify_result = verify_sha256_chain_anchor(&chain, &anchor);
+    assert!(
+        verify_result.is_ok(),
+        "sha256 chain anchor verification failed: {:?}",
+        verify_result
+    );
+}
+
+#[tokio::test]
+async fn sha256_audit_anchor_detects_tamper() {
+    let st = state_with_store_sha256();
+    let _ = handle_v1_tasks(&st, task_req("t1")).await;
+
+    let store = st.store.as_ref().unwrap();
+    let events = store.query_audit(AuditQuery::default()).await.unwrap();
+    let mut chain: Vec<scopegate_core::audit::AuditEntry> = Vec::with_capacity(events.len());
+    for ev in &events {
+        let prev_hash_bytes = ev.prev_hash.clone().unwrap_or_default();
+        let prev_hash = if prev_hash_bytes.is_empty() {
+            "genesis".to_string()
+        } else {
+            String::from_utf8(prev_hash_bytes.clone())
+                .unwrap_or_else(|_| hex::encode(&prev_hash_bytes))
+        };
+        let hash_bytes = ev.hash.clone().unwrap_or_default();
+        let hash = if hash_bytes.is_empty() {
+            String::new()
+        } else {
+            String::from_utf8(hash_bytes.clone()).unwrap_or_else(|_| hex::encode(&hash_bytes))
+        };
+        chain.push(scopegate_core::audit::AuditEntry {
+            seq: ev.seq.saturating_sub(1) as u64,
+            ts: ev.ts.parse().unwrap_or(0),
+            task_id: ev.task_id.clone().unwrap_or_default(),
+            tool: ev.tool.clone().unwrap_or_default(),
+            decision: ev.decision.clone(),
+            reason: ev.reason.clone().unwrap_or_default(),
+            args_digest: ev.args_digest.clone().unwrap_or_default(),
+            result_digest: ev.result_digest.clone().unwrap_or_default(),
+            prev_hash,
+            hash,
+            metadata: Vec::new(),
+        });
+    }
+
+    let original_anchor = sha256_chain_anchor(&chain);
+    assert_eq!(verify_sha256_chain_anchor(&chain, &original_anchor), Ok(()));
+
+    // Tamper: change a decision
+    chain[0].decision = "tampered".to_string();
+    chain[0].hash = chain[0].compute_hash_with(&Sha256Hasher);
+    // Chain should no longer verify against original anchor
+    let result = verify_sha256_chain_anchor(&chain, &original_anchor);
+    assert!(
+        result.is_err(),
+        "tampered chain should not verify against original anchor"
+    );
+}
+
+#[tokio::test]
+async fn fnv_default_audit_chain_unchanged() {
+    // Default fnv algorithm should still work as before
+    let st = state_with_store();
+    let _ = handle_v1_tasks(&st, task_req("t1")).await;
+    let _ = handle_v1_task_revoke(&st, "t1", TaskRevokeRequest::default()).await;
+
+    let verify = handle_v1_audit_verify(&st).await;
+    assert_eq!(verify.status, HttpStatus::Ok);
+    assert!(verify.body.unwrap().ok);
+
+    // Anchor endpoint should 404 for fnv
+    let anchor_resp = handle_v1_audit_anchor(&st).await;
+    assert_eq!(anchor_resp.status, HttpStatus::NotFound);
 }

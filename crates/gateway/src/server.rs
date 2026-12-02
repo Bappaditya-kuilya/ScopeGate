@@ -31,6 +31,7 @@ pub fn router(state: SharedState) -> Router {
         .route(routes::V1_TASKS_ID, get(v1_task_get))
         .route(routes::V1_AUDIT, get(v1_audit_get).post(v1_audit_post))
         .route(routes::V1_AUDIT_VERIFY, get(v1_audit_verify))
+        .route(routes::V1_AUDIT_ANCHOR, get(v1_audit_anchor))
         .route(
             routes::V1_APPROVALS,
             get(v1_approvals_list).post(v1_approvals),
@@ -99,7 +100,6 @@ async fn healthz(State(state): State<SharedState>) -> Response {
 
 async fn readyz(State(state): State<SharedState>) -> Response {
     let has_store = state.has_store();
-    let has_broker = state.has_broker();
     let ready_store = if has_store {
         match &state.store {
             Some(s) => s.health_check().await.is_ok(),
@@ -108,6 +108,9 @@ async fn readyz(State(state): State<SharedState>) -> Response {
     } else {
         false
     };
+    // Broker is only required when injection is enabled.
+    let broker_required = state.config.runtime_hooks.enable_broker_injection;
+    let has_broker = !broker_required || state.has_broker();
     let resp = if ready_store && has_broker {
         ApiResponse::ok(api::ReadyzResponse {
             ready: true,
@@ -208,6 +211,11 @@ async fn v1_audit_post(
 
 async fn v1_audit_verify(State(state): State<SharedState>) -> Response {
     let resp = api::handle_v1_audit_verify(&state).await;
+    json_response(resp)
+}
+
+async fn v1_audit_anchor(State(state): State<SharedState>) -> Response {
+    let resp = api::handle_v1_audit_anchor(&state).await;
     json_response(resp)
 }
 

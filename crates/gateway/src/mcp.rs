@@ -1,7 +1,8 @@
 //! MCP endpoint dispatch: front parse/shape + pool dispatch + store-backed audit/policy/approvals.
 
+use crate::config::audit_hasher;
 use mcp_pool::TransportSpec;
-use scopegate_core::audit::digest;
+use scopegate_core::audit::{digest, digest_with};
 use scopegate_core::policy::{
     evaluate, Action, ApprovalAnnotation, BudgetHint, CallCountHint, Context, PolicyDecision,
     PolicyRequest, Principal, RateLimitHint, Resource, TaintHint,
@@ -215,6 +216,9 @@ async fn append_mcp_audit(
     let Some(store) = state.store.clone() else {
         return Err("store_unavailable".into());
     };
+    let hasher = audit_hasher(&state.config);
+    let args_digest = args_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
+    let result_digest = result_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
     let ev = AuditEvent {
         seq: 0,
         ts: std::time::SystemTime::now()
@@ -226,8 +230,8 @@ async fn append_mcp_audit(
         tool: Some(tool.to_string()),
         decision: decision.to_string(),
         reason,
-        args_digest,
-        result_digest,
+        args_digest: Some(args_digest),
+        result_digest: Some(result_digest),
         prev_hash: None,
         hash: None,
     };
@@ -1364,19 +1368,48 @@ pub async fn handle_mcp_request_async_with_context(
     } else {
         taint.evaluate_target(&operation)
     };
+    // Explicit, redaction-safe reason describing the taint enforcement basis.
+    let taint_reason = if operation.is_external_egress() {
+        format!(
+            "taint {taint_decision:?} external_egress conflict={} labels=[{}] policy={:?}",
+            taint.is_conflicted_for_egress(),
+            taint.label_names().join(","),
+            state.config.egress_policy
+        )
+    } else {
+        format!(
+            "taint {taint_decision:?} target={} labels=[{}]",
+            operation.as_str(),
+            taint.label_names().join(",")
+        )
+    };
+    // Preview mode: record the would-block decision but let the call continue.
+    let preview = state.config.dry_run;
     if matches!(taint_decision, TaintDecision::Block) {
         emit(
             state,
-            "mcp.denied",
-            "Blocked by taint policy (fail-closed)",
+            if preview {
+                "mcp.would_block"
+            } else {
+                "mcp.denied"
+            },
+            if preview {
+                "Blocked by taint policy (dry-run would-block)"
+            } else {
+                "Blocked by taint policy (fail-closed)"
+            },
             task_id.clone(),
         );
         if append_mcp_audit(
             state,
             task_id.clone(),
             &method,
-            "deny",
-            Some("taint_blocked".into()),
+            if preview { "would-deny" } else { "deny" },
+            Some(if preview {
+                format!("{taint_reason} (dry-run would-block)")
+            } else {
+                taint_reason.clone()
+            }),
             Some(digest(&parsed.to_string())),
             None,
         )
@@ -1386,22 +1419,36 @@ pub async fn handle_mcp_request_async_with_context(
         {
             return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
         }
-        return jsonrpc_error(id, -32003, "Blocked by taint policy (fail-closed)");
+        if !preview {
+            return jsonrpc_error(id, -32003, "Blocked by taint policy (fail-closed)");
+        }
     }
     let taint_requires_approval = matches!(taint_decision, TaintDecision::RequireApproval);
     if taint_requires_approval && approval_id.as_deref().is_none() {
         emit(
             state,
-            "mcp.denied",
-            "Approval required by taint policy (fail-closed)",
+            if preview {
+                "mcp.would_block"
+            } else {
+                "mcp.denied"
+            },
+            if preview {
+                "Approval required by taint policy (dry-run would-require-approval)"
+            } else {
+                "Approval required by taint policy (fail-closed)"
+            },
             task_id.clone(),
         );
         if append_mcp_audit(
             state,
             task_id.clone(),
             &method,
-            "deny",
-            Some("approval_required_taint".into()),
+            if preview { "would-deny" } else { "deny" },
+            Some(if preview {
+                format!("{taint_reason} (dry-run would-require-approval)")
+            } else {
+                taint_reason.clone()
+            }),
             Some(digest(&parsed.to_string())),
             None,
         )
@@ -1411,11 +1458,13 @@ pub async fn handle_mcp_request_async_with_context(
         {
             return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
         }
-        return jsonrpc_error(
-            id,
-            -32003,
-            "Approval required by taint policy (fail-closed)",
-        );
+        if !preview {
+            return jsonrpc_error(
+                id,
+                -32003,
+                "Approval required by taint policy (fail-closed)",
+            );
+        }
     }
 
     // Store-backed task context (fail-closed when task is referenced but cannot be validated).
@@ -1579,17 +1628,27 @@ pub async fn handle_mcp_request_async_with_context(
             && matches!(policy_eval.decision, PolicyDecision::RequireApproval)))
         && approval_id.as_deref().is_none()
     {
+        // Preview mode: record the would-deny but let the call continue. Enforce otherwise.
+        let preview = state.config.dry_run;
         emit(
             state,
-            "mcp.denied",
-            "Approval required by policy (fail-closed)",
+            if preview {
+                "mcp.would_deny"
+            } else {
+                "mcp.denied"
+            },
+            if preview {
+                "Approval required by policy (dry-run would-deny)"
+            } else {
+                "Approval required by policy (fail-closed)"
+            },
             task_id.clone(),
         );
         if append_mcp_audit(
             state,
             task_id.clone(),
             &method,
-            "deny",
+            if preview { "would-deny" } else { "deny" },
             Some("approval_required_policy".into()),
             Some(digest(&parsed.to_string())),
             None,
@@ -1606,7 +1665,9 @@ pub async fn handle_mcp_request_async_with_context(
             );
             return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
         }
-        return jsonrpc_error(id, -32003, "Approval required by policy (fail-closed)");
+        if !preview {
+            return jsonrpc_error(id, -32003, "Approval required by policy (fail-closed)");
+        }
     }
 
     // Front/routing + pool/upstream dispatch abstractions.
@@ -3777,5 +3838,176 @@ mod tests {
         assert!(resp.fail_closed, "{}", resp.payload_json);
         let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
         assert_eq!(v["error"]["code"], -32003);
+    }
+
+    // F8/M6: taint labels propagate across calls; external egress with
+    // private-data + untrusted-content is blocked/approved per EgressPolicy,
+    // with an explicit audit reason; dry-run logs would-block but allows.
+    async fn taint_audit_reasons(state: &AppState) -> Vec<String> {
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .query_audit(store::AuditQuery {
+                limit: Some(50),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.reason)
+            .collect()
+    }
+
+    fn egress_call(id: i64, labels: Value, approval_id: Option<&str>) -> McpRequest {
+        let mut params = json!({
+            "name":"gateway.health",
+            "operation":"external_egress",
+            "taint_labels": labels
+        });
+        if let Some(aid) = approval_id {
+            params["approval_id"] = json!(aid);
+        }
+        McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call","params":params
+            })
+            .to_string(),
+            upstream: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn taint_propagates_and_egress_blocks_with_explicit_audit_reason() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.egress_policy = EgressPolicy::BlockOnConflict;
+
+        // Call 1: clean tools/call succeeds and persists UntrustedContent taint.
+        let first = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":200,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, first).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+
+        // Call 2: egress carrying private_data conflicts with persisted
+        // untrusted_content => Block under BlockOnConflict.
+        let resp =
+            handle_mcp_request_async(&state, egress_call(201, json!(["private_data"]), None)).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Blocked by taint policy"));
+
+        let reasons = taint_audit_reasons(&state).await;
+        assert!(
+            reasons.iter().any(|r| {
+                r.contains("taint Block")
+                    && r.contains("external_egress")
+                    && r.contains("private_data")
+                    && r.contains("untrusted_content")
+                    && r.contains("policy=BlockOnConflict")
+            }),
+            "explicit taint block reason missing: {reasons:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn taint_egress_require_approval_allows_with_valid_approval() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.egress_policy = EgressPolicy::RequireApprovalOnConflict;
+        let store = state.store.as_ref().unwrap();
+        store
+            .create_approval(ApprovalRecord {
+                id: "ap-egress".into(),
+                task_id: String::new(),
+                tool: "gateway.health".into(),
+                args_hash: "h".into(),
+                status: ApprovalStatus::Approved,
+                created_at: "now".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Seed persisted UntrustedContent via a clean call.
+        let first = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":210,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        assert!(
+            handle_mcp_request_async(&state, first).await.ok,
+            "seed call should succeed"
+        );
+
+        // Egress conflict requires approval; a valid approval_id allows it.
+        let resp = handle_mcp_request_async(
+            &state,
+            egress_call(211, json!(["private_data"]), Some("ap-egress")),
+        )
+        .await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["result"]["structuredContent"]["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn dry_run_taint_block_logs_would_block_and_allows() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.egress_policy = EgressPolicy::BlockOnConflict;
+        state.config.dry_run = true;
+        let mut rx = state.events_tx.subscribe();
+
+        // Seed persisted UntrustedContent via a clean call.
+        let first = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":220,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        assert!(handle_mcp_request_async(&state, first).await.ok);
+
+        // Dry-run: egress conflict would-block but is allowed through.
+        let resp =
+            handle_mcp_request_async(&state, egress_call(221, json!(["private_data"]), None)).await;
+        assert!(resp.ok, "dry-run must allow: {}", resp.payload_json);
+
+        let reasons = taint_audit_reasons(&state).await;
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("dry-run would-block") && r.contains("taint Block")),
+            "dry-run would-block reason missing: {reasons:?}"
+        );
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
+            .collect();
+        assert!(
+            events.iter().any(|e| e["kind"] == "mcp.would_block"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("would-block"))),
+            "would_block SSE event missing: {events:?}"
+        );
     }
 }

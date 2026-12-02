@@ -3,10 +3,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::GatewayConfig;
+use crate::config::{audit_hasher, GatewayConfig};
 use crate::lifecycle::{InboundRequest, RequestHints, Stage};
 use crate::state::AppState;
 use broker::{ApprovalRequest, ApprovalStatus};
+use scopegate_core::audit::digest_with;
 use scopegate_core::policy::{BudgetHint, CallCountHint, RateLimitHint};
 use scopegate_core::taint::{OperationTarget, TaintLabel};
 use scopegate_core::token::biscuit_adapter::BiscuitTokenEngine;
@@ -14,6 +15,7 @@ use scopegate_core::token::{
     Attenuation, Budget, Expiry, RevocationId, Scope, TaskToken, TokenError,
 };
 
+use hex;
 use store::{
     AuditEvent, AuditQuery, PolicyRecord, RevocationRecord, StoreError, TaskQuery, TaskRecord,
 };
@@ -29,6 +31,7 @@ pub mod routes {
     pub const V1_TASKS_ATTENUATE: &str = "/v1/tasks/:id/attenuate";
     pub const V1_AUDIT: &str = "/v1/audit";
     pub const V1_AUDIT_VERIFY: &str = "/v1/audit/verify";
+    pub const V1_AUDIT_ANCHOR: &str = "/v1/audit/anchor";
     pub const V1_APPROVALS: &str = "/v1/approvals";
     pub const V1_APPROVALS_ID: &str = "/v1/approvals/:id";
     pub const V1_APPROVALS_RESOLVE: &str = "/v1/approvals/:id/resolve";
@@ -44,6 +47,7 @@ pub mod routes {
         V1_TASKS_ATTENUATE,
         V1_AUDIT,
         V1_AUDIT_VERIFY,
+        V1_AUDIT_ANCHOR,
         V1_APPROVALS,
         V1_APPROVALS_ID,
         V1_APPROVALS_RESOLVE,
@@ -248,6 +252,14 @@ pub struct AuditQueryResponse {
     pub chain_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<store::AuditVerificationReport>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAnchorResponse {
+    pub algorithm: String,
+    pub anchor: String,
+    pub head_seq: u64,
+    pub head_hash: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,7 +475,9 @@ pub fn handle_healthz(_config: &GatewayConfig) -> ApiResponse<HealthzResponse> {
 
 pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
     let store_ok = state.has_store() && state.store_healthy().await;
-    let broker_ok = state.has_broker();
+    // Broker is only required when injection is enabled.
+    let broker_required = state.config.runtime_hooks.enable_broker_injection;
+    let broker_ok = !broker_required || state.has_broker();
     if store_ok && broker_ok {
         ApiResponse::ok(ReadyzResponse {
             ready: true,
@@ -556,6 +570,7 @@ pub async fn handle_v1_tasks(
 
     // Append lifecycle summary audit event before persisting task state so the decision
     // is durably recorded when the store enforces append-before-return semantics.
+    let hasher = audit_hasher(&state.config);
     let audit = AuditEvent {
         seq: 0,
         ts: inbound.now.to_string(),
@@ -563,11 +578,11 @@ pub async fn handle_v1_tasks(
         tool: Some(inbound.action.clone()),
         decision: state_str.to_string(),
         reason: out.error.as_ref().map(|e| format!("{e:?}")),
-        args_digest: Some(scopegate_core::audit::digest(&format!(
-            "{}:{}",
-            inbound.action, inbound.resource
-        ))),
-        result_digest: Some(scopegate_core::audit::digest(&stage)),
+        args_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!("{}:{}", inbound.action, inbound.resource),
+        )),
+        result_digest: Some(digest_with(hasher.as_ref(), &stage)),
         prev_hash: None,
         hash: None,
     };
@@ -719,6 +734,7 @@ pub async fn handle_v1_task_revoke(
     }
 
     // Append-before-return: durable audit for task revocation. Fail closed on append failure.
+    let hasher = audit_hasher(&state.config);
     let audit = AuditEvent {
         seq: 0,
         ts: revoked_at_ts,
@@ -726,14 +742,17 @@ pub async fn handle_v1_task_revoke(
         tool: Some("task.revoke".to_string()),
         decision: "revoked".to_string(),
         reason: reason.clone(),
-        args_digest: Some(scopegate_core::audit::digest(&format!(
-            "revocation_id={};revoked_by={}",
-            revocation_id_for_audit, revoked_by_for_audit
-        ))),
-        result_digest: Some(scopegate_core::audit::digest(&format!(
-            "revoked={};task_id={}",
-            task.revoked, task.id
-        ))),
+        args_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!(
+                "revocation_id={};revoked_by={}",
+                revocation_id_for_audit, revoked_by_for_audit
+            ),
+        )),
+        result_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!("revoked={};task_id={}", task.revoked, task.id),
+        )),
         prev_hash: None,
         hash: None,
     };
@@ -788,6 +807,9 @@ async fn append_attenuate_audit(
     reason: Option<String>,
     result_digest: Option<String>,
 ) -> Result<(), String> {
+    let hasher = audit_hasher(&state.config);
+    let args_digest = digest_with(hasher.as_ref(), task_id);
+    let result_digest = result_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
     let ev = AuditEvent {
         seq: 0,
         ts: now_unix().to_string(),
@@ -795,8 +817,8 @@ async fn append_attenuate_audit(
         tool: Some("task.attenuate".to_string()),
         decision: decision.to_string(),
         reason,
-        args_digest: Some(scopegate_core::audit::digest(task_id)),
-        result_digest,
+        args_digest: Some(args_digest),
+        result_digest: Some(result_digest),
         prev_hash: None,
         hash: None,
     };
@@ -1009,6 +1031,89 @@ pub async fn handle_v1_audit_verify(
     }
 }
 
+/// Get the SHA-256 chain-head anchor when audit_algorithm=sha256.
+/// Returns 404/unsupported when the gateway is not configured for SHA-256 audit chains.
+/// This provides tamper-evidence only — NOT a cryptographic security sign-off.
+/// The anchor is a point-in-time digest of the current chain head; publish it
+/// where the chain writer cannot rewrite it for meaningful detection.
+pub async fn handle_v1_audit_anchor(state: &AppState) -> ApiResponse<AuditAnchorResponse> {
+    // Only supported when sha256 audit algorithm is configured
+    let is_sha256 = matches!(state.config.audit_algorithm.as_deref(), Some("sha256"));
+    if !is_sha256 {
+        return ApiResponse::fail(
+            HttpStatus::NotFound,
+            "audit anchor unsupported: configure audit_algorithm=sha256 (tamper-evidence only)",
+        );
+    }
+
+    let Some(store) = &state.store else {
+        return ApiResponse::unavailable("store unavailable (fail-closed)");
+    };
+
+    // Query all audit events to compute the chain anchor
+    let events = match store.query_audit(AuditQuery::default()).await {
+        Ok(v) => v,
+        Err(e) => return map_store_err(e),
+    };
+
+    // Convert store events to core AuditEntry for chain verification.
+    // Store uses seq starting at 1; core expects seq starting at 0. Adjust by -1.
+    // Stored prev_hash/hash are raw SHA-256 bytes; hex-encode them for core.
+    let mut chain: Vec<scopegate_core::audit::AuditEntry> = Vec::with_capacity(events.len());
+    for ev in &events {
+        let prev_hash = ev
+            .prev_hash
+            .as_deref()
+            .map(hex::encode)
+            .unwrap_or_else(|| "genesis".to_string());
+        let hash = ev.hash.as_deref().map(hex::encode).unwrap_or_default();
+        chain.push(scopegate_core::audit::AuditEntry {
+            seq: ev.seq.saturating_sub(1) as u64,
+            ts: ev.ts.parse().unwrap_or(0),
+            task_id: ev.task_id.clone().unwrap_or_default(),
+            tool: ev.tool.clone().unwrap_or_default(),
+            decision: ev.decision.clone(),
+            reason: ev.reason.clone().unwrap_or_default(),
+            args_digest: ev.args_digest.clone().unwrap_or_default(),
+            result_digest: ev.result_digest.clone().unwrap_or_default(),
+            prev_hash,
+            hash,
+            metadata: Vec::new(),
+        });
+    }
+
+    // Verify the chain with SHA-256 hasher
+    #[cfg(feature = "sha2")]
+    {
+        use scopegate_core::audit::{sha256_chain_anchor, verify_sha256_chain_detailed};
+        if let Err(err) = verify_sha256_chain_detailed(&chain) {
+            return ApiResponse::fail(
+                HttpStatus::ServiceUnavailable,
+                format!("audit chain verification failed: {err}"),
+            );
+        }
+        let anchor = sha256_chain_anchor(&chain);
+        let (head_seq, head_hash) = match chain.last() {
+            Some(tail) => (tail.seq, tail.hash.clone()),
+            None => (0, "genesis".to_string()),
+        };
+        ApiResponse::ok(AuditAnchorResponse {
+            algorithm: "sha256".to_string(),
+            anchor,
+            head_seq,
+            head_hash,
+        })
+    }
+    #[cfg(not(feature = "sha2"))]
+    {
+        // This branch should be unreachable because is_sha256 requires the sha2 feature
+        ApiResponse::fail(
+            HttpStatus::ServiceUnavailable,
+            "sha256 audit not compiled (sha2 feature required)",
+        )
+    }
+}
+
 pub async fn handle_v1_approvals(
     state: &AppState,
     req: ApprovalDecisionRequest,
@@ -1132,6 +1237,7 @@ pub async fn handle_v1_approvals(
                 .lock()
                 .expect("approvals lock")
                 .resolve(&req.id, decision, now);
+            let hasher = audit_hasher(&state.config);
             let audit = AuditEvent {
                 seq: 0,
                 ts: now.to_string(),
@@ -1139,15 +1245,18 @@ pub async fn handle_v1_approvals(
                 tool: Some("approval.resolve".to_string()),
                 decision: format!("{:?}", r.status).to_lowercase(),
                 reason: req.reason.clone(),
-                args_digest: Some(scopegate_core::audit::digest(&format!(
-                    "approval_id={};principal={}",
-                    r.id,
-                    req.principal.as_deref().unwrap_or("")
-                ))),
-                result_digest: Some(scopegate_core::audit::digest(&format!(
-                    "status={:?};task_id={}",
-                    r.status, r.task_id
-                ))),
+                args_digest: Some(digest_with(
+                    hasher.as_ref(),
+                    &format!(
+                        "approval_id={};principal={}",
+                        r.id,
+                        req.principal.as_deref().unwrap_or("")
+                    ),
+                )),
+                result_digest: Some(digest_with(
+                    hasher.as_ref(),
+                    &format!("status={:?};task_id={}", r.status, r.task_id),
+                )),
                 prev_hash: None,
                 hash: None,
             };
