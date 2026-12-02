@@ -1,6 +1,17 @@
 # ScopeGate — Status
 
-> Factual status snapshot (2026-11-21). Not a release sign-off.
+> Factual status snapshot (2026-11-21; branch update 2026-12-02). Not a release sign-off.
+
+## Branch update — 2026-12-02 (`feat/prd-m0-m4`)
+
+- **Toolchain:** Rust 1.100.0 locally; `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings` pass.
+- **Tests:** `cargo test --all` **440 passed, 0 failed**; `cargo test --all --all-features` **478 passed, 0 failed**.
+- **CI:** now runs both default-feature and all-feature test suites (`biscuit`, `cedar`, `rmcp` included).
+- **Dashboard:** `npm ci && npm run build` passes; Timeline adds non-color decision badges, keyboard-accessible detail drawer, and filter empty states. Playwright+axe spec is an opt-in scaffold (not installed in CI).
+- **Bench:** unconfigured **38 passed, 7 xfailed**; report now includes PRD §14 pass conditions as targets.
+- **Docs:** added `docs/PRD.md` and ADRs `0006`–`0011`.
+- **Scaffolds added:** explicit SHA-256 audit chain/anchor helpers (default chain unchanged); HTTP (plaintext-only) vault secret resolver; Postgres migration statement splitting fix.
+- **Still not done:** Biscuit/Cedar runtime wiring, full `rmcp` front/pool, broker injection in the live path, production vault/TLS, decision cache, S2/HA/load, OTel, hosted demo, release artifacts, security sign-off.
 
 ## Current state (current source)
 

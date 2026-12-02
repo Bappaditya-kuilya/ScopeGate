@@ -15,6 +15,12 @@ ADRs capture significant technical decisions, their context, and consequences so
 | [0003](./0003-fail-closed-scaffold-semantics.md) | Fail-closed semantics and explicit scaffold limits | Accepted (target intent; partially modeled) | 2026-11-17 |
 | [0004](./0004-non-cryptographic-audit-hash-placeholder.md) | Non-cryptographic audit hash-chain placeholder in core | Accepted (temporary scaffold) | 2026-11-17 |
 | [0005](./0005-bench-and-sdk-scaffolds.md) | Bench, dashboard, and SDK scaffolds ahead of runtime integration | Accepted (scaffold strategy) | 2026-11-17 |
+| [0006](./0006-biscuit-tokens.md) | Biscuit tokens for task capability credentials | Accepted (target intent; feature-gated scaffold, not production-verified) | 2026-12-02 |
+| [0007](./0007-cedar-policy.md) | Cedar policy engine | Accepted (target intent; feature-gated scaffold, not production-verified) | 2026-12-02 |
+| [0008](./0008-rmcp.md) | Official Rust MCP SDK (`rmcp`) | Accepted (target intent; partial scaffold integration, not production-verified) | 2026-12-02 |
+| [0009](./0009-sqlx-storage.md) | SQLite to Postgres storage via SQLx | Accepted (target intent; SQLite scaffold in use, Postgres path not validated) | 2026-12-02 |
+| [0010](./0010-otel-prometheus.md) | OpenTelemetry traces with Prometheus metrics | Accepted (target intent; `/metrics` snapshot only, OTel not integrated) | 2026-12-02 |
+| [0011](./0011-decision-cache.md) | Policy decision cache to keep the hot path database-free | Accepted (target intent; not implemented in the S1 scaffold) | 2026-12-02 |
 
 > Add new ADRs to this index as they are created.
 
