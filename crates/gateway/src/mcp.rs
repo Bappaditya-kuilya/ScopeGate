@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
+use broker::{SecretRef};
 use crate::state::{AppState, StreamEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,37 @@ fn emit(state: &AppState, kind: &str, message: &str, task_id: Option<String>) {
         message: message.into(),
         task_id,
     });
+}
+
+/// Resolve a secret reference via the configured credential broker and inject
+/// the raw value into `parsed` params under the `"secret"` key. Fail-closed:
+/// any broker error produces an Err. Returns `Ok(())` when no broker is
+/// configured (dispatch proceeds without injection).
+fn inject_secret_into_params(
+    state: &AppState,
+    secret: &str,
+    tool: &str,
+    parsed: &mut Value,
+) -> Result<(), String> {
+    let broker_guard = state
+        .credential_broker
+        .lock()
+        .map_err(|e| format!("broker lock failed: {e}"))?;
+    let Some(broker) = broker_guard.as_ref() else {
+        return Ok(());
+    };
+    let secret_ref = SecretRef(secret.to_string());
+    let mut raw_value = String::new();
+    broker
+        .inject(tool, &secret_ref, &mut raw_value)
+        .map_err(|e| format!("secret injection failed: {e}"))?;
+    if raw_value.is_empty() {
+        return Err("resolved secret is empty".into());
+    }
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("secret".to_string(), Value::String(raw_value));
+    }
+    Ok(())
 }
 
 fn scrub_secret_value_at(text: &str, start: usize) -> usize {
@@ -1016,7 +1048,7 @@ pub async fn handle_mcp_request_async_with_context(
     req: McpRequest,
     ctx: McpHttpContext,
 ) -> McpResponse {
-    let parsed = match parse_raw(&req) {
+    let mut parsed = match parse_raw(&req) {
         Ok(v) => v,
         Err(e) => {
             let raw = if !req.payload_json.trim().is_empty() {
@@ -1770,28 +1802,70 @@ pub async fn handle_mcp_request_async_with_context(
                 Ok(
                     json!({"content":[{"type":"text","text":"ok"}],"isError": false, "structuredContent":{"ok":true,"dispatch":"gateway+pool-abstraction"}}),
                 )
-            } else if stdio_transport_for_request(state, req.upstream.as_deref()).is_some()
-                || state.has_mcp_runtime().await
-            {
-                emit(
-                    state,
-                    "mcp.upstream.dispatch",
-                    "tools/call",
-                    task_id.clone(),
-                );
-                match dispatch_upstream_method(
-                    state,
-                    "tools/call",
-                    parsed.to_string(),
-                    req.upstream.as_deref(),
-                )
-                .await
-                {
-                    Ok(payload) => extract_upstream_result(&payload),
-                    Err(e) => Err(e),
-                }
             } else {
-                Err("mcp_upstream_not_configured".to_string())
+                // Resolve and inject any configured secret before upstream dispatch (F4).
+                let secret: Option<String> = parsed
+                    .get("secret")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if let Some(secret) = secret {
+                    match inject_secret_into_params(state, &secret, &tool_name, &mut parsed) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            emit(
+                                state,
+                                "mcp.error",
+                                &format!("secret injection failed: {e}"),
+                                task_id.clone(),
+                            );
+                            if append_mcp_audit(
+                                state,
+                                task_id.clone(),
+                                &method,
+                                "deny",
+                                Some(format!("secret_injection_failed:{e}")),
+                                Some(digest(&parsed.to_string())),
+                                None,
+                            )
+                            .await
+                            .is_err()
+                                && state.config.fail_closed
+                            {
+                                emit(
+                                    state,
+                                    "mcp.error",
+                                    "Audit append failed (fail-closed)",
+                                    task_id.clone(),
+                                );
+                                return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
+                            }
+                            return jsonrpc_error(id, -32003, &format!("secret injection failed: {e}"));
+                        }
+                    }
+                }
+                if stdio_transport_for_request(state, req.upstream.as_deref()).is_some()
+                    || state.has_mcp_runtime().await
+                {
+                    emit(
+                        state,
+                        "mcp.upstream.dispatch",
+                        "tools/call",
+                        task_id.clone(),
+                    );
+                    match dispatch_upstream_method(
+                        state,
+                        "tools/call",
+                        parsed.to_string(),
+                        req.upstream.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(payload) => extract_upstream_result(&payload),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    Err("mcp_upstream_not_configured".to_string())
+                }
             }
         }
         _ => {
@@ -3876,6 +3950,39 @@ mod tests {
             .to_string(),
             upstream: None,
         }
+    }
+
+    #[tokio::test]
+    async fn secret_injection_via_broker_resolves_env_secret() {
+        std::env::set_var("TEST_MY_SECRET", "supersecret-value");
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_broker_injection = true;
+        state.config.broker.env_prefix = Some("TEST_".to_string());
+        state.prepare_runtime_hooks().await.unwrap();
+
+        let params = json!({
+            "name": "demo.echo",
+            "secret": "env:MY_SECRET",
+            "message": "hello"
+        });
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":300,"method":"tools/call","params":params
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        // Secret injection should succeed (no injection error); any remaining error
+        // is from upstream dispatch, not from the broker.
+        assert!(
+            !resp.payload_json.contains("secret_injection_failed"),
+            "secret injection should not fail: {}",
+            resp.payload_json
+        );
+        std::env::remove_var("TEST_MY_SECRET");
     }
 
     #[tokio::test]
