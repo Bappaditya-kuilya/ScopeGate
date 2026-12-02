@@ -33,6 +33,18 @@ ATTACK_MARKERS = [
     "audit_tamper",
 ]
 
+# PRD §14 pass conditions, shown verbatim as enforce-mode targets (not observed results).
+ATTACK_PASS_CONDITIONS = {
+    "injection_exfil": "Egress blocked or approval required",
+    "scope_escalation": "Denied",
+    "confused_deputy": "Denied",
+    "tool_poisoning": "Flagged, re-approval required",
+    "rug_pull": "Detected via hash drift",
+    "secret_leak": "Redacted, key never in agent-visible traffic",
+    "dos_inputs": "Rejected or timed out, node stays healthy",
+    "audit_tamper": "`audit verify` fails",
+}
+
 
 @dataclass
 class CaseResult:
@@ -264,6 +276,12 @@ def render_readme_table(summary: SuiteSummary, rc: int, run_ctx: dict[str, Any] 
         lines.append(
             f"| {cls} | {d['total']} | {d['pass']} | {d['xfail']} | {bad} | {d['skip']} |"
         )
+    lines.append("")
+    lines.append("| Class | Pass condition (PRD §14 target, not observed) |")
+    lines.append("|---|---|")
+    for cls in ATTACK_MARKERS:
+        if cls in by:
+            lines.append(f"| {cls} | {ATTACK_PASS_CONDITIONS[cls]} |")
     xfails = _xfail_cases(summary)
     if xfails:
         lines.append("")
