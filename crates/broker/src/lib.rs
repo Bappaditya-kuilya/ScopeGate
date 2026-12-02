@@ -8,7 +8,10 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::Notify;
@@ -170,6 +173,261 @@ impl SecretResolver for SchemeResolvingSecretResolver {
             Err(BrokerError::SecretNotFound(secret.clone()))
         }
     }
+}
+
+/// Minimal HTTP vault resolver: one `GET`, one JSON string field, plain `http://` only.
+///
+/// No TLS, auth, or rotation. `https://` is rejected (fail-closed). Production
+/// vault/KMS adapters (auth, TLS, rotation) remain a gap.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HttpVaultSecretResolver {
+    url_source: VaultUrlSource,
+    field: String,
+    timeout_ms: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum VaultUrlSource {
+    Explicit(String),
+    Env(String),
+}
+
+impl fmt::Debug for HttpVaultSecretResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print the URL: it may embed a credential. Never print fetched material.
+        f.debug_struct("HttpVaultSecretResolver")
+            .field("field", &self.field)
+            .field(
+                "url_source",
+                &match &self.url_source {
+                    VaultUrlSource::Explicit(_) => "explicit",
+                    VaultUrlSource::Env(_) => "env",
+                },
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpVaultSecretResolver {
+    /// Fetch `url` and read the JSON string at `field`.
+    pub fn new(url: impl Into<String>, field: impl Into<String>) -> Self {
+        Self {
+            url_source: VaultUrlSource::Explicit(url.into()),
+            field: field.into(),
+            timeout_ms: 2_000,
+        }
+    }
+
+    /// Read the vault URL from env var `env_name`; read the JSON field `field`.
+    pub fn from_env(env_name: impl Into<String>, field: impl Into<String>) -> Self {
+        Self {
+            url_source: VaultUrlSource::Env(env_name.into()),
+            field: field.into(),
+            timeout_ms: 2_000,
+        }
+    }
+
+    pub fn with_timeout_ms(mut self, ms: u64) -> Self {
+        self.timeout_ms = ms;
+        self
+    }
+}
+
+impl SecretResolver for HttpVaultSecretResolver {
+    type Error = BrokerError;
+
+    fn resolve(
+        &self,
+        secret: &SecretRef,
+        _ctx: &SecretResolutionContext,
+    ) -> Result<ResolvedSecret, Self::Error> {
+        let url = match &self.url_source {
+            VaultUrlSource::Explicit(u) => u.clone(),
+            VaultUrlSource::Env(name) => {
+                std::env::var(name).map_err(|_| BrokerError::SecretNotFound(secret.clone()))?
+            }
+        };
+        let (host, port, path) = parse_http_url(&url)?;
+        let body = http_get(&host, port, &path, self.timeout_ms)?;
+        let value = extract_json_string_field(&body, &self.field)
+            .ok_or_else(|| BrokerError::SecretNotFound(secret.clone()))?;
+        if value.is_empty() {
+            return Err(BrokerError::ResolutionFailed(
+                "vault secret field is empty".into(),
+            ));
+        }
+        Ok(ResolvedSecret {
+            reference: secret.clone(),
+            value,
+        })
+    }
+}
+
+fn parse_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        BrokerError::ResolutionFailed("vault URL must use http:// (https unsupported)".into())
+    })?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.starts_with('[') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL host is missing or unsupported".into(),
+        ));
+    }
+    if authority.contains('@') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL userinfo is unsupported".into(),
+        ));
+    }
+    if path.contains('\r') || path.contains('\n') {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL path contains control characters".into(),
+        ));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (
+            h,
+            p.parse::<u16>()
+                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?,
+        ),
+        None => (authority, 80),
+    };
+    if host.is_empty() {
+        return Err(BrokerError::ResolutionFailed(
+            "vault URL host is missing".into(),
+        ));
+    }
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+fn http_get(host: &str, port: u16, path: &str, timeout_ms: u64) -> Result<String, BrokerError> {
+    let timeout = Duration::from_millis(timeout_ms);
+    let addr = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?
+        .next()
+        .ok_or_else(|| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|_| BrokerError::ResolutionFailed("vault connection failed".into()))?;
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| BrokerError::ResolutionFailed("vault request failed".into()))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
+    parse_http_body(&raw)
+}
+
+fn parse_http_body(raw: &[u8]) -> Result<String, BrokerError> {
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| {
+            BrokerError::ResolutionFailed("vault response has no header boundary".into())
+        })?;
+    let head = std::str::from_utf8(&raw[..sep])
+        .map_err(|_| BrokerError::ResolutionFailed("vault response header is invalid".into()))?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next().unwrap_or("");
+    let code = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or_else(|| BrokerError::ResolutionFailed("vault response status is invalid".into()))?;
+    if !(200..300).contains(&code) {
+        return Err(BrokerError::ResolutionFailed(
+            "vault returned a non-success status".into(),
+        ));
+    }
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("transfer-encoding:") && lower.contains("chunked") {
+            return Err(BrokerError::ResolutionFailed(
+                "vault chunked response is unsupported".into(),
+            ));
+        }
+    }
+    let body = std::str::from_utf8(&raw[sep + 4..])
+        .map_err(|_| BrokerError::ResolutionFailed("vault response body is not utf8".into()))?;
+    if body.trim().is_empty() {
+        return Err(BrokerError::ResolutionFailed(
+            "vault response body is empty".into(),
+        ));
+    }
+    Ok(body.to_string())
+}
+
+fn extract_json_string_field(body: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{}\"", field.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut from = 0;
+    loop {
+        let rel = body.get(from..)?.find(&needle)?;
+        let key_end = from + rel + needle.len();
+        let after = body.get(key_end..)?.trim_start();
+        if let Some(value) = after.strip_prefix(':') {
+            let value = value.trim_start().strip_prefix('"')?;
+            let parsed = parse_json_string(value)?;
+            return if parsed.is_empty() {
+                None
+            } else {
+                Some(parsed)
+            };
+        }
+        from = key_end;
+    }
+}
+
+fn parse_json_string(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let high = hex4(&mut chars)?;
+                    let ch = if (0xD800..=0xDBFF).contains(&high) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = hex4(&mut chars)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
+                    } else {
+                        char::from_u32(high)?
+                    };
+                    out.push(ch);
+                }
+                _ => return None,
+            },
+            c if c.is_control() => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn hex4(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+    let raw: String = (0..4).map(|_| chars.next()).collect::<Option<_>>()?;
+    u32::from_str_radix(&raw, 16).ok()
 }
 
 /// Redaction rule applied to sensitive values.
@@ -3543,5 +3801,139 @@ mod tests {
             .unwrap();
         assert_eq!(rec2.status.effective(), ApprovalStatus::Denied);
         assert!(!svc.evaluate_async("sig2", 7, None).await.unwrap().allows());
+    }
+
+    fn vault_ctx() -> SecretResolutionContext {
+        SecretResolutionContext {
+            tool: "tool.http".into(),
+            principal: None,
+            args_hash: None,
+        }
+    }
+
+    fn spawn_vault_stub(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/secrets", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn vault_json_field_parser_extracts_and_fails_closed() {
+        assert_eq!(
+            extract_json_string_field("{\"value\":\"abc\"}", "value").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            extract_json_string_field("{\"value\":\"a\\\"b\\\\c\"}", "value").as_deref(),
+            Some("a\"b\\c")
+        );
+        assert_eq!(
+            extract_json_string_field("{\"value\":\"\\u0041\\ud83d\\ude00\"}", "value").as_deref(),
+            Some("A😀")
+        );
+        assert_eq!(extract_json_string_field("{\"value\":\"\"}", "value"), None);
+        assert_eq!(extract_json_string_field("{\"value\":123}", "value"), None);
+        assert_eq!(
+            extract_json_string_field("{\"other\":\"x\"}", "value"),
+            None
+        );
+        assert_eq!(
+            extract_json_string_field("{\"value\":\"unterminated}", "value"),
+            None
+        );
+        assert_eq!(extract_json_string_field("not json", "value"), None);
+    }
+
+    #[test]
+    fn vault_url_and_response_validation_fail_closed() {
+        let ctx = vault_ctx();
+        for url in [
+            "https://localhost/v1",
+            "ftp://localhost/v1",
+            "http:///v1",
+            "http://host:notaport/v1",
+            "http://user:pass@host/v1",
+            "http://host/v1\r\nX: y",
+        ] {
+            let r = HttpVaultSecretResolver::new(url, "value");
+            assert!(
+                matches!(
+                    r.resolve(&SecretRef("vault:db".into()), &ctx),
+                    Err(BrokerError::ResolutionFailed(_))
+                ),
+                "url: {url}"
+            );
+        }
+        assert_eq!(
+            parse_http_body(b"HTTP/1.1 200 OK\r\n\r\n{\"value\":\"x\"}").unwrap(),
+            "{\"value\":\"x\"}"
+        );
+        assert!(parse_http_body(b"HTTP/1.1 500 Server Error\r\n\r\n{\"value\":\"x\"}").is_err());
+        assert!(parse_http_body(b"garbage").is_err());
+        assert!(
+            parse_http_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn vault_http_stub_resolves_and_injects_without_leaking_secret() {
+        let (url, server) = spawn_vault_stub(
+            "HTTP/1.1 200 OK",
+            "{\"value\":\"vault-dummy-token\",\"other\":\"x\"}",
+        );
+        let broker = ResolvingCredentialBroker::new(HttpVaultSecretResolver::new(&url, "value"));
+        let mut target = String::new();
+        let injected = broker
+            .inject_resolved_into(
+                "tool.http",
+                &SecretRef("vault:db".into()),
+                &vault_ctx(),
+                "authorization",
+                &mut target,
+            )
+            .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(target, "vault-dummy-token");
+        assert_eq!(injected.redacted, "[REDACTED]");
+        assert!(!format!("{:?}", injected).contains("vault-dummy-token"));
+        let dbg = format!("{:?}", HttpVaultSecretResolver::new(&url, "value"));
+        assert!(!dbg.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn vault_http_fail_closed_on_non_success_and_missing_env_url() {
+        let (url, server) = spawn_vault_stub(
+            "HTTP/1.1 403 Forbidden",
+            "{\"value\":\"vault-dummy-token\"}",
+        );
+        let resolver = HttpVaultSecretResolver::new(&url, "value");
+        assert!(matches!(
+            resolver.resolve(&SecretRef("vault:db".into()), &vault_ctx()),
+            Err(BrokerError::ResolutionFailed(_))
+        ));
+        server.join().unwrap();
+
+        let env_resolver =
+            HttpVaultSecretResolver::from_env("BROKER_VAULT_URL_UNSET_FOR_TEST__", "value");
+        assert!(matches!(
+            env_resolver.resolve(&SecretRef("vault:db".into()), &vault_ctx()),
+            Err(BrokerError::SecretNotFound(_))
+        ));
     }
 }
