@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gateway::{config, mcp, server, state::AppState};
 use store::{BackendKind, InMemoryStore, PostgresStore, SqliteStore, Store, StoreConfig};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing_subscriber::EnvFilter;
 
 fn stdio_mode_requested(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|a| a == "--stdio" || a == "stdio")
@@ -18,11 +19,31 @@ fn sqlite_database_url_or_default(configured: Option<&str>) -> String {
         .to_string()
 }
 
+/// Configure the tracing subscriber. MCP stdio traffic stays on stdout, so all
+/// tracing events are emitted to stderr. `RUST_LOG` (via `EnvFilter`) controls
+/// verbosity; `gateway=info` and `tower=warn` are the defaults.
+fn init_tracing() {
+    let filter = EnvFilter::from_default_env()
+        .add_directive(
+            "gateway=info"
+                .parse()
+                .expect("gateway=info is a valid tracing directive"),
+        )
+        .add_directive(
+            "tower=warn"
+                .parse()
+                .expect("tower=warn is a valid tracing directive"),
+        );
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+}
+
 fn main() -> anyhow::Result<()> {
     // Keep MCP stdio stdout clean for protocol traffic.
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .try_init();
+    init_tracing();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -43,7 +64,11 @@ async fn serve_stdio(state: Arc<AppState>) -> anyhow::Result<()> {
             payload_json: trimmed.to_string(),
             upstream: None,
         };
+        let span =
+            tracing::info_span!("gateway.stdio.request", method = %req.method, fail_closed = false);
+        let _request = span.enter();
         let resp = mcp::handle_mcp_request_async(&state, req).await;
+        span.record("fail_closed", resp.fail_closed);
         stdout.write_all(resp.payload_json.as_bytes()).await?;
         stdout.write_all(b"\n").await?;
         stdout.flush().await?;
@@ -54,132 +79,137 @@ async fn serve_stdio(state: Arc<AppState>) -> anyhow::Result<()> {
 // (URL heuristics handled in config; startup honors explicit store selection)
 
 async fn async_main() -> anyhow::Result<()> {
-    // Load config from scopegate.toml if present, else env/defaults; keep fail-closed.
-    let path = std::env::var("GATEWAY_CONFIG")
-        .or_else(|_| std::env::var("SCOPEGATE_CONFIG"))
-        .unwrap_or_else(|_| "scopegate.toml".to_string());
-    let mut cfg = config::load_gateway_config_from_path(&path);
-    if cfg.rules.is_empty() {
-        // Safe default demo/dev rule set can be overridden by config; still fail-closed otherwise.
-        cfg = cfg.with_rules(vec![
-            scopegate_core::policy::Rule::exact(
-                "agent",
-                "tool.invoke",
-                "tool",
-                scopegate_core::policy::PolicyDecision::Permit,
-            ),
-            scopegate_core::policy::Rule::exact(
-                "anonymous",
-                "tools/list",
-                "tools/list",
-                scopegate_core::policy::PolicyDecision::Permit,
-            ),
-            scopegate_core::policy::Rule::exact(
-                "anonymous",
-                "tools/call",
-                "gateway.health",
-                scopegate_core::policy::PolicyDecision::Permit,
-            ),
-            scopegate_core::policy::Rule::exact(
-                "anonymous",
-                "tools/call",
-                "tools/call",
-                scopegate_core::policy::PolicyDecision::Permit,
-            ),
-        ]);
-    }
-    // CLI override for stdio proof/source runs.
-    if stdio_mode_requested(std::env::args()) {
-        cfg.mcp_mode = config::McpMode::Stdio;
-    }
-
-    let addr_str = std::env::var("GATEWAY_ADDR")
-        .ok()
-        .or_else(|| cfg.listen_addr.clone())
-        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
-    let addr: SocketAddr = addr_str
-        .parse()
-        .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8080)));
-
-    // Attach store by explicit selection; durable backends fail closed on
-    // init/connect/migrate/health errors.
-    let store: Arc<dyn Store> = match cfg.store_selection {
-        config::StoreSelection::Postgres => {
-            let db_url = cfg.store_database_url.clone().ok_or_else(|| {
-                anyhow::anyhow!("postgres store selected but database URL missing (fail-closed)")
-            })?;
-            let store_cfg = StoreConfig {
-                backend: BackendKind::Postgres,
-                database_url: db_url.clone(),
-                fail_closed_on_audit_error: cfg.fail_closed,
-            };
-            let mut pg = PostgresStore::new(store_cfg)
-                .map_err(|e| anyhow::anyhow!("postgres store init failed (fail-closed): {e}"))?;
-            pg.connect()
-                .await
-                .map_err(|e| anyhow::anyhow!("postgres store connect failed (fail-closed): {e}"))?;
-            pg.migrate()
-                .await
-                .map_err(|e| anyhow::anyhow!("postgres store migrate failed (fail-closed): {e}"))?;
-            pg.health_check().await.map_err(|e| {
-                anyhow::anyhow!("postgres store health check failed (fail-closed): {e}")
-            })?;
-            tracing::info!(database_url = %db_url, "using postgres durable store");
-            Arc::new(pg)
+    let (mode, state, store_kind, addr) = {
+        let _startup = tracing::info_span!("gateway.startup").entered();
+        // Load config from scopegate.toml if present, else env/defaults; keep fail-closed.
+        let path = std::env::var("GATEWAY_CONFIG")
+            .or_else(|_| std::env::var("SCOPEGATE_CONFIG"))
+            .unwrap_or_else(|_| "scopegate.toml".to_string());
+        let mut cfg = config::load_gateway_config_from_path(&path);
+        if cfg.rules.is_empty() {
+            // Safe default demo/dev rule set can be overridden by config; still fail-closed otherwise.
+            cfg = cfg.with_rules(vec![
+                scopegate_core::policy::Rule::exact(
+                    "agent",
+                    "tool.invoke",
+                    "tool",
+                    scopegate_core::policy::PolicyDecision::Permit,
+                ),
+                scopegate_core::policy::Rule::exact(
+                    "anonymous",
+                    "tools/list",
+                    "tools/list",
+                    scopegate_core::policy::PolicyDecision::Permit,
+                ),
+                scopegate_core::policy::Rule::exact(
+                    "anonymous",
+                    "tools/call",
+                    "gateway.health",
+                    scopegate_core::policy::PolicyDecision::Permit,
+                ),
+                scopegate_core::policy::Rule::exact(
+                    "anonymous",
+                    "tools/call",
+                    "tools/call",
+                    scopegate_core::policy::PolicyDecision::Permit,
+                ),
+            ]);
         }
-        config::StoreSelection::SqliteWal => {
-            let db_url = sqlite_database_url_or_default(cfg.store_database_url.as_deref());
-            let store_cfg = StoreConfig {
-                backend: BackendKind::SqliteWal,
-                database_url: db_url.clone(),
-                fail_closed_on_audit_error: cfg.fail_closed,
-            };
-            let mut sqlite = SqliteStore::new(store_cfg)
-                .map_err(|e| anyhow::anyhow!("sqlite store init failed (fail-closed): {e}"))?;
-            sqlite
-                .connect()
-                .await
-                .map_err(|e| anyhow::anyhow!("sqlite store connect failed (fail-closed): {e}"))?;
-            sqlite
-                .migrate()
-                .await
-                .map_err(|e| anyhow::anyhow!("sqlite store migrate failed (fail-closed): {e}"))?;
-            sqlite.health_check().await.map_err(|e| {
-                anyhow::anyhow!("sqlite store health check failed (fail-closed): {e}")
-            })?;
-            tracing::info!(database_url = %db_url, "using sqlite durable store");
-            Arc::new(sqlite)
+        // CLI override for stdio proof/source runs.
+        if stdio_mode_requested(std::env::args()) {
+            cfg.mcp_mode = config::McpMode::Stdio;
         }
-        config::StoreSelection::InMemory => Arc::new(InMemoryStore::default()),
+
+        // Attach store by explicit selection; durable backends fail closed on
+        // init/connect/migrate/health errors.
+        let store: Arc<dyn Store> = match cfg.store_selection {
+            config::StoreSelection::Postgres => {
+                let db_url = cfg.store_database_url.clone().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "postgres store selected but database URL missing (fail-closed)"
+                    )
+                })?;
+                let store_cfg = StoreConfig {
+                    backend: BackendKind::Postgres,
+                    database_url: db_url.clone(),
+                    fail_closed_on_audit_error: cfg.fail_closed,
+                };
+                let mut pg = PostgresStore::new(store_cfg).map_err(|e| {
+                    anyhow::anyhow!("postgres store init failed (fail-closed): {e}")
+                })?;
+                pg.connect().await.map_err(|e| {
+                    anyhow::anyhow!("postgres store connect failed (fail-closed): {e}")
+                })?;
+                pg.migrate().await.map_err(|e| {
+                    anyhow::anyhow!("postgres store migrate failed (fail-closed): {e}")
+                })?;
+                pg.health_check().await.map_err(|e| {
+                    anyhow::anyhow!("postgres store health check failed (fail-closed): {e}")
+                })?;
+                tracing::info!(database_url = %db_url, "using postgres durable store");
+                Arc::new(pg)
+            }
+            config::StoreSelection::SqliteWal => {
+                let db_url = sqlite_database_url_or_default(cfg.store_database_url.as_deref());
+                let store_cfg = StoreConfig {
+                    backend: BackendKind::SqliteWal,
+                    database_url: db_url.clone(),
+                    fail_closed_on_audit_error: cfg.fail_closed,
+                };
+                let mut sqlite = SqliteStore::new(store_cfg)
+                    .map_err(|e| anyhow::anyhow!("sqlite store init failed (fail-closed): {e}"))?;
+                sqlite.connect().await.map_err(|e| {
+                    anyhow::anyhow!("sqlite store connect failed (fail-closed): {e}")
+                })?;
+                sqlite.migrate().await.map_err(|e| {
+                    anyhow::anyhow!("sqlite store migrate failed (fail-closed): {e}")
+                })?;
+                sqlite.health_check().await.map_err(|e| {
+                    anyhow::anyhow!("sqlite store health check failed (fail-closed): {e}")
+                })?;
+                tracing::info!(database_url = %db_url, "using sqlite durable store");
+                Arc::new(sqlite)
+            }
+            config::StoreSelection::InMemory => Arc::new(InMemoryStore::default()),
+        };
+        let store_kind = store.backend().to_string();
+
+        let mut app = AppState::fail_closed().with_store(store);
+        let listen_addr = cfg.listen_addr.clone();
+        app.config = cfg;
+        app.configure_mcp_runtime();
+        // Fail closed when MCP upstreams are configured but runtime wiring is unavailable.
+        if !app.config.mcp_upstreams.is_empty() && !app.has_mcp_runtime().await {
+            anyhow::bail!(
+                "startup MCP runtime wiring failed (fail-closed): configured upstreams unavailable"
+            );
+        }
+        // Startup hook checks/state prep (rate-limit state, revocation sync, optional approval rehydration). Fail closed.
+        app.prepare_runtime_hooks().await.map_err(|e| {
+            anyhow::anyhow!("startup runtime hook preparation failed (fail-closed): {e}")
+        })?;
+
+        // S1 startup rehydration (fail-closed) to keep broker/store views consistent across restarts.
+        // Avoid duplicate query when approval-store hook already rehydrated during prepare.
+        if !app.config.runtime_hooks.use_approval_store {
+            app.rehydrate_pending_approvals_from_store()
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!("startup approval rehydration failed (fail-closed): {e}")
+                })?;
+        }
+
+        let mode = app.config.mcp_mode;
+        let state = Arc::new(app);
+        let addr_str = std::env::var("GATEWAY_ADDR")
+            .ok()
+            .or_else(|| listen_addr.clone())
+            .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+        let addr: SocketAddr = addr_str
+            .parse()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8080)));
+        (mode, state, store_kind, addr)
     };
-    let store_kind = store.backend().to_string();
-
-    let mut app = AppState::fail_closed().with_store(store);
-    app.config = cfg;
-    app.configure_mcp_runtime();
-    // Fail closed when MCP upstreams are configured but runtime wiring is unavailable.
-    if !app.config.mcp_upstreams.is_empty() && !app.has_mcp_runtime().await {
-        anyhow::bail!(
-            "startup MCP runtime wiring failed (fail-closed): configured upstreams unavailable"
-        );
-    }
-    // Startup hook checks/state prep (rate-limit state, revocation sync, optional approval rehydration). Fail closed.
-    app.prepare_runtime_hooks().await.map_err(|e| {
-        anyhow::anyhow!("startup runtime hook preparation failed (fail-closed): {e}")
-    })?;
-
-    // S1 startup rehydration (fail-closed) to keep broker/store views consistent across restarts.
-    // Avoid duplicate query when approval-store hook already rehydrated during prepare.
-    if !app.config.runtime_hooks.use_approval_store {
-        app.rehydrate_pending_approvals_from_store()
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!("startup approval rehydration failed (fail-closed): {e}")
-            })?;
-    }
-
-    let mode = app.config.mcp_mode;
-    let state = Arc::new(app);
 
     match mode {
         config::McpMode::Stdio => {
@@ -187,6 +217,8 @@ async fn async_main() -> anyhow::Result<()> {
             serve_stdio(state).await
         }
         config::McpMode::Http => {
+            let _serve =
+                tracing::info_span!("gateway.serve.http", %addr, store = %store_kind).entered();
             tracing::info!(%addr, store = %store_kind, "starting gateway HTTP server (store wired, fail-closed defaults)");
             server::serve(addr, state).await
         }

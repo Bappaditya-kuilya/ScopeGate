@@ -369,6 +369,7 @@ async fn mutation_audit_chain_remains_verifiable_across_paths() {
     assert!(rep.checked_events >= 4);
 }
 
+#[cfg(feature = "sha2")]
 #[tokio::test]
 async fn sha256_audit_anchor_returns_anchor_when_configured() {
     let st = state_with_store_sha256();
@@ -395,6 +396,7 @@ async fn sha256_audit_anchor_404_when_fnv_configured() {
     assert!(resp.error.unwrap().contains("audit anchor unsupported"));
 }
 
+#[cfg(feature = "sha2")]
 #[tokio::test]
 async fn sha256_audit_chain_verifies_and_anchor_matches() {
     let st = state_with_store_sha256();
@@ -449,6 +451,7 @@ async fn sha256_audit_chain_verifies_and_anchor_matches() {
     );
 }
 
+#[cfg(feature = "sha2")]
 #[tokio::test]
 async fn sha256_audit_anchor_detects_tamper() {
     let st = state_with_store_sha256();
