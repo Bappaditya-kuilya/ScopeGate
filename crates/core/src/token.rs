@@ -1328,6 +1328,13 @@ pub mod biscuit_adapter {
         now_unix: u64,
     ) -> Result<(), biscuit_auth::error::Token> {
         let mut authorizer = biscuit.authorizer()?;
+        // The upstream default is a 1 ms datalog budget. That is too tight under
+        // load and surfaces as a spurious `Revoked` on a valid token. Keep a
+        // bounded evaluation ceiling, but leave enough headroom to avoid
+        // load-dependent false denials. This is a safety limit, not a latency target.
+        let mut limits = authorizer.limits().clone();
+        limits.max_time = std::time::Duration::from_millis(100);
+        authorizer.set_limits(limits);
         // Ambient time for expiry checks: `check if time($time), $time < expiry`.
         authorizer.add_code(format!(
             "time({});\nallow if true;",
