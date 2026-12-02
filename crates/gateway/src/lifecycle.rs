@@ -297,6 +297,50 @@ fn evaluate_policy(
     (eval, false)
 }
 
+/// When `dry_run` is enabled, records a "would-deny" audit event and returns
+/// an allow outcome so the call proceeds (preview mode). Returns `None` when
+/// the call should be denied normally (enforce mode). Audit-append failures
+/// remain fail-closed: if recording the would-deny audit entry fails and
+/// `fail_closed` is set, returns a deny outcome instead.
+fn dry_run_would_deny(
+    log: &mut Vec<AuditEntry>,
+    req: &InboundRequest,
+    config: &GatewayConfig,
+    stage: Stage,
+    reason: &str,
+) -> Option<GatewayOutcome> {
+    if !config.dry_run {
+        return None;
+    }
+    let stage_name = match stage {
+        Stage::AuthVerify => "auth_verify",
+        Stage::BudgetRateLimit => "budget_rate_limit",
+        Stage::Policy => "policy",
+        Stage::Taint => "taint",
+        Stage::Approval => "approval",
+        _ => "deny",
+    };
+    let audit_ok = audit_decision(
+        log,
+        req,
+        config,
+        stage_name,
+        "deny",
+        format!("would-deny (dry-run): {reason}"),
+    );
+    if !audit_ok && config.fail_closed {
+        return Some(deny(log, Stage::Audit, GatewayError::AuditInvalid, None));
+    }
+    Some(GatewayOutcome {
+        allowed: true,
+        stage,
+        audit_verified: verify_chain(log),
+        audit_entries: log.len(),
+        injected: None,
+        error: None,
+    })
+}
+
 /// Runs the lifecycle and returns both the outcome and the in-memory hash-chained audit log.
 /// Useful for durable/store-backed audit persistence hooks and fail-closed verification flows.
 /// This is the backward-compatible entrypoint that falls back to local rule evaluation.
@@ -340,6 +384,11 @@ pub fn handle_request_with_hooks_and_log_and_policy(
 
     // 1) auth verify
     if req.principal.trim().is_empty() {
+        if let Some(out) =
+            dry_run_would_deny(&mut log, req, config, Stage::AuthVerify, "empty principal")
+        {
+            return (out, log);
+        }
         if !audit_decision(
             &mut log,
             req,
@@ -369,6 +418,15 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         .map(|s| s.as_str())
         .collect();
     if let Err(e) = req.token.validate(req.now, &revoked_refs) {
+        if let Some(out) = dry_run_would_deny(
+            &mut log,
+            req,
+            config,
+            Stage::AuthVerify,
+            &format!("token invalid: {e:?}"),
+        ) {
+            return (out, log);
+        }
         if !audit_decision(
             &mut log,
             req,
@@ -393,6 +451,15 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         );
     }
     if config.require_token_scope_for_action && !req.token.allows_scope(&req.action) {
+        if let Some(out) = dry_run_would_deny(
+            &mut log,
+            req,
+            config,
+            Stage::AuthVerify,
+            "token scope missing for action",
+        ) {
+            return (out, log);
+        }
         if !audit_decision(
             &mut log,
             req,
@@ -437,6 +504,11 @@ pub fn handle_request_with_hooks_and_log_and_policy(
 
     // 2) budget/rate-limit hook
     if let Some(reason) = exceeded_hint_reason(&req.hints) {
+        if let Some(out) =
+            dry_run_would_deny(&mut log, req, config, Stage::BudgetRateLimit, &reason)
+        {
+            return (out, log);
+        }
         if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
             return (
                 deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
@@ -468,6 +540,11 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             } else {
                 format!("tracker: {}", limit_decision.reasons.join(", "))
             };
+            if let Some(out) =
+                dry_run_would_deny(&mut log, req, config, Stage::BudgetRateLimit, &reason)
+            {
+                return (out, log);
+            }
             if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
                 return (
                     deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
