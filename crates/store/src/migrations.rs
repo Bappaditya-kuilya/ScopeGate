@@ -261,12 +261,18 @@ pub async fn apply_migrations(backend: BackendKind, database_url: &str) -> Store
                         crate::durable::map_durable_error("postgres begin migration tx", e)
                     })?;
 
-                    if let Err(e) = conn.execute(m.sql).await {
-                        let _ = conn.execute("ROLLBACK").await;
-                        return Err(crate::durable::map_durable_error(
-                            &format!("postgres migrate {}", m.name),
-                            e,
-                        ));
+                    // sqlx prepared statements accept only one statement on Postgres
+                    // (SQLite tolerates more, but that behavior is deprecated). Embedded
+                    // migration scripts contain several statements, so run each one inside
+                    // the same explicit transaction to keep the migration atomic.
+                    for stmt in m.sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Err(e) = conn.execute(stmt).await {
+                            let _ = conn.execute("ROLLBACK").await;
+                            return Err(crate::durable::map_durable_error(
+                                &format!("postgres migrate {}", m.name),
+                                e,
+                            ));
+                        }
                     }
 
                     if let Err(e) = sqlx::query(
