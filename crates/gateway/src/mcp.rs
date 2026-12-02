@@ -21,8 +21,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
-use broker::{SecretRef};
 use crate::state::{AppState, StreamEvent};
+use broker::SecretRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpEndpoint;
@@ -1837,9 +1837,17 @@ pub async fn handle_mcp_request_async_with_context(
                                     "Audit append failed (fail-closed)",
                                     task_id.clone(),
                                 );
-                                return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
+                                return jsonrpc_error(
+                                    id,
+                                    -32000,
+                                    "Audit append failed (fail-closed)",
+                                );
                             }
-                            return jsonrpc_error(id, -32003, &format!("secret injection failed: {e}"));
+                            return jsonrpc_error(
+                                id,
+                                -32003,
+                                &format!("secret injection failed: {e}"),
+                            );
                         }
                     }
                 }

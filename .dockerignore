@@ -1,0 +1,51 @@
+# ScopeGate — Docker build context exclusions
+# Keeps the gateway image build context small and avoids leaking dev artifacts.
+
+# Version control
+.git/
+.gitignore
+.dockerignore
+
+# Rust build artifacts
+target/
+
+# Node / dashboard
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python / bench
+__pycache__/
+*.pyc
+*.pyo
+bench/
+*.egg-info/
+.pytest_cache/
+.coverage
+
+# Local runtime data
+.scopegate/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Documentation / plans (not needed in image)
+docs/
+*.md
+LICENSE
+README.md
+
+# E2E / evidence
+e2e/logs/
+e2e/artifacts/
+bench/
