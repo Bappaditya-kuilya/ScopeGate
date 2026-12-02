@@ -1086,6 +1086,7 @@ impl AppState {
     pub async fn prepare_runtime_hooks(&self) -> Result<(), String> {
         self.configure_rate_limit_state();
         self.configure_credential_broker();
+        self.initialize_cedar_engine()?;
         if self.config.runtime_hooks.sync_revocations_from_store && self.store.is_none() {
             return Err("revocation sync hook requires store (fail-closed)".into());
         }
@@ -2463,6 +2464,29 @@ sys.stdin.readline()
             tracker.token_total_calls("tok-rt"),
             1,
             "repeated hook prep must not reset in-process rate/budget counters"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_runtime_hooks_initializes_cedar_engine_when_policy_configured() {
+        let mut state = AppState::fail_closed();
+        state.config.cedar_policy =
+            Some("permit(principal, action, resource) when { true };".into());
+        let version = state.initialize_cedar_engine().expect("cedar init");
+        assert_ne!(version, 0, "policy config hash should be non-zero");
+        assert!(state.cedar_engine().is_some(), "cedar engine should be set");
+
+        // prepare_runtime_hooks should keep it initialized (idempotent).
+        state.prepare_runtime_hooks().await.unwrap();
+        assert!(state.cedar_engine().is_some());
+
+        // The cached engine should evaluate a permit request.
+        let engine_guard = state.cedar_engine();
+        let engine = engine_guard.as_ref().expect("engine set");
+        let req = scopegate_core::policy::PolicyRequest::new("a", "tool.invoke", "tool");
+        assert_eq!(
+            engine.evaluate(&req).decision,
+            scopegate_core::policy::PolicyDecision::Permit
         );
     }
 }
