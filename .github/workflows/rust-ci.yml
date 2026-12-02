@@ -35,8 +35,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
 
-      - name: Tests
+      - name: Tests (default features)
         run: cargo test --all
+
+      - name: Tests (all features: biscuit, cedar, rmcp)
+        run: cargo test --all --all-features
 
       # Best-effort security checks (non-blocking until tooling/policy is stabilized).
       - name: Cargo audit (best effort)
