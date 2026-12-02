@@ -27,6 +27,7 @@ pub fn router(state: SharedState) -> Router {
         .route(routes::METRICS, get(metrics))
         .route(routes::V1_TASKS, post(v1_tasks).get(v1_tasks_list))
         .route(routes::V1_TASKS_REVOKE, post(v1_task_revoke))
+        .route(routes::V1_TASKS_ATTENUATE, post(v1_task_attenuate))
         .route(routes::V1_TASKS_ID, get(v1_task_get))
         .route(routes::V1_AUDIT, get(v1_audit_get).post(v1_audit_post))
         .route(routes::V1_AUDIT_VERIFY, get(v1_audit_verify))
@@ -172,6 +173,20 @@ async fn v1_task_revoke(
         serde_json::from_slice::<api::TaskRevokeRequest>(&body).unwrap_or_default()
     };
     let resp = api::handle_v1_task_revoke(&state, &id, req).await;
+    json_response(resp)
+}
+
+async fn v1_task_attenuate(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req = if body.is_empty() {
+        api::TaskAttenuateRequest::default()
+    } else {
+        serde_json::from_slice::<api::TaskAttenuateRequest>(&body).unwrap_or_default()
+    };
+    let resp = api::handle_v1_task_attenuate(&state, &id, req).await;
     json_response(resp)
 }
 
@@ -695,5 +710,26 @@ mod tests {
         assert_eq!(body["error"]["code"], -32003);
         assert_eq!(body["fail_closed"], true);
         assert!(body.get("payload_json").is_none());
+    }
+
+    #[tokio::test]
+    async fn attenuate_route_is_wired_and_fails_closed_for_missing_task() {
+        let app = router(app_state());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/tasks/missing/attenuate")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+        assert!(body["error"].as_str().unwrap().contains("task not found"));
     }
 }

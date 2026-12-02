@@ -8,7 +8,8 @@ use scopegate_core::policy::{
 };
 // rate tracker hooks accessed via AppState; core types used through policy/token imports above.
 use scopegate_core::taint::{OperationTarget, SessionTaint, TaintDecision, TaintLabel};
-use scopegate_core::token::{Budget, Expiry, RevocationId, Scope, TaskToken};
+use scopegate_core::token::biscuit_adapter::BiscuitTokenEngine;
+use scopegate_core::token::{Budget, Expiry, RevocationId, Scope, TaskToken, VerificationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use store::{
@@ -444,6 +445,40 @@ fn parse_token(params: &Value, default_scope: &str) -> Result<Option<TaskToken>,
         Budget { max_calls },
         expires_at,
     )))
+}
+
+/// Parse `params.token`: a string is a base64-encoded Biscuit verified against the
+/// configured root public key; an object preserves the legacy plain-JSON path.
+async fn parse_token_verified(
+    state: &AppState,
+    params: &Value,
+    default_scope: &str,
+    now: u64,
+) -> Result<Option<TaskToken>, String> {
+    let Some(tok) = params.get("token") else {
+        return Ok(None);
+    };
+    if let Some(encoded) = tok.as_str() {
+        let key_raw = state
+            .config
+            .biscuit_root_public_key
+            .as_deref()
+            .ok_or_else(|| "biscuit_root_public_key not configured (fail-closed)".to_string())?;
+        let key = crate::config::parse_biscuit_public_key(key_raw)
+            .map_err(|e| format!("biscuit_root_public_key invalid (fail-closed): {e}"))?;
+        let revoked = state
+            .effective_revoked_token_ids()
+            .await
+            .map_err(|_| "auth context unavailable (fail-closed)".to_string())?;
+        let revoked_refs: Vec<&str> = revoked.iter().map(String::as_str).collect();
+        let engine = BiscuitTokenEngine::verifier(key);
+        let ctx = VerificationContext::new(now, &revoked_refs);
+        return engine
+            .verify(encoded, &ctx)
+            .map(Some)
+            .map_err(|e| format!("encoded token verification failed (fail-closed): {e:?}"));
+    }
+    parse_token(params, default_scope)
 }
 
 fn parse_hints(
@@ -1077,7 +1112,7 @@ pub async fn handle_mcp_request_async_with_context(
     }
 
     // Token/auth context enforcement when a token is provided in params.
-    let provided_token = match parse_token(&params, &resource) {
+    let provided_token = match parse_token_verified(state, &params, &resource, now).await {
         Ok(t) => t,
         Err(reason) => {
             emit(state, "mcp.denied", &reason, task_id.clone());
@@ -1107,17 +1142,28 @@ pub async fn handle_mcp_request_async_with_context(
     };
     if let Some(tok) = &provided_token {
         if let Err(reason) = validate_token_auth(state, tok, &principal, &action, now).await {
+            // Preview mode: record the denial but let the call continue. Enforce otherwise.
+            let preview = state.config.dry_run;
+            let message = if preview {
+                format!("Token/auth validation would-deny (dry-run): {reason}")
+            } else {
+                "Token/auth validation failed (fail-closed)".to_string()
+            };
             emit(
                 state,
-                "mcp.denied",
-                "Token/auth validation failed (fail-closed)",
+                if preview {
+                    "mcp.would_deny"
+                } else {
+                    "mcp.denied"
+                },
+                &message,
                 task_id.clone(),
             );
             if append_mcp_audit(
                 state,
                 task_id.clone(),
                 &method,
-                "deny",
+                if preview { "would-deny" } else { "deny" },
                 Some(reason),
                 Some(digest(&parsed.to_string())),
                 None,
@@ -1134,7 +1180,9 @@ pub async fn handle_mcp_request_async_with_context(
                 );
                 return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
             }
-            return jsonrpc_error(id, -32003, "Token/auth validation failed (fail-closed)");
+            if !preview {
+                return jsonrpc_error(id, -32003, "Token/auth validation failed (fail-closed)");
+            }
         }
     } else if ctx.authorization.is_some()
         && !is_exempt_method(&method)
@@ -1485,17 +1533,27 @@ pub async fn handle_mcp_request_async_with_context(
         && matches!(policy_eval.decision, PolicyDecision::RequireApproval);
     let policy_denied = demo_forbidden_call || (!policy_permit && !policy_requires_approval);
     if policy_denied {
+        // Preview mode: record the policy denial but let the call continue. Enforce otherwise.
+        let preview = state.config.dry_run;
         emit(
             state,
-            "mcp.denied",
-            "Denied by policy (fail-closed)",
+            if preview {
+                "mcp.would_deny"
+            } else {
+                "mcp.denied"
+            },
+            if preview {
+                "Denied by policy (dry-run would-deny)"
+            } else {
+                "Denied by policy (fail-closed)"
+            },
             task_id.clone(),
         );
         if append_mcp_audit(
             state,
             task_id.clone(),
             &method,
-            "deny",
+            if preview { "would-deny" } else { "deny" },
             Some("policy_denied_or_missing".into()),
             Some(digest(&parsed.to_string())),
             None,
@@ -1512,7 +1570,9 @@ pub async fn handle_mcp_request_async_with_context(
             );
             return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
         }
-        return jsonrpc_error(id, -32003, "Denied by policy (fail-closed)");
+        if !preview {
+            return jsonrpc_error(id, -32003, "Denied by policy (fail-closed)");
+        }
     }
     if (policy_requires_approval
         || (!is_exempt_method(&method)
@@ -3579,5 +3639,143 @@ mod tests {
             v["error"]["message"],
             "MCP upstream response invalid (fail-closed)"
         );
+    }
+
+    fn encoded_state() -> (AppState, BiscuitTokenEngine) {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+        state.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
+        (state, signer)
+    }
+
+    fn encoded_call(id: i64, token: Value) -> McpRequest {
+        McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"gateway.health","token":token,"now":100}
+            })
+            .to_string(),
+            upstream: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_valid_encoded_biscuit_token() {
+        let (state, signer) = encoded_state();
+        let encoded = signer
+            .issue(&TaskToken::new(
+                RevocationId::new("rev-ok"),
+                vec![Scope::new("tools/call")],
+                Budget::limited(5),
+                Some(Expiry(9_999_999_999)),
+            ))
+            .expect("issue encoded token");
+        let resp = handle_mcp_request_async(&state, encoded_call(50, json!(encoded))).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+    }
+
+    #[tokio::test]
+    async fn denies_tampered_encoded_biscuit_token_fail_closed() {
+        let (state, signer) = encoded_state();
+        let mut encoded = signer
+            .issue(&TaskToken::new(
+                RevocationId::new("rev-tamper"),
+                vec![Scope::new("tools/call")],
+                Budget::limited(5),
+                Some(Expiry(9_999_999_999)),
+            ))
+            .expect("issue encoded token");
+        encoded.pop();
+        encoded.push(if encoded.ends_with('a') { 'b' } else { 'a' });
+        let resp = handle_mcp_request_async(&state, encoded_call(51, json!(encoded))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+    }
+
+    #[tokio::test]
+    async fn denies_revoked_encoded_biscuit_token_fail_closed() {
+        let (mut state, signer) = encoded_state();
+        state.config.revoked_token_ids = vec!["rev-encoded".into()];
+        let encoded = signer
+            .issue(&TaskToken::new(
+                RevocationId::new("rev-encoded"),
+                vec![Scope::new("tools/call")],
+                Budget::limited(5),
+                Some(Expiry(9_999_999_999)),
+            ))
+            .expect("issue encoded token");
+        let resp = handle_mcp_request_async(&state, encoded_call(52, json!(encoded))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+    }
+
+    #[tokio::test]
+    async fn denies_encoded_token_without_configured_root_key() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        let resp =
+            handle_mcp_request_async(&state, encoded_call(53, json!("opaque-encoded"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+    }
+
+    #[tokio::test]
+    async fn dry_run_allows_policy_denial_but_audits_would_deny() {
+        let mut state = state_with_store(); // default fail-closed config, no permit rules
+        state.config.dry_run = true;
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":54,"method":"tools/call",
+                "params":{"name":"gateway.health","principal":"anonymous"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let events = state
+            .store
+            .as_ref()
+            .unwrap()
+            .query_audit(store::AuditQuery {
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            events.iter().any(|e| e.decision == "would-deny"),
+            "events={events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_does_not_bypass_non_policy_token_errors() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.dry_run = true;
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":55,"method":"tools/call",
+                "params":{
+                    "name":"gateway.health",
+                    "token":{"scopes":["tools/call"]},
+                    "now":100
+                }
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
     }
 }
