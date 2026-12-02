@@ -4,8 +4,10 @@
 //! `Forbid` override. Abstractions (`PolicyEngine`, `PolicyAuthorizer`) prepare for
 //! plugging in `cedar-policy` later while keeping this crate pure/in-memory.
 
+use std::collections::{HashMap, VecDeque};
+
 /// Principal making the request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Principal {
     pub id: String,
 }
@@ -17,7 +19,7 @@ impl Principal {
 }
 
 /// Action being requested.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Action {
     pub name: String,
 }
@@ -29,7 +31,7 @@ impl Action {
 }
 
 /// Resource targeted by the request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Resource {
     pub id: String,
 }
@@ -41,7 +43,7 @@ impl Resource {
 }
 
 /// Rate-limit hint attached to a request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RateLimitHint {
     /// Calls observed in the current window.
     pub calls_in_window: u32,
@@ -66,7 +68,7 @@ impl RateLimitHint {
 }
 
 /// Budget hint attached to a request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct BudgetHint {
     /// Consumed units (tokens/cost/etc., unit-agnostic).
     pub used: u64,
@@ -95,7 +97,7 @@ impl BudgetHint {
 }
 
 /// Call-count hint attached to a request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct CallCountHint {
     /// Number of calls already made.
     pub count: u32,
@@ -120,7 +122,7 @@ impl CallCountHint {
 }
 
 /// Taint hint attached to a request/session.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct TaintHint {
     /// Labels/tags present (e.g. "untrusted", "pii", "secret").
     pub labels: Vec<String>,
@@ -140,7 +142,7 @@ impl TaintHint {
 }
 
 /// Argument hints attached to a request (no raw argument payloads).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ArgsHint {
     /// Number of arguments/fields observed.
     pub count: u32,
@@ -157,7 +159,7 @@ impl ArgsHint {
 }
 
 /// Request context for policy evaluation.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Context {
     /// Placeholder for approval annotations/signals (e.g. pre-approved token).
     pub approval: Option<ApprovalAnnotation>,
@@ -245,7 +247,7 @@ impl Context {
 }
 
 /// Request presented to the policy engine.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct PolicyRequest {
     pub principal: Principal,
     pub action: Action,
@@ -284,7 +286,7 @@ pub enum PolicyDecision {
 }
 
 /// Human/automated approval annotation attached to a decision.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ApprovalAnnotation {
     pub approved_by: Option<String>,
     pub reason: Option<String>,
@@ -374,6 +376,105 @@ impl PolicyEvaluation {
 
     pub fn is_forbidden(&self) -> bool {
         self.decision == PolicyDecision::Forbid
+    }
+}
+
+/// Cache key: active policy version plus the full request shape.
+///
+/// The whole [`PolicyRequest`] is part of the key (principal, action, resource,
+/// and every context hint), so a cached decision is only returned for an
+/// identical request. This is conservative by design: it can never serve a
+/// decision computed for a different context.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DecisionKey {
+    pub policy_version: u64,
+    pub request: PolicyRequest,
+}
+
+impl DecisionKey {
+    pub fn new(policy_version: u64, request: &PolicyRequest) -> Self {
+        Self {
+            policy_version,
+            request: request.clone(),
+        }
+    }
+}
+
+/// Bounded, in-memory decision cache keyed by `(policy_version, request_shape)`.
+///
+/// Eviction is FIFO (oldest insertion wins) once `capacity` is reached. Capacity
+/// is clamped to at least 1. Bumping the active version via [`set_version`]
+/// drops every cached decision so stale policy results can never be served.
+///
+/// [`set_version`]: DecisionCache::set_version
+#[derive(Debug)]
+pub struct DecisionCache {
+    capacity: usize,
+    version: u64,
+    order: VecDeque<DecisionKey>,
+    entries: HashMap<DecisionKey, PolicyEvaluation>,
+}
+
+impl DecisionCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            version: 0,
+            order: VecDeque::new(),
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Switch the active policy version, dropping cached decisions on change.
+    pub fn set_version(&mut self, version: u64) {
+        if version != self.version {
+            self.clear();
+            self.version = version;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+    }
+
+    /// Look up a cached decision for the active policy version.
+    pub fn get(&self, request: &PolicyRequest) -> Option<&PolicyEvaluation> {
+        self.entries.get(&DecisionKey::new(self.version, request))
+    }
+
+    /// Cache a decision for the active policy version, evicting the oldest entry
+    /// when at capacity.
+    pub fn insert(&mut self, request: &PolicyRequest, evaluation: PolicyEvaluation) {
+        let key = DecisionKey::new(self.version, request);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.entries.entry(key.clone())
+        {
+            e.insert(evaluation);
+            return;
+        }
+        while self.order.len() >= self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, evaluation);
     }
 }
 
@@ -1991,6 +2092,61 @@ mod tests {
             super::PolicyEngine::evaluate(&forbid_engine, &request).decision,
             PolicyDecision::Forbid
         );
+    }
+
+    #[test]
+    fn decision_cache_hit_and_miss_on_request_shape() {
+        let mut cache = DecisionCache::new(4);
+        let request = req("agent", "read", "doc");
+        assert!(cache.get(&request).is_none());
+
+        cache.insert(&request, evaluate(&request, &[Rule::permit_tool("read")]));
+        assert_eq!(
+            cache.get(&request).map(|e| e.decision),
+            Some(PolicyDecision::Permit)
+        );
+        assert_eq!(cache.len(), 1);
+
+        // A different request shape (context hint) must not hit the cached entry.
+        let mut with_budget = request.clone();
+        with_budget.context.budget = Some(BudgetHint {
+            used: 1,
+            limit: 2,
+            exceeded: false,
+        });
+        assert!(cache.get(&with_budget).is_none());
+    }
+
+    #[test]
+    fn decision_cache_evicts_oldest_at_capacity() {
+        assert_eq!(DecisionCache::new(0).capacity(), 1);
+        let mut cache = DecisionCache::new(2);
+        let first = req("agent", "a", "r");
+        let second = req("agent", "b", "r");
+        let third = req("agent", "c", "r");
+        for request in [&first, &second, &third] {
+            cache.insert(request, evaluate(request, &[Rule::default()]));
+        }
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&first).is_none());
+        assert!(cache.get(&second).is_some());
+        assert!(cache.get(&third).is_some());
+    }
+
+    #[test]
+    fn decision_cache_version_bump_invalidates_entries() {
+        let mut cache = DecisionCache::new(4);
+        let request = req("agent", "read", "doc");
+        cache.insert(&request, evaluate(&request, &[]));
+        assert!(cache.get(&request).is_some());
+
+        cache.set_version(2);
+        assert_eq!(cache.version(), 2);
+        assert!(cache.get(&request).is_none());
+        assert!(cache.is_empty());
+
+        cache.insert(&request, evaluate(&request, &[]));
+        assert!(cache.get(&request).is_some());
     }
 
     #[cfg(feature = "cedar")]

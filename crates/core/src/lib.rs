@@ -9,6 +9,8 @@
 
 pub mod audit;
 pub mod policy;
+#[cfg(feature = "cedar")]
+pub mod policy_yaml;
 pub mod rate_limit;
 pub mod taint;
 pub mod token;
@@ -39,11 +41,13 @@ pub use policy::cedar_adapter;
 pub use policy::{
     budget_decision_hint, call_count_decision_hint, context_hooks, context_hooks_detailed,
     evaluate, rate_limit_decision_hint, Action, ApprovalAnnotation, ArgsHint, BudgetHint,
-    CallCountHint, Context, DynamicPolicyEngine, Match, PolicyAuthorizer, PolicyDecision,
-    PolicyEngine, PolicyEvaluation, PolicyEvaluationHook, PolicyObligation, PolicyReason,
-    PolicyRequest, PolicySource, Principal, RateLimitHint, Resource, Rule, StaticPolicyEngine,
-    TaintHint,
+    CallCountHint, Context, DecisionCache, DecisionKey, DynamicPolicyEngine, Match,
+    PolicyAuthorizer, PolicyDecision, PolicyEngine, PolicyEvaluation, PolicyEvaluationHook,
+    PolicyObligation, PolicyReason, PolicyRequest, PolicySource, Principal, RateLimitHint,
+    Resource, Rule, StaticPolicyEngine, TaintHint,
 };
+#[cfg(feature = "cedar")]
+pub use policy_yaml::{compile_yaml_scopes_to_cedar, YamlCompileError};
 pub use rate_limit::{
     enforce_into_context, enforce_task_into_context, InMemoryRateLimitTracker, LimitDecision,
     Limits, RateBudgetEnforcer, WindowLimit,
