@@ -241,6 +241,78 @@ async fn rmcp_stdio_pool_dispatches_s1_with_demo_server() {
     pool.disconnect(&id).await.expect("disconnect");
 }
 
+/// Live `rmcp` stdio handshake against the real demo server.
+///
+/// Opt-in only: spawns a real `python3` subprocess and performs an `rmcp`
+/// initialize handshake, so it is skipped unless `MCP_POOL_LIVE_RMCP=1` is set.
+/// This keeps default test runs hermetic while still proving the live handshake
+/// path when explicitly requested.
+#[cfg(feature = "rmcp")]
+#[tokio::test]
+async fn rmcp_stdio_live_handshake_with_demo_server_env_gated() {
+    use mcp_pool::runtime::RmcpStdioConnectionManager;
+
+    if std::env::var("MCP_POOL_LIVE_RMCP").ok().as_deref() != Some("1") {
+        eprintln!("skipping live rmcp stdio handshake: set MCP_POOL_LIVE_RMCP=1 to enable");
+        return;
+    }
+
+    let demo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../e2e/stdio_demo_mcp_server.py");
+    assert!(
+        demo.exists(),
+        "demo server script missing at {}",
+        demo.display()
+    );
+
+    let server = UpstreamServerConfig::with_stdio(
+        "demo-rmcp-live",
+        "python3",
+        vec!["-u".into(), demo.to_string_lossy().into_owned()],
+    );
+    let id = server.id.clone();
+    let mut pool = AsyncMcpPool::new(RmcpStdioConnectionManager, UpstreamConfig::default());
+    pool.register(server);
+    pool.connect(&id)
+        .await
+        .expect("rmcp live handshake connect");
+
+    let listed = pool
+        .dispatch(
+            &id,
+            &CallRequest {
+                method: "tools/list".into(),
+                payload: r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#.into(),
+            },
+        )
+        .await
+        .expect("live tools/list");
+    assert!(
+        listed.response.payload.contains("demo.echo"),
+        "{}",
+        listed.response.payload
+    );
+
+    let called = pool
+        .dispatch(
+            &id,
+            &CallRequest {
+                method: "tools/call".into(),
+                payload: r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"demo.echo","arguments":{"message":"live"}}}"#
+                    .into(),
+            },
+        )
+        .await
+        .expect("live tools/call");
+    assert!(
+        called.response.payload.contains("live"),
+        "{}",
+        called.response.payload
+    );
+
+    pool.disconnect(&id).await.expect("disconnect");
+}
+
 #[tokio::test]
 async fn async_stdio_pool_recovers_after_upstream_restart_s1() {
     // One-request-per-process server: simulates stdio upstream exit between calls.

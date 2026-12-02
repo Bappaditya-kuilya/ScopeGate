@@ -1715,11 +1715,24 @@ impl<H: HealthCheck> McpPool<H> {
 
     /// Dispatch/forward a request through acquire/release with retry/backoff in sync paths.
     ///
+    /// Bounded concurrency and circuit state are enforced on every attempt: the call must
+    /// hold a lease from [`Self::acquire`] (so in-flight calls never exceed
+    /// [`UpstreamConfig::effective_max_leases`]), and the per-upstream breaker must allow the
+    /// request *before* any reconnect or dispatch side effect happens. An open circuit therefore
+    /// returns [`PoolError::CircuitOpen`] without spawning a reconnect or touching the upstream.
+    ///
     /// Uses a pool-managed upstream session when present (enabling real stdio upstream calls
     /// from gateway S1 path), otherwise falls back to the provided dispatcher for compatibility.
     /// Attempts best-effort connection recovery for disconnected/unhealthy upstreams.
-    /// Call timeout is consulted from config but cannot be enforced preemptively for
-    /// blocking synchronous dispatchers; async/runtime integrations must enforce it.
+    ///
+    /// # Timeout gap (sync path)
+    ///
+    /// A blocking [`Dispatcher::call`] cannot be preempted, so `call_timeout` is *not* enforced
+    /// here: a hung upstream can block the calling thread past its configured timeout. Callers
+    /// that need hard per-call deadlines must use the async runtime path
+    /// (`runtime::AsyncMcpPool::dispatch`), which wraps the call in `tokio::time::timeout`.
+    /// Acquire-side `Exhausted`/`Timeout` is reported immediately; this path never waits for a
+    /// lease to free up (no timer/queue in the sync skeleton).
     pub fn dispatch<D: Dispatcher>(
         &mut self,
         upstream: &UpstreamId,
@@ -1744,6 +1757,19 @@ impl<H: HealthCheck> McpPool<H> {
 
             if let Some(slot) = self.upstreams.get_mut(upstream) {
                 slot.maybe_half_open_after_cooldown();
+            }
+
+            // Enforce circuit state before recovery side effects: an open circuit must not
+            // trigger a reconnect (which can spawn a subprocess / hit the network) or reach
+            // the upstream. `acquire` re-checks this; doing it first keeps the failure cheap.
+            let circuit_blocked = self
+                .upstreams
+                .get(upstream)
+                .is_some_and(|slot| !slot.breaker.allow_request());
+            if circuit_blocked {
+                return Err(PoolError::CircuitOpen(
+                    "requests blocked by circuit breaker".into(),
+                ));
             }
 
             // Best-effort recovery for retryable lifecycle states before acquire.
@@ -2523,6 +2549,192 @@ mod tests {
             .expect("recovered dispatch after cooldown probe");
         assert_eq!(out.response.payload, "ok:x");
         assert_eq!(pool.state(&id), Some(ConnectionState::Connected));
+    }
+
+    #[test]
+    fn dispatch_enforces_bounded_leases_and_releases_after_call() {
+        let mut pool = McpPool::default();
+        let id = UpstreamId("u".into());
+        pool.register_with_config(
+            id.clone(),
+            UpstreamConfig {
+                max_leases: 1,
+                ..Default::default()
+            },
+        );
+        let held = pool.acquire(&id).expect("held lease");
+        let req = CallRequest {
+            method: "ping".into(),
+            payload: "{}".into(),
+        };
+        let mut disp = PlaceholderDispatcher;
+        let err = pool.dispatch(&id, &req, &mut disp).expect_err("cap");
+        assert!(matches!(err, PoolError::Exhausted { max_leases: 1 }));
+        assert_eq!(pool.active_leases(&id), Some(1));
+
+        pool.release(held).unwrap();
+        let out = pool.dispatch(&id, &req, &mut disp).expect("dispatch");
+        assert_eq!(out.attempts, 1);
+        // Dispatch must release its lease so bounded concurrency does not leak capacity.
+        assert_eq!(pool.active_leases(&id), Some(0));
+        assert_eq!(pool.available_leases(&id), Some(1));
+    }
+
+    #[test]
+    fn dispatch_releases_lease_after_failure() {
+        let mut pool = McpPool::default();
+        let id = UpstreamId("u".into());
+        pool.register_with_config(
+            id.clone(),
+            UpstreamConfig {
+                max_leases: 1,
+                max_retries: 0,
+                breaker: CircuitBreakerPolicy {
+                    failure_threshold: 10,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut failing = FailingDispatcher;
+        let err = pool
+            .dispatch(
+                &id,
+                &CallRequest {
+                    method: "x".into(),
+                    payload: "{}".into(),
+                },
+                &mut failing,
+            )
+            .expect_err("fail");
+        assert!(matches!(err, PoolError::DispatchFailed(_)));
+        assert_eq!(pool.active_leases(&id), Some(0));
+    }
+
+    #[test]
+    fn dispatch_open_circuit_blocks_before_reconnect_and_dispatch() {
+        let mut pool = McpPool::default();
+        let id = UpstreamId("u".into());
+        pool.register_with_config(
+            id.clone(),
+            UpstreamConfig {
+                breaker: CircuitBreakerPolicy {
+                    failure_threshold: 1,
+                    half_open_success_threshold: 1,
+                    open_cooldown: Duration::from_secs(60),
+                },
+                ..Default::default()
+            },
+        );
+        if let Some(slot) = pool.upstreams.get_mut(&id) {
+            slot.breaker.state = CircuitState::Open;
+            slot.breaker.failure_count = 1;
+            slot.circuit_opened_at = Some(std::time::Instant::now());
+            slot.state = ConnectionState::Disconnected;
+            slot.connection.healthy = false;
+        }
+        let mut disp = FlakyDispatcher {
+            fail_times: 0,
+            calls: 0,
+        };
+        let err = pool
+            .dispatch(
+                &id,
+                &CallRequest {
+                    method: "ping".into(),
+                    payload: "{}".into(),
+                },
+                &mut disp,
+            )
+            .expect_err("open circuit");
+        assert!(matches!(err, PoolError::CircuitOpen(_)));
+        // No dispatcher call and no reconnect side effect while the circuit is open.
+        assert_eq!(disp.calls, 0);
+        assert_eq!(pool.state(&id), Some(ConnectionState::Disconnected));
+    }
+
+    #[test]
+    fn dispatch_half_open_probe_closes_circuit_after_cooldown() {
+        let mut pool = McpPool::default();
+        let id = UpstreamId("u".into());
+        pool.register_with_config(
+            id.clone(),
+            UpstreamConfig {
+                breaker: CircuitBreakerPolicy {
+                    failure_threshold: 1,
+                    half_open_success_threshold: 1,
+                    open_cooldown: Duration::from_millis(1),
+                },
+                ..Default::default()
+            },
+        );
+        if let Some(slot) = pool.upstreams.get_mut(&id) {
+            slot.breaker.state = CircuitState::Open;
+            slot.breaker.failure_count = 1;
+            slot.circuit_opened_at = Some(
+                std::time::Instant::now()
+                    .checked_sub(Duration::from_millis(50))
+                    .expect("instant arithmetic"),
+            );
+            slot.state = ConnectionState::Unhealthy;
+            slot.connection.healthy = false;
+        }
+        let mut disp = PlaceholderDispatcher;
+        let out = pool
+            .dispatch(
+                &id,
+                &CallRequest {
+                    method: "ping".into(),
+                    payload: "{}".into(),
+                },
+                &mut disp,
+            )
+            .expect("half-open probe dispatch");
+        assert_eq!(out.response.payload, "ok:ping");
+        assert_eq!(
+            pool.breaker(&id).map(|b| b.state),
+            Some(CircuitState::Closed)
+        );
+        assert_eq!(pool.state(&id), Some(ConnectionState::Connected));
+    }
+
+    #[test]
+    fn dispatch_half_open_probe_failure_reopens_circuit() {
+        let mut pool = McpPool::default();
+        let id = UpstreamId("u".into());
+        pool.register_with_config(
+            id.clone(),
+            UpstreamConfig {
+                breaker: CircuitBreakerPolicy {
+                    failure_threshold: 1,
+                    half_open_success_threshold: 5,
+                    open_cooldown: Duration::from_millis(1),
+                },
+                ..Default::default()
+            },
+        );
+        if let Some(slot) = pool.upstreams.get_mut(&id) {
+            slot.breaker.state = CircuitState::Open;
+            slot.breaker.failure_count = 1;
+            slot.circuit_opened_at = Some(
+                std::time::Instant::now()
+                    .checked_sub(Duration::from_millis(50))
+                    .expect("instant arithmetic"),
+            );
+        }
+        let mut failing = FailingDispatcher;
+        let err = pool
+            .dispatch(
+                &id,
+                &CallRequest {
+                    method: "x".into(),
+                    payload: "{}".into(),
+                },
+                &mut failing,
+            )
+            .expect_err("probe failure");
+        assert!(matches!(err, PoolError::DispatchFailed(_)));
+        assert_eq!(pool.breaker(&id).map(|b| b.state), Some(CircuitState::Open));
     }
 
     #[test]

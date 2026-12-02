@@ -1,12 +1,12 @@
 //! MCP server front: accept, decode envelopes, authenticate, route, and dispatch.
 //!
-//! Owns server-front abstractions: JSON-RPC/MCP message stubs, request/response
+//! Owns server-front abstractions: JSON-RPC/MCP message types, request/response
 //! types, parsing/validation, auth/policy/taint/approval hooks, transport trait
 //! stubs (stdio/HTTP), tool listing/call abstractions, and dispatch interface.
 //!
-//! TODO(rmcp): replace stubs with real `rmcp` transport/types, streaming,
-//! notifications, and full protocol metadata. `rmcp`-ready seam types live in
-//! [`rmcp_stubs`] and are intentionally compile-intent/fail-closed.
+//! `initialize` negotiation and `tools/call` request/result conversion are
+//! backed by real [`rmcp::model`] types via [`RmcpServiceBridgeStub`]. Remaining
+//! transport/streaming/notification seams are still fail-closed stubs.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1708,10 +1708,12 @@ impl RmcpTransportAdapter {
 #[doc(hidden)]
 pub use rmcp as _rmcp_dep_ready;
 
-/// Fail-closed placeholder for rmcp session/service bridge.
+/// rmcp-backed session/service bridge.
 ///
-/// TODO(rmcp): replace with `rmcp::ServiceExt` / server session wiring when
-/// protocol handlers are connected to real transports.
+/// The bridge is fail-closed until a successful `initialize` negotiation:
+/// [`Self::ensure_ready`] and [`Self::to_call_tool_request`] reject calls while
+/// `ready` is false. Protocol conversion is delegated to `rmcp::model`, and
+/// methods outside the supported surface return [`FrontError::MethodNotFound`].
 #[derive(Debug, Default, Clone)]
 pub struct RmcpServiceBridgeStub {
     pub protocol_version: String,
@@ -1725,15 +1727,173 @@ impl RmcpServiceBridgeStub {
             ready: false,
         }
     }
+
     pub fn ensure_ready(&self) -> Result<(), FrontError> {
         if self.ready {
             Ok(())
         } else {
             Err(FrontError::Internal(
-                "rmcp bridge not wired (stub, fail-closed)".into(),
+                "rmcp bridge not initialized (fail-closed)".into(),
             ))
         }
     }
+
+    /// Negotiate an MCP `initialize` request using `rmcp::model` types.
+    ///
+    /// Client params are validated through
+    /// [`rmcp::model::InitializeRequestParam`] and only protocol versions known
+    /// to `rmcp` are accepted. On success the bridge becomes ready.
+    pub fn initialize(
+        &mut self,
+        params: &InitializeParams,
+    ) -> Result<InitializeResult, FrontError> {
+        let mut value = serde_json::Map::new();
+        if let Some(v) = &params.protocol_version {
+            value.insert("protocolVersion".into(), serde_json::json!(v));
+        }
+        if let Some(v) = &params.capabilities {
+            value.insert("capabilities".into(), v.clone());
+        }
+        if let Some(v) = &params.client_info {
+            value.insert("clientInfo".into(), v.clone());
+        }
+        let request: rmcp::model::InitializeRequestParam =
+            serde_json::from_value(serde_json::Value::Object(value))
+                .map_err(|e| FrontError::Validation(format!("invalid initialize params: {e}")))?;
+
+        let negotiated = match request.protocol_version.to_string().as_str() {
+            "2024-11-05" => rmcp::model::ProtocolVersion::V_2024_11_05,
+            "2025-03-26" => rmcp::model::ProtocolVersion::V_2025_03_26,
+            "2025-06-18" => rmcp::model::ProtocolVersion::V_2025_06_18,
+            other => {
+                return Err(FrontError::Validation(format!(
+                    "unsupported protocol version: {other}"
+                )))
+            }
+        };
+
+        let negotiated_result = rmcp::model::InitializeResult {
+            protocol_version: negotiated,
+            capabilities: rmcp::model::ServerCapabilities {
+                tools: Some(rmcp::model::ToolsCapability {
+                    list_changed: Some(false),
+                }),
+                ..Default::default()
+            },
+            server_info: rmcp::model::Implementation {
+                name: "mcp-front".into(),
+                title: None,
+                version: env!("CARGO_PKG_VERSION").into(),
+                icons: None,
+                website_url: None,
+            },
+            instructions: None,
+        };
+        let value = serde_json::to_value(&negotiated_result)
+            .map_err(|e| FrontError::Internal(format!("serialize initialize result: {e}")))?;
+        let result: InitializeResult = serde_json::from_value(value)
+            .map_err(|e| FrontError::Internal(format!("decode initialize result: {e}")))?;
+
+        self.protocol_version = result.protocol_version.clone();
+        self.ready = true;
+        Ok(result)
+    }
+
+    /// Convert a front [`ToolCall`] into an [`rmcp::model::CallToolRequestParam`].
+    ///
+    /// Fails closed when the bridge is not initialized, the tool name is empty,
+    /// or structured arguments are not a JSON object.
+    pub fn to_call_tool_request(
+        &self,
+        call: &ToolCall,
+    ) -> Result<rmcp::model::CallToolRequestParam, FrontError> {
+        self.ensure_ready()?;
+        let name = call.name.trim();
+        if name.is_empty() {
+            return Err(FrontError::Validation("tool name must be non-empty".into()));
+        }
+        let arguments = match &call.raw_arguments {
+            Some(serde_json::Value::Object(map)) => Some(map.clone()),
+            Some(_) => {
+                return Err(FrontError::Validation(
+                    "tools/call arguments must be a JSON object".into(),
+                ))
+            }
+            None if call.arguments.is_empty() => None,
+            None => Some(
+                call.arguments
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                    .collect(),
+            ),
+        };
+        Ok(rmcp::model::CallToolRequestParam {
+            name: std::borrow::Cow::Owned(name.to_string()),
+            arguments,
+        })
+    }
+
+    /// Convert an [`rmcp::model::CallToolResult`] into the front payload shape.
+    ///
+    /// Content that the front model cannot represent fails closed instead of
+    /// being silently dropped.
+    pub fn call_tool_payload(
+        result: &rmcp::model::CallToolResult,
+    ) -> Result<CallToolResultPayload, FrontError> {
+        let value = serde_json::to_value(result)
+            .map_err(|e| FrontError::Internal(format!("serialize tools/call result: {e}")))?;
+        serde_json::from_value(value).map_err(|e| {
+            FrontError::Internal(format!("unsupported tools/call result content: {e}"))
+        })
+    }
+
+    /// Handle one JSON-RPC request through the rmcp-backed surface.
+    ///
+    /// Supports `initialize` and `tools/call`; every other method is rejected
+    /// with [`FrontError::MethodNotFound`] (fail-closed).
+    pub fn handle_jsonrpc(&mut self, raw: &str) -> Result<JsonRpcResponse, FrontError> {
+        let request = JsonRpcParser.parse(raw)?;
+        if request.id == "notification" {
+            return Err(FrontError::Validation(
+                "rmcp bridge requires a request id (notifications unsupported)".into(),
+            ));
+        }
+        let id = JsonRpcId::Str(request.id.clone());
+        let result = match request.method.as_str() {
+            "initialize" => {
+                let params: InitializeParams =
+                    serde_json::from_value(request_params_value(&request)?).map_err(|e| {
+                        FrontError::Validation(format!("invalid initialize params: {e}"))
+                    })?;
+                serde_json::to_value(self.initialize(&params)?).map_err(|e| {
+                    FrontError::Internal(format!("serialize initialize result: {e}"))
+                })?
+            }
+            "tools/call" => {
+                let call = request.tool_call().ok_or_else(|| {
+                    FrontError::Validation("tools/call requires params.name/arguments".into())
+                })?;
+                serde_json::to_value(self.to_call_tool_request(call)?).map_err(|e| {
+                    FrontError::Internal(format!("serialize tools/call params: {e}"))
+                })?
+            }
+            other => {
+                return Err(FrontError::MethodNotFound(format!(
+                    "rmcp bridge does not implement '{other}'"
+                )))
+            }
+        };
+        Ok(JsonRpcResponse::success(id, result))
+    }
+}
+
+fn request_params_value(request: &McpRequestEnvelope) -> Result<serde_json::Value, FrontError> {
+    let value: serde_json::Value = serde_json::from_str(&request.raw)
+        .map_err(|e| FrontError::Parse(format!("invalid json-rpc: {e}")))?;
+    Ok(value
+        .get("params")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null))
 }
 
 /// Core-integration seams (auth/policy/taint/approval) for external evaluators.
@@ -3034,6 +3194,163 @@ mod tests {
                 .unwrap(),
             ApprovalDecision::Denied
         );
+    }
+
+    #[test]
+    fn rmcp_bridge_initialize_negotiates_and_becomes_ready() {
+        let mut bridge = RmcpServiceBridgeStub::new();
+        assert!(bridge.ensure_ready().is_err());
+
+        let params = InitializeParams {
+            protocol_version: Some("2025-03-26".into()),
+            capabilities: Some(serde_json::json!({})),
+            client_info: Some(serde_json::json!({"name": "test-client", "version": "0.1.0"})),
+        };
+        let result = bridge.initialize(&params).expect("initialize");
+        assert_eq!(result.protocol_version, "2025-03-26");
+        assert_eq!(result.capabilities["tools"]["listChanged"], false);
+        assert_eq!(result.server_info["name"], "mcp-front");
+        assert_eq!(bridge.protocol_version, "2025-03-26");
+        assert!(bridge.ensure_ready().is_ok());
+
+        let mut unsupported = RmcpServiceBridgeStub::new();
+        let bad_version = InitializeParams {
+            protocol_version: Some("1999-01-01".into()),
+            ..params.clone()
+        };
+        assert!(matches!(
+            unsupported.initialize(&bad_version),
+            Err(FrontError::Validation(_))
+        ));
+        assert!(
+            !unsupported.ready,
+            "failed negotiation must stay fail-closed"
+        );
+
+        let missing_client = InitializeParams {
+            protocol_version: Some("2025-03-26".into()),
+            capabilities: Some(serde_json::json!({})),
+            client_info: None,
+        };
+        assert!(matches!(
+            unsupported.initialize(&missing_client),
+            Err(FrontError::Validation(_))
+        ));
+        assert!(!unsupported.ready);
+    }
+
+    #[test]
+    fn rmcp_bridge_converts_tool_calls_via_rmcp_model() {
+        let mut bridge = RmcpServiceBridgeStub::new();
+        let call = ToolCall {
+            name: "echo".into(),
+            arguments: BTreeMap::new(),
+            raw_arguments: Some(serde_json::json!({"text": "hi"})),
+        };
+        assert!(matches!(
+            bridge.to_call_tool_request(&call),
+            Err(FrontError::Internal(_))
+        ));
+
+        bridge
+            .initialize(&InitializeParams {
+                protocol_version: Some("2024-11-05".into()),
+                capabilities: Some(serde_json::json!({})),
+                client_info: Some(serde_json::json!({"name": "c", "version": "1"})),
+            })
+            .expect("initialize");
+
+        let converted = bridge.to_call_tool_request(&call).expect("convert");
+        assert_eq!(converted.name.as_ref(), "echo");
+        assert_eq!(
+            converted.arguments,
+            Some(
+                serde_json::json!({"text": "hi"})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            )
+        );
+
+        let mut flat = BTreeMap::new();
+        flat.insert("n".to_string(), "1".to_string());
+        let flat_call = ToolCall {
+            name: "count".into(),
+            arguments: flat,
+            raw_arguments: None,
+        };
+        let converted = bridge.to_call_tool_request(&flat_call).expect("flat");
+        assert_eq!(
+            converted.arguments,
+            Some(serde_json::json!({"n": "1"}).as_object().unwrap().clone())
+        );
+
+        let bad_call = ToolCall {
+            name: "bad".into(),
+            arguments: BTreeMap::new(),
+            raw_arguments: Some(serde_json::json!("not-an-object")),
+        };
+        assert!(matches!(
+            bridge.to_call_tool_request(&bad_call),
+            Err(FrontError::Validation(_))
+        ));
+
+        let empty_name = ToolCall {
+            name: "  ".into(),
+            arguments: BTreeMap::new(),
+            raw_arguments: None,
+        };
+        assert!(matches!(
+            bridge.to_call_tool_request(&empty_name),
+            Err(FrontError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn rmcp_bridge_handles_jsonrpc_and_rejects_unsupported_methods() {
+        let mut bridge = RmcpServiceBridgeStub::new();
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#;
+        let resp = bridge.handle_jsonrpc(init).expect("initialize");
+        let result = resp.result.expect("initialize result");
+        assert_eq!(result["protocolVersion"], "2025-03-26");
+        assert_eq!(result["serverInfo"]["name"], "mcp-front");
+
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}"#;
+        let resp = bridge.handle_jsonrpc(call).expect("tools/call");
+        let result = resp.result.expect("call result");
+        assert_eq!(result["name"], "echo");
+        assert_eq!(result["arguments"]["text"], "hi");
+
+        let unsupported = r#"{"jsonrpc":"2.0","id":3,"method":"resources/list"}"#;
+        assert!(matches!(
+            bridge.handle_jsonrpc(unsupported),
+            Err(FrontError::MethodNotFound(_))
+        ));
+
+        let notification = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert!(matches!(
+            bridge.handle_jsonrpc(notification),
+            Err(FrontError::Validation(_))
+        ));
+
+        let mut fresh = RmcpServiceBridgeStub::new();
+        assert!(matches!(
+            fresh.handle_jsonrpc(call),
+            Err(FrontError::Internal(_))
+        ));
+
+        let rmcp_result = rmcp::model::CallToolResult {
+            content: vec![rmcp::model::Content::new(
+                rmcp::model::RawContent::text("ok"),
+                None,
+            )],
+            structured_content: None,
+            is_error: Some(false),
+            meta: None,
+        };
+        let payload = RmcpServiceBridgeStub::call_tool_payload(&rmcp_result).expect("payload");
+        assert_eq!(payload.content, vec![ContentItem::text("ok")]);
+        assert!(!payload.is_error);
     }
 
     #[tokio::test]
