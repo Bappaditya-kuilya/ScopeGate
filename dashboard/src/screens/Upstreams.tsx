@@ -20,7 +20,7 @@ export default function Upstreams() {
 
   return (
     <section className="screen">
-      <h1>Upstreams</h1>
+      <h1 className="h1">Upstreams</h1>
       <p className="subtitle">Forward-compatible upstream view (id/name/transport/target/secret_ref/enabled). Current gateway does not expose a <code>/v1/upstreams</code> endpoint; this screen uses mock/fallback data unless a future build adds that route.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>

@@ -3,7 +3,7 @@ import { api } from '../api/mockApi'
 import type { TaskNode } from '../types'
 
 function badge(status: TaskNode['status']) {
-  const cls = status === 'done' ? 'approved' : status === 'running' || status === 'active' ? 'info' : status === 'blocked' || status === 'revoked' || status === 'expired' ? 'blocked' : 'pending'
+  const cls = status === 'done' || status === 'running' || status === 'active' ? 'info' : status === 'blocked' || status === 'revoked' || status === 'expired' ? 'error' : 'surface-90'
   return <span className={`badge ${cls}`}>{status}</span>
 }
 
@@ -67,8 +67,8 @@ export default function TaskTree() {
 
   return (
     <section className="screen">
-      <h1>Task Tree</h1>
-      <p className="subtitle">Hierarchical tasks from /v1/tasks when available. Supports GET /v1/tasks/:id and POST /v1/tasks/:id/revoke when gateway provides them.</p>
+      <h1 className="headline-lg">Task Tree</h1>
+      <p className="body-md muted">Hierarchical tasks from /v1/tasks when available. Supports GET /v1/tasks/:id and POST /v1/tasks/:id/revoke when gateway provides them.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
         <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
@@ -78,7 +78,7 @@ export default function TaskTree() {
         <div className="panel" aria-label="Task hierarchy">
           {loading ? <p className="muted">Loading tasks…</p> : tree.length === 0 ? <p className="muted">No tasks.</p> : <ul className="tree">{tree.map(n => <Node key={n.id} node={n} selected={selected?.id} onSelect={setSelected} />)}</ul>}
         </div>
-        <div className="panel">
+        <div className="panel card">
           <h2>Task details</h2>
           {selected ? (
             <div>

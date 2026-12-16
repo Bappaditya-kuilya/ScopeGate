@@ -34,7 +34,7 @@ export default function Audit() {
 
   return (
     <section className="screen">
-      <h1>Audit</h1>
+      <h1 className="h1">Audit</h1>
       <p className="subtitle">Hash-chained audit log from GET /v1/audit when available (envelope-wrapped events, chain_verified). Verify uses GET /v1/audit/verify when available.</p>
       <div className="panel filters" aria-label="Audit chain verification">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>

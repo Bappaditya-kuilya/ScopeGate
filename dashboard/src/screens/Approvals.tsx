@@ -11,6 +11,10 @@ const transitions: Record<ApprovalStatus, ApprovalStatus[]> = {
   expired: ['pending'],
 }
 
+function statusTone(status: ApprovalStatus) {
+  return status === 'approved' ? 'permit' : status === 'denied' ? 'error' : status === 'pending' ? 'surface-90' : status === 'escalated' ? 'warn' : 'info'
+}
+
 export default function Approvals() {
   const [items, setItems] = useState<Approval[]>([])
   const [loading, setLoading] = useState(true)
@@ -38,11 +42,11 @@ export default function Approvals() {
   const pending = items.filter(i => i.status === 'pending').length
   return (
     <section className="screen">
-      <h1>Approvals</h1>
-      <p className="subtitle">Queue with list/get/create/resolve flows when available. Dashboard resolve uses POST /v1/approvals (id/action) for compatibility with current gateway behavior; UI degrades gracefully on unavailable/fail-closed responses.</p>
+      <h1 className="headline-lg">Approvals</h1>
+      <p className="body-md">Queue with list/get/create/resolve flows when available. Dashboard resolve uses POST /v1/approvals (id/action) for compatibility with current gateway behavior; UI degrades gracefully on unavailable/fail-closed responses.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
+        <span className="badge info">{source}</span>
         <span className="badge warn" aria-label={`${pending} pending approvals`}>{pending} pending</span>
         {error && <span className="muted"><span className="badge denied">error</span> {error}</span>}
       </div>
@@ -57,8 +61,8 @@ export default function Approvals() {
                   <td className="mono">{it.api?.id ?? it.id}</td>
                   <td><div className="mono">{it.api?.task_id ?? '—'}</div><div>{it.api?.tool ?? it.action}</div><div className="muted small">{it.details}</div></td>
                   <td className="mono muted">{it.api?.args_hash ?? '—'}</td>
-                  <td><span className={`badge ${it.risk === 'high' ? 'denied' : it.risk === 'medium' ? 'warn' : 'info'}`}>{it.risk}</span></td>
-                  <td><span className={`badge ${it.status}`}>{it.api?.status ?? it.status}</span></td>
+                  <td><span className={`badge ${it.risk === 'high' ? 'error' : it.risk === 'medium' ? 'warn' : 'info'}`}>{it.risk}</span></td>
+                  <td><span className={`badge ${statusTone(it.status)}`}>{it.api?.status ?? it.status}</span></td>
                   <td className="muted small mono"><div>c: {it.api?.created_at ?? it.requestedAt}</div><div>r: {it.api?.resolved_at ?? '—'}</div><div>by: {it.api?.resolver ?? '—'}</div></td>
                   <td><div className="actions wrap" aria-label={`Actions for ${it.id}`}>
                     {(transitions[it.status] || []).map(s => <button key={s} className={`btn ${s === 'approved' ? 'approve' : s === 'denied' ? 'deny' : ''}`} onClick={() => void act(it.id, s)} type="button" disabled={busy === it.id} aria-label={`${s} ${it.id}`}>{busy === it.id ? '…' : s}</button>)}

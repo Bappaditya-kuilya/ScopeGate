@@ -38,8 +38,8 @@ export default function Policies() {
 
   return (
     <section className="screen">
-      <h1>Policies</h1>
-      <p className="subtitle">Policy editor mapped to admin API shape (id, version, body, created_at, active)</p>
+      <h1 className="headline-lg">Policies</h1>
+      <p className="body-md">Policy editor mapped to admin API shape (id, version, body, created_at, active)</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading || saving}>Refresh</button>
         <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>

@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
-const baseURL = process.env.DASHBOARD_URL ?? 'http://127.0.0.1:4173'
+const baseURL = process.env.DASHBOARD_URL ?? 'http://127.0.0.1:5175'
 const screens = [
   'Timeline', 'Task Tree', 'Approvals', 'Policies', 'Upstreams',
   'Audit', 'Ops/MCP', 'Benchmark', 'Dry Run',

@@ -50,14 +50,14 @@ export default function Ops() {
 
   return (
     <section className="screen">
-      <h1>Ops / MCP</h1>
+      <h1 className="h1">Ops / MCP</h1>
       <p className="subtitle">Gateway ops endpoints (healthz, readyz, metrics) and MCP probe against current API. Stream shown in sidebar.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh ops</button>
         <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
         {error && <span className="muted"><span className="badge warn">gateway</span> {error}</span>}
       </div>
-      <div className="grid" style={{ marginBottom: 16 }}>
+      <div className="grid">
         <div className="panel"><h2>/healthz</h2>{loading ? <p className="muted">Loading…</p> : <pre className="mono small" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{pretty(health)}</pre>}</div>
         <div className="panel"><h2>/readyz</h2>{loading ? <p className="muted">Loading…</p> : <pre className="mono small" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{pretty(ready)}</pre>}</div>
       </div>
