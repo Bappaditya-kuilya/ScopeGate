@@ -40,4 +40,4 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 # --- MCP / policy / tokens (planned integrations) ---
 biscuit-auth = "7"
 cedar-policy = "4"
-rmcp = { version = "0.8", features = ["client", "server", "transport-io"] }
+rmcp = { version = "3", features = ["client", "server", "transport-io"] }

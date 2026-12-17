@@ -813,7 +813,7 @@ mod imp {
                         payload: serde_json::json!({}).to_string(),
                     }),
                     "tools/list" => {
-                        let p: Option<rmcp::model::PaginatedRequestParam> = if params.is_null()
+                        let p: Option<rmcp::model::PaginatedRequestParams> = if params.is_null()
                             || params.as_object().is_some_and(|o| o.is_empty())
                         {
                             None
@@ -834,7 +834,7 @@ mod imp {
                         })
                     }
                     "tools/call" => {
-                        let p: rmcp::model::CallToolRequestParam = serde_json::from_value(params)
+                        let p: rmcp::model::CallToolRequestParams = serde_json::from_value(params)
                             .map_err(|e| {
                                 PoolError::DispatchFailed(format!(
                                     "invalid tools/call params: {e}"

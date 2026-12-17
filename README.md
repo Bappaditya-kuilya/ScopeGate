@@ -4,7 +4,7 @@ Least-privilege MCP gateway for AI agents (Rust workspace). **S1 preview core me
 
 > **Verification (merged `main`, 2026-12-17):** `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings` **green**; `cargo test --all` **517 passed** and `cargo test --all --all-features` **541 passed** (CI green on PR #3). Bench baseline **38 passed, 7 xfailed** unconfigured; live matrix evidence (baseline 45/0, dryrun/enforce 44/1 with the injection seed denied at the policy gate) in [`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md) — evidence only, not an enforced-block claim. Dashboard `npm run build` **green**; Playwright axe WCAG 2.1 AA + keyboard tests **pass** locally. Docker images build; default Compose stack and `--profile s2` (gateway+Postgres) stacks verified healthy.
 >
-> **Security gate:** `cargo audit` reports **2 remaining vulnerabilities** (both `rmcp` ×2 — not in the default gateway binary; `sqlx` 0.9 cleared `libsqlite3-sys`/`rsa`, `biscuit-auth` 7 cleared `curve25519-dalek`) — reachability and upgrade plan in [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md). `cargo deny` licenses/bans/sources pass. Do not treat this preview as production-ready.
+> **Security gate:** `cargo audit` reports **0 vulnerabilities** (1 unmaintained-crate warning: `chrono`, no fix available; `sqlx` 0.9 cleared `libsqlite3-sys`/`rsa`, `biscuit-auth` 7 cleared `curve25519-dalek`, `rmcp` 3.15 cleared both `rmcp` advisories) — details in [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md). `cargo deny` licenses/bans/sources/advisories pass. Do not treat this preview as production-ready (no security sign-off yet).
 >
 > **Historical evidence:** captured sqlite+stdio proof/restart artifacts under [`e2e/logs/`](e2e/logs/) (index: [`e2e/FINAL_S1_EVIDENCE.md`](e2e/FINAL_S1_EVIDENCE.md)). Runtime endpoint evidence only; not S1/S2 validation or sign-off.
 
@@ -159,7 +159,7 @@ Typical artifacts: `evidence-manifest.json` / `manifest.json`, API/MCP request-r
 
 ## Remaining gaps & limitations
 
-- **No sign-off / production readiness:** no security sign-off, no hosted demo, no published release artifacts yet (tag `v0.1.0` exists on the snapshot; publishing images/binaries/checksums is pending — see [`docs/RELEASE.md`](docs/RELEASE.md)). `cargo audit` still reports 2 vulnerabilities — see [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) for reachability (`rmcp` ×2 are not in the default gateway binary; `sqlx` 0.9 cleared `libsqlite3-sys`/`rsa`, `biscuit-auth` 7 cleared the reachable `curve25519-dalek`).
+- **No sign-off / production readiness:** no security sign-off, no hosted demo, no published release artifacts yet (tag `v0.1.0` exists on the snapshot; publishing images/binaries/checksums is pending — see [`docs/RELEASE.md`](docs/RELEASE.md)). `cargo audit` reports 0 vulnerabilities (1 unmaintained warning: `chrono`) — see [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md). All reachable advisories are cleared (`sqlx` 0.9, `biscuit-auth` 7, `rmcp` 3.15); TLS termination and external sign-off remain open.
 - **Durability/restart not fully proven:** captured restart evidence is a persistence signal only; restart-safe approvals/state across all scenarios, append-before-return audit across all runtime paths, and production store behavior remain unverified end-to-end.
 - **Capability gaps (current source):** taint propagation, cross-task isolation, tool pinning/drift, and secret redaction are wired with tests, but live end-to-end enforcement proof is incomplete (see bench caveat above); manifest/schema pinning and approval workflows remain preview-grade.
 - **Incomplete runtime/security integrations:** Biscuit verification/attenuation and Cedar evaluation are wired (gateway is verify-only; key custody/rotation ops are out of scope), but full `rmcp` front↔pool↔upstream execution/streamable HTTP, production vault/KMS adapters with TLS/auth/rotation (current vault resolver is plaintext HTTP), cryptographic audit by default (FNV unless `audit_algorithm=sha256`), multi-node Postgres/Redis S2/HA and load sign-off, and OTel export remain incomplete.
@@ -170,7 +170,7 @@ Typical artifacts: `evidence-manifest.json` / `manifest.json`, API/MCP request-r
 - [`docs/STATUS.md`](docs/STATUS.md) — implementation & verification snapshot
 - [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — 5-minute quickstart (local + Docker)
 - [`docs/RELEASE.md`](docs/RELEASE.md) — v0.1.0 release plan, artifacts, tag strategy
-- [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — dependency audit + reachability (2 remaining advisories)
+- [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — dependency audit + reachability (0 remaining vulnerabilities)
 - [`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md) — bench/load evidence snapshots (not sign-off)
 - [`docs/architecture.md`](docs/architecture.md) — component mapping & gaps
 - [`docs/runbook.md`](docs/runbook.md) — ops/evidence notes (preview)
