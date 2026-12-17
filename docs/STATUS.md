@@ -21,7 +21,7 @@
 
 - **Toolchain:** Rust 1.100.0 locally; `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings` pass.
 - **Tests:** `cargo test --all` **440 passed, 0 failed**; `cargo test --all --all-features` **478 passed, 0 failed**.
-- **CI:** now runs both default-feature and all-feature test suites (`biscuit`, `cedar`, `rmcp` included).
+- **CI:** runs both default-feature and all-feature test suites (`biscuit`, `cedar`, `rmcp` included), plus blocking `cargo audit` and `cargo deny check advisories licenses bans sources` steps (pinned tool versions, fast-fail before compile) inside the required `rust` check.
 - **Dashboard:** `npm ci && npm run build` passes; Timeline adds non-color decision badges, keyboard-accessible detail drawer, and filter empty states. Playwright+axe spec is an opt-in scaffold (not installed in CI).
 - **Bench:** unconfigured **38 passed, 7 xfailed**; report now includes PRD §14 pass conditions as targets.
 - **Docs:** added `docs/PRD.md` and ADRs `0006`–`0011`.

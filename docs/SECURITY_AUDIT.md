@@ -40,7 +40,7 @@ Warnings (no fixed upgrade available): `chrono` (RUSTSEC-2026-0543) only. (`proc
 Configuration: new repo-root `deny.toml` (explicit license allowlist, bans warn on multiple versions/wildcards, unknown registries/gits denied).
 
 - `cargo deny check licenses bans sources` — **pass** (after adding `Unicode-3.0` and `CDLA-Permissive-2.0` to the allowlist).
-- `cargo deny check advisories` — **pass** (0 vulnerabilities; `chrono` unmaintained warning allowed). No advisory ignores were added to `deny.toml` (ignores still zero).
+- `cargo deny check advisories` — **pass** (0 vulnerabilities; `chrono` unmaintained warning allowed). No advisory ignores were added to `deny.toml` (ignores still zero). Both commands also run as blocking CI steps in the required `rust` check.
 
 ## Controls verified in code
 
@@ -58,7 +58,7 @@ Configuration: new repo-root `deny.toml` (explicit license allowlist, bans warn 
 2. ~~Evaluate `biscuit-auth` 5 → 7 / `ed25519-dalek` 3~~ — **done** (7.0.0; `curve25519-dalek` 5.1.0 clears RUSTSEC-2026-0620; token wire format compatible both directions, verified empirically).
 3. ~~Migrate `rmcp` 0.8 → 3.x~~ — **done** (3.15.0; `mcp-front` model port + `mcp-pool` stdio client renames; live handshake re-validated).
 4. Add TLS termination guidance (reverse proxy) — the gateway itself serves plaintext HTTP; TLS/mTLS remain operator responsibilities.
-5. Wire `cargo audit` / `cargo deny check` as required (not best-effort) CI steps now that advisories are cleared; keep `deny.toml` ignores at zero.
+5. ~~Wire `cargo audit` / `cargo deny check` as required CI steps~~ — **done**: both run as blocking steps (fast-fail, before compile) in the `rust` CI job, which is a required status check on `main` and `develop`. Tools installed via `taiki-e/install-action` with pinned versions (`cargo-audit@0.23.0`, `cargo-deny@0.22.3`, `fallback: none`). `deny.toml` ignores remain zero.
 
 ## Gaps not covered by this audit
 
