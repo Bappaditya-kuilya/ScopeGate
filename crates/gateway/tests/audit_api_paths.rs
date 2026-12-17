@@ -387,7 +387,8 @@ async fn sha256_audit_anchor_returns_anchor_when_configured() {
 
 #[tokio::test]
 async fn sha256_audit_anchor_404_when_fnv_configured() {
-    let st = state_with_store(); // default is fnv
+    let mut st = state_with_store();
+    st.config.audit_algorithm = Some("fnv".to_string()); // explicit legacy config (default is now sha256)
     let _ = handle_v1_tasks(&st, task_req("t1")).await;
 
     let resp = handle_v1_audit_anchor(&st).await;
@@ -504,9 +505,10 @@ async fn sha256_audit_anchor_detects_tamper() {
 }
 
 #[tokio::test]
-async fn fnv_default_audit_chain_unchanged() {
-    // Default fnv algorithm should still work as before
-    let st = state_with_store();
+async fn fnv_configured_audit_chain_still_verifies() {
+    // Explicit fnv (legacy) config should still work as before
+    let mut st = state_with_store();
+    st.config.audit_algorithm = Some("fnv".to_string());
     let _ = handle_v1_tasks(&st, task_req("t1")).await;
     let _ = handle_v1_task_revoke(&st, "t1", TaskRevokeRequest::default()).await;
 

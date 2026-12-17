@@ -334,7 +334,7 @@ fn dry_run_would_deny(
     Some(GatewayOutcome {
         allowed: true,
         stage,
-        audit_verified: verify_chain(log),
+        audit_verified: verify_log(log),
         audit_entries: log.len(),
         injected: None,
         error: None,
@@ -1014,6 +1014,20 @@ fn taint_target_reason(
     )
 }
 
+/// Verify an ephemeral audit log with the hasher it was appended with.
+/// Entries carry no algorithm metadata; digest length is the marker
+/// (64 hex = sha256, otherwise fnv1a64), matching the store's convention.
+fn verify_log(log: &[AuditEntry]) -> bool {
+    if log.first().is_some_and(|e| e.hash.len() == 64) {
+        match scopegate_core::audit::runtime_hasher("sha256") {
+            Some(hasher) => verify_chain_with(log, hasher.as_ref()),
+            None => false,
+        }
+    } else {
+        verify_chain(log)
+    }
+}
+
 fn deny(
     log: &[AuditEntry],
     stage: Stage,
@@ -1023,7 +1037,7 @@ fn deny(
     GatewayOutcome {
         allowed: false,
         stage,
-        audit_verified: verify_chain(log),
+        audit_verified: verify_log(log),
         audit_entries: log.len(),
         injected,
         error: Some(error),
@@ -1186,7 +1200,7 @@ mod tests {
         let mut approvals = ApprovalQueue::new();
         let (out, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
         assert!(out.allowed);
-        assert!(verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().all(|e| e.args_digest != "args:redacted"));
         assert!(log.iter().all(|e| e.digests_well_formed()));
         assert!(log
@@ -1207,7 +1221,7 @@ mod tests {
         let (out, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
         assert!(!out.allowed);
         assert!(out.audit_verified);
-        assert!(verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log
             .iter()
             .any(|e| e.decision == "deny" && e.reason.contains("rate limit exceeded")));
@@ -1253,7 +1267,7 @@ mod tests {
         let config = GatewayConfig::default().with_rules(permit_rules());
         let mut approvals = ApprovalQueue::new();
         let (_, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
-        assert!(verify_chain(&log));
+        assert!(verify_log(&log));
         let out = audit_persistence_denied(&log, "store append failed");
         assert!(!out.allowed);
         assert_eq!(out.stage, Stage::Audit);
@@ -1293,7 +1307,7 @@ mod tests {
         assert!(!out.allowed);
         assert_eq!(out.stage, Stage::Denied);
         assert!(out.audit_verified);
-        assert!(verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(matches!(out.error, Some(GatewayError::PolicyDenied { .. })));
         assert!(log.iter().any(|e| {
             e.tool == req.action && e.decision == "deny" && e.reason.contains("policy forbid")
@@ -1311,7 +1325,7 @@ mod tests {
         assert_eq!(out.stage, Stage::Denied);
         assert!(matches!(out.error, Some(GatewayError::InvalidToken(_))));
         assert!(out.audit_verified);
-        assert!(scopegate_core::audit::verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().any(|e| {
             e.tool == req.action && e.decision == "deny" && e.reason.contains("token invalid")
         }));
@@ -1333,7 +1347,7 @@ mod tests {
         assert_eq!(out.stage, Stage::Audit);
         assert!(out.audit_verified);
         assert!(out.error.is_none());
-        assert!(scopegate_core::audit::verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().any(|e| {
             e.tool == req.action
                 && e.decision == "allow"
@@ -1369,7 +1383,7 @@ mod tests {
         assert_eq!(out.stage, Stage::Denied);
         assert!(matches!(out.error, Some(GatewayError::ApprovalDenied)));
         assert!(out.audit_verified);
-        assert!(scopegate_core::audit::verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().any(|e| {
             e.tool == req.action
                 && e.decision == "deny"
@@ -1394,7 +1408,7 @@ mod tests {
         assert!(out.allowed, "expected allow, got {out:?}");
         assert_eq!(out.stage, Stage::Audit);
         assert!(out.audit_verified);
-        assert!(scopegate_core::audit::verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().any(|e| {
             e.tool == req.action
                 && e.decision == "allow"
@@ -1423,7 +1437,7 @@ mod tests {
             Some(GatewayError::BudgetOrRateLimited(_))
         ));
         assert!(out.audit_verified);
-        assert!(scopegate_core::audit::verify_chain(&log));
+        assert!(verify_log(&log));
         assert!(log.iter().any(|e| {
             e.tool == req.action && e.decision == "deny" && e.reason.contains("rate limit exceeded")
         }));

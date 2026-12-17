@@ -149,7 +149,7 @@ pub struct GatewayConfig {
     /// Optional path to Cedar policy file. Mutually exclusive with `cedar_policy`.
     /// When set, loaded and compiled by CedarPolicyEngine; otherwise local rules are used.
     pub cedar_policy_path: Option<String>,
-    /// Audit hash algorithm: "fnv" (default, FNV-1a 64-bit) or "sha256" (SHA-256, tamper-evidence only).
+    /// Audit hash algorithm: "sha256" (default, SHA-256, tamper-evidence only) or "fnv" (FNV-1a 64-bit, legacy).
     /// "sha256" requires the `sha2` feature and is NOT a cryptographic sign-off — it provides tamper
     /// evidence when the published anchor is kept where the chain writer cannot rewrite it.
     /// See scopegate_core::audit module docs for limits.
@@ -183,7 +183,7 @@ impl Default for GatewayConfig {
             biscuit_root_public_key_kid: None,
             cedar_policy: None,
             cedar_policy_path: None,
-            audit_algorithm: Some("fnv".to_string()),
+            audit_algorithm: Some("sha256".to_string()),
             broker: BrokerConfig::default(),
             metrics_enabled: true,
         }
@@ -847,8 +847,8 @@ pub fn load_gateway_config_from_path_placeholder(path: &str) -> GatewayConfig {
 }
 
 /// Returns the selected audit hasher based on the config's audit_algorithm.
-/// Defaults to FNV-1a when not configured or when "fnv" is selected.
-/// Returns SHA-256 hasher when "sha256" is selected (requires `sha2` feature).
+/// The gateway default is "sha256"; FNV-1a is used when "fnv" is selected
+/// (legacy deployments) or the value is unrecognized. SHA-256 requires the `sha2` feature.
 pub fn audit_hasher(config: &GatewayConfig) -> Box<dyn scopegate_core::audit::AuditHasher> {
     match config.audit_algorithm.as_deref() {
         Some("sha256") => scopegate_core::audit::runtime_hasher("sha256")

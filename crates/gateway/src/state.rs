@@ -1542,7 +1542,12 @@ mod tests {
         let (out, log) = state.handle_with_audit_log(&req);
         assert!(out.allowed);
         assert!(!log.is_empty());
-        assert!(scopegate_core::audit::verify_chain(&log));
+        // Default audit algorithm is sha256: verify with the sha256 hasher.
+        let hasher = scopegate_core::audit::runtime_hasher("sha256").expect("sha2 feature");
+        assert!(scopegate_core::audit::verify_chain_with(
+            &log,
+            hasher.as_ref()
+        ));
         assert_eq!(state.metrics.requests_total.load(Ordering::Relaxed), 1);
         assert_eq!(state.metrics.requests_allowed.load(Ordering::Relaxed), 1);
         assert_eq!(state.metrics.requests_denied.load(Ordering::Relaxed), 0);
