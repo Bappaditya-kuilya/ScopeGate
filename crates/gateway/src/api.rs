@@ -2742,7 +2742,7 @@ mod tests {
     fn attenuate_route_narrows_encoded_parent_and_audits() {
         rt().block_on(async {
             let mut st = state_with_store();
-            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
             st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
             let _ = handle_v1_tasks(&st, task_req()).await;
 
@@ -2826,7 +2826,7 @@ mod tests {
     fn attenuate_rejects_scope_widening_fail_closed() {
         rt().block_on(async {
             let mut st = state_with_store();
-            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
             st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
             let _ = handle_v1_tasks(&st, task_req()).await;
             let parent = signer

@@ -3787,7 +3787,7 @@ mod tests {
     fn encoded_state() -> (AppState, BiscuitTokenEngine) {
         let mut state = state_with_store();
         state.config = permit_all_config();
-        let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+        let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
         state.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
         (state, signer)
     }

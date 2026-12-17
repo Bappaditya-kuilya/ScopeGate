@@ -38,6 +38,6 @@ sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "macros", "migrate", "uuid", "json"] }
 
 # --- MCP / policy / tokens (planned integrations) ---
-biscuit-auth = "5"
+biscuit-auth = "7"
 cedar-policy = "4"
 rmcp = { version = "0.8", features = ["client", "server", "transport-io"] }

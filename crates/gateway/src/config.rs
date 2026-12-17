@@ -428,7 +428,7 @@ pub fn parse_biscuit_public_key(raw: &str) -> Result<biscuit_auth::PublicKey, St
             .or_else(|_| URL_SAFE_NO_PAD.decode(raw))
             .map_err(|e| format!("invalid base64 public key: {e}"))?
     };
-    biscuit_auth::PublicKey::from_bytes(&bytes)
+    biscuit_auth::PublicKey::from_bytes(&bytes, biscuit_auth::Algorithm::Ed25519)
         .map_err(|e| format!("invalid ed25519 public key: {e}"))
 }
 
@@ -1084,7 +1084,7 @@ database_url = "sqlite://./.scopegate/s1.db"
 
     #[test]
     fn parses_biscuit_root_public_key_and_kid() {
-        let key = biscuit_auth::KeyPair::new();
+        let key = biscuit_auth::PrivateKey::new();
         let hex_key = key.public().to_bytes_hex();
         let toml = format!(
             "[gateway]\nbiscuit_root_public_key = \"{hex_key}\"\nbiscuit_root_public_key_kid = \"root-1\"\n"
@@ -1102,7 +1102,7 @@ database_url = "sqlite://./.scopegate/s1.db"
         use base64::engine::general_purpose::STANDARD;
         use base64::Engine as _;
 
-        let key = biscuit_auth::KeyPair::new().public();
+        let key = biscuit_auth::PrivateKey::new().public();
         let from_hex = parse_biscuit_public_key(&key.to_bytes_hex()).expect("hex key");
         let from_b64 =
             parse_biscuit_public_key(&STANDARD.encode(key.to_bytes())).expect("base64 key");

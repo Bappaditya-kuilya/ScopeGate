@@ -923,7 +923,7 @@ pub mod biscuit_adapter {
     /// consumption remains runtime state (initial/effective limit is encoded).
     pub struct BiscuitTokenEngine {
         root_public_key: biscuit_auth::PublicKey,
-        keypair: Option<biscuit_auth::KeyPair>,
+        keypair: Option<biscuit_auth::PrivateKey>,
     }
 
     impl std::fmt::Debug for BiscuitTokenEngine {
@@ -935,7 +935,7 @@ pub mod biscuit_adapter {
     }
 
     impl BiscuitTokenEngine {
-        pub fn new(keypair: biscuit_auth::KeyPair) -> Self {
+        pub fn new(keypair: biscuit_auth::PrivateKey) -> Self {
             Self {
                 root_public_key: keypair.public(),
                 keypair: Some(keypair),
@@ -975,8 +975,9 @@ pub mod biscuit_adapter {
                 token.expires_at,
                 true,
             );
-            let mut builder = biscuit_auth::Biscuit::builder();
-            builder.add_code(code).map_err(|_| TokenError::Revoked)?;
+            let builder = biscuit_auth::Biscuit::builder()
+                .code(code)
+                .map_err(|_| TokenError::Revoked)?;
             let biscuit = builder.build(keypair).map_err(|_| TokenError::Revoked)?;
             biscuit.to_base64().map_err(|_| TokenError::Revoked)
         }
@@ -1089,7 +1090,7 @@ pub mod biscuit_adapter {
             let child = parent.attenuate(attenuation, child_revocation_id, now_unix)?;
             let biscuit = biscuit_auth::Biscuit::from_base64(parent_encoded, self.root_public_key)
                 .map_err(map_biscuit_error)?;
-            let mut block = biscuit_auth::builder::BlockBuilder::new();
+            let block = biscuit_auth::builder::BlockBuilder::new();
             let code = render_claims(
                 child.revocation_id.as_str(),
                 &child.scopes,
@@ -1097,9 +1098,7 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            block
-                .add_code(code)
-                .map_err(|_| TokenError::InvalidBudget)?;
+            let block = block.code(code).map_err(|_| TokenError::InvalidBudget)?;
             let attenuated = biscuit.append(block).map_err(|_| TokenError::Revoked)?;
             attenuated.to_base64().map_err(|_| TokenError::Revoked)
         }
@@ -1117,7 +1116,7 @@ pub mod biscuit_adapter {
             let child = parent.attenuate(attenuation, child_revocation_id, now_unix)?;
             let biscuit = biscuit_auth::Biscuit::from_base64(parent_encoded, self.root_public_key)
                 .map_err(map_biscuit_error)?;
-            let mut block = biscuit_auth::builder::BlockBuilder::new();
+            let block = biscuit_auth::builder::BlockBuilder::new();
             let code = render_claims(
                 child.revocation_id.as_str(),
                 &child.scopes,
@@ -1125,9 +1124,7 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            block
-                .add_code(code)
-                .map_err(|_| TokenError::InvalidBudget)?;
+            let block = block.code(code).map_err(|_| TokenError::InvalidBudget)?;
             let attenuated = biscuit.append(block).map_err(|_| TokenError::Revoked)?;
             attenuated.to_base64().map_err(|_| TokenError::Revoked)
         }
@@ -1432,19 +1429,24 @@ pub mod biscuit_adapter {
         biscuit: &biscuit_auth::Biscuit,
         now_unix: u64,
     ) -> Result<(), biscuit_auth::error::Token> {
-        let mut authorizer = biscuit.authorizer()?;
         // The upstream default is a 1 ms datalog budget. That is too tight under
         // load and surfaces as a spurious `Revoked` on a valid token. Keep a
         // bounded evaluation ceiling, but leave enough headroom to avoid
         // load-dependent false denials. This is a safety limit, not a latency target.
-        let mut limits = authorizer.limits().clone();
-        limits.max_time = std::time::Duration::from_millis(100);
-        authorizer.set_limits(limits);
+        let limits = biscuit_auth::AuthorizerLimits {
+            max_time: std::time::Duration::from_millis(100),
+            ..Default::default()
+        };
         // Ambient time for expiry checks: `check if time($time), $time < expiry`.
-        authorizer.add_code(format!(
-            "time({});\nallow if true;",
-            unix_secs_to_rfc3339(now_unix)
-        ))?;
+        // biscuit-auth 7 splits AuthorizerBuilder from Authorizer; limits and
+        // code are builder inputs, then `build` binds the token.
+        let mut authorizer = biscuit_auth::AuthorizerBuilder::new()
+            .code(format!(
+                "time({});\nallow if true;",
+                unix_secs_to_rfc3339(now_unix)
+            ))?
+            .set_limits(limits)
+            .build(biscuit)?;
         authorizer.authorize()?;
         Ok(())
     }
@@ -2842,7 +2844,7 @@ mod biscuit_tests {
     use super::*;
 
     fn engine() -> BiscuitTokenEngine {
-        BiscuitTokenEngine::new(biscuit_auth::KeyPair::new())
+        BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new())
     }
 
     fn sample_token() -> TaskToken {

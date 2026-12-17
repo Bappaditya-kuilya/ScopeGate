@@ -44,7 +44,7 @@ docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .
 
 The gateway image is a multi-stage distroless build with no placeholder fallback: the build fails if the `gateway` binary is not produced. It runs as UID 65534, stores SQLite state under `/data`, and health-checks via the binary's own `--healthcheck` mode (`GET /healthz`). Smoke-check with `docker run --rm -p 8080:8080 scopegate-gateway:v0.1.0` and `curl http://127.0.0.1:8080/healthz`.
 
-Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-dashboard:v0.1.0` build; default Compose stack reaches healthy (gateway `/healthz` OK, dashboard HTTP 200); `--profile s2` stack boots the gateway against Postgres (`store=postgres`, healthy). See `docs/SECURITY_AUDIT.md` for the dependency-audit gate (3 advisories remain after the `sqlx` 0.9 upgrade: `curve25519-dalek` via Biscuit + `rmcp` ×2 not in the default gateway binary; v0.1.0 is a preview, not a production sign-off).
+Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-dashboard:v0.1.0` build; default Compose stack reaches healthy (gateway `/healthz` OK, dashboard HTTP 200); `--profile s2` stack boots the gateway against Postgres (`store=postgres`, healthy). See `docs/SECURITY_AUDIT.md` for the dependency-audit gate (2 advisories remain after the `sqlx` 0.9 + `biscuit-auth` 7 upgrades: `rmcp` ×2, not in the default gateway binary; v0.1.0 is a preview, not a production sign-off).
 
 ## Run with docker compose
 
