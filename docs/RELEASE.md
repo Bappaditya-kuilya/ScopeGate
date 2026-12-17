@@ -112,5 +112,5 @@ Attach to the release: `scopegate-gateway-v0.1.0`, `scopegatectl-v0.1.0`, the Do
 
 - No actual git tag or GitHub release was created (requires network/auth; commands documented above).
 - No CI/CD pipeline for automated releases (CI runs fmt/clippy/test/audit; release is manual per scripts/RELEASE_CHECKLIST.md).
-- Checksums are a placeholder until artifacts are built.
+- No published checksums yet: generate them from the actual release artifacts at publish time (local verification builds succeeded 2026-12-17; hashes are ephemeral and intentionally not recorded here).
 - S2 (Postgres + Redis), hosted demo, load test, and security sign-off are not in v0.1.0.

@@ -2,6 +2,12 @@
 
 > Factual status snapshot (2026-11-21; branch updates 2026-12-02 and 2026-12-17). Not a release sign-off.
 
+## Merged to `main` — 2026-12-17 (PR #3)
+
+- `feat/prd-m0-m4` merged to `main` as PR #3 (merge commit `ba22938`); all CI checks green (rust, bench, dashboard, sdk). One CI-only fix landed with it: quote-free Rust CI step name (YAML `: ` parse error).
+- Production preparation on `main`: distroless gateway image, nginx-unprivileged dashboard image, production Compose (default + `--profile s2`), security audit (`docs/SECURITY_AUDIT.md`), benchmark evidence (`docs/BENCHMARK_RESULTS.md`), quickstart/release docs.
+- `v0.1.0` tag/release not yet created (tag on `main` per `docs/RELEASE.md`).
+
 ## Branch update — 2026-12-17 (`feat/prd-m0-m4`, production preparation)
 
 - **Release prep:** distroless gateway image + nginx-unprivileged dashboard image build; production Compose (default SQLite stack healthy; `--profile s2` gateway+Postgres healthy, verified 2026-12-17). See `docs/RELEASE.md`, `docs/QUICKSTART.md`, `docs/BENCHMARK_RESULTS.md`.
@@ -20,9 +26,9 @@
 - **Bench:** unconfigured **38 passed, 7 xfailed**; report now includes PRD §14 pass conditions as targets.
 - **Docs:** added `docs/PRD.md` and ADRs `0006`–`0011`.
 - **Scaffolds added:** explicit SHA-256 audit chain/anchor helpers (default chain unchanged); HTTP (plaintext-only) vault secret resolver; Postgres migration statement splitting fix.
-- **Still not done:** Biscuit/Cedar runtime wiring, full `rmcp` front/pool, broker injection in the live path, production vault/TLS, decision cache, S2/HA/load, OTel, hosted demo, release artifacts, security sign-off.
+- **Still not done (2026-12-02 snapshot; partly superseded 2026-12-17):** Biscuit/Cedar runtime wiring, full `rmcp` front/pool, broker injection in the live path, production vault/TLS, decision cache, S2/HA/load, OTel, hosted demo, release artifacts, security sign-off. Superseded in part: Biscuit verify + Cedar init + decision cache + broker injection + dry-run are now wired (see 2026-12-17 update); full `rmcp` front, vault/TLS, multi-node S2/HA, OTel export, hosted demo, signed artifacts, and sign-off remain open.
 
-## Current state (current source)
+## Baseline snapshot (2026-11-21, historical)
 
 - **`cargo fmt --all --check`:** pass
 - **`cargo clippy --all-targets -- -D warnings`:** pass
@@ -46,11 +52,11 @@
 - **Green:** fmt/clippy/test-all pass, bench 38p/7xf unconfigured; configured clean-gateway sqlite+stdio capture 44p/1xf (evidence only).
 - **Capability status:** taint/rug-pull/secret-redaction handler/store enforced with Rust tests and live-gated bench assertions passing when configured; cross-task isolation has concurrent router-level Rust proof (global `AppState` mutex removed, per-subsystem locks, 20 mixed-request integration test); confused-deputy live concurrent HTTP bench wired/env-gated (passes configured, xfails unconfigured).
 - **Restart/durability:** rate/budget snapshot hardening done (`persist_rate_limit_state`, dirty persist, sync API/MCP persist coverage, fail-closed); caveats remain (full-snapshot-per-dirty-persist, single global snapshot/no integrity signing, config-drift as-is). Full append-before-return/crypto audit guarantees across all runtime paths unproven.
-- **Not done:** S2/HA/load, Biscuit/Cedar/full rmcp/secret broker guarantees, security sign-off, enforce-mode/release bundle, v0.1.0 artifacts.
+- **Not done (2026-11-21 snapshot):** S2/HA/load, Biscuit/Cedar/full rmcp/secret broker guarantees, security sign-off, enforce-mode/release bundle, v0.1.0 artifacts. (Superseded in part 2026-12-17: single-node Postgres validated + load baseline exist; guarantees/sign-off/artifacts still open — see top update.)
 
 ## Honest remaining gaps
 
 - **Bench/evidence:** unconfigured 38p/7x; configured clean-capture 45p/0x evidence-only (`phase3a-t6-live-bench-20261121T170500Z`). 4 capability + 3 live-gateway integration tests env-gated in unconfigured runs; pass configured. No enforce-mode/live release bundle.
 - **Durability/audit:** append-before-return/crypto audit guarantees across all runtime paths/scenarios unproven. Rate/budget snapshot caveats remain (full-snapshot-per-dirty-persist, global snapshot, config-drift as-is). Restart-safe proof across all scenarios incomplete.
-- **S2/HA/load:** not implemented/validated.
-- **Security/release:** no Biscuit/Cedar/full rmcp/secret broker hardening sign-off, no v0.1.0 release artifacts/checksums.
+- **S2/HA/load:** single-node Postgres validated (`scripts/validate_postgres.sh` passes live); multi-node HA/Redis streams and load sign-off not implemented. Load baseline recorded in `docs/BENCHMARK_RESULTS.md` (end-to-end HTTP, G3 target not met by that measurement).
+- **Security/release:** no Biscuit/Cedar/full rmcp/secret broker hardening sign-off; `cargo audit` retains 5 advisories (see `docs/SECURITY_AUDIT.md`); no published v0.1.0 artifacts/checksums yet (tag on `main` pending per `docs/RELEASE.md`).
