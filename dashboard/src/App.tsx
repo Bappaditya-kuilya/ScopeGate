@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Icon } from './icons'
 import Timeline from './screens/Timeline'
 import TaskTree from './screens/TaskTree'
 import Approvals from './screens/Approvals'
@@ -22,12 +23,24 @@ const screens = [
   { id: 'dry-run', label: 'Dry Run', component: DryRun },
 ] as const
 
+const screenIcons: Record<(typeof screens)[number]['id'], string> = {
+  timeline: 'history',
+  'task-tree': 'branch',
+  approvals: 'checkCircle',
+  policies: 'fileText',
+  upstreams: 'share2',
+  audit: 'eye',
+  ops: 'settings',
+  benchmark: 'barChart',
+  'dry-run': 'play',
+}
+
 function StreamPanel() {
   const { events, status, error, source } = useStream(true)
   const badge = status === 'open' ? 'healthy' : status === 'fallback' ? 'info' : status === 'connecting' ? 'warn' : 'denied'
   const label = status === 'fallback' ? 'mock-fallback' : status
   return (
-    <aside className="panel stream" aria-label="Gateway event stream">
+    <aside className="glass-panel stream" aria-label="Gateway event stream">
       <div className="stream-head">
         <strong>GET {STREAM_PATH} (SSE)</strong>
         <span className={`badge ${badge}`}>{label}</span>
@@ -52,22 +65,23 @@ export default function App() {
   return (
     <div className="app">
       <a href="#main-content" className="skip-link">Skip to content</a>
-      <header className="topbar">
+      <header className="topbar glass-panel">
         <div>
-          <div className="brand">ScopeGate Dashboard</div>
+          <div className="brand headline-lg">ScopeGate Dashboard</div>
           <div className="muted small">Admin API (/v1/tasks, approvals, audit, policies, upstreams) · SSE stream · env-driven config with mock fallback</div>
           <div className="muted small">API base: <code>{configured ? API_BASE_URL : '(not set, using mock data)'}</code></div>
         </div>
       </header>
-      <nav className="nav" aria-label="Primary screens">
+      <nav className="nav glass-panel" aria-label="Primary screens">
         {screens.map((screen) => (
           <button
             key={screen.id}
-            className={screen.id === active ? 'active' : ''}
+            className={`glass-btn ${screen.id === active ? 'active' : ''}`}
             onClick={() => setActive(screen.id)}
             type="button"
             aria-current={screen.id === active ? 'page' : undefined}
           >
+            <Icon name={screenIcons[screen.id]} aria-hidden="true" />
             {screen.label}
           </button>
         ))}

@@ -19,9 +19,28 @@ Vite + React + TypeScript dashboard scaffold for ScopeGate admin surfaces.
 
 ## Run
 
-- `npm install`
+A clean checkout has no `node_modules/`. Install from the committed lockfile before any other command:
+
+- `npm ci` (required; `package-lock.json` is the source of truth)
 - `npm run dev`
 - `npm run build` (`tsc -b && vite build`)
+
+`npm run build` regenerates `dist/` (gitignored) and `tsconfig*.tsbuildinfo` (tracked). Restore the tracked `.tsbuildinfo` files after a build to keep `git status` clean.
+
+## Accessibility checks (scaffold, opt-in)
+
+`e2e/a11y.spec.ts` scans every screen with axe (WCAG 2 A/AA, 2.1 AA) and checks keyboard access to Timeline details. Playwright and axe are not project dependencies; the normal build does not need them. To run the scaffold:
+
+```bash
+npm ci
+npm install --no-save --package-lock=false @playwright/test @axe-core/playwright
+npx playwright install chromium
+npm run build && npm run preview -- --port 4173   # keep running
+# second shell:
+DASHBOARD_URL=http://127.0.0.1:4173 npx playwright test e2e/a11y.spec.ts
+```
+
+This is a scaffold, not a CI gate and not an accessibility sign-off; no pass result is claimed. The test file sits outside `src/` so `tsc -b` does not type-check it. `npm ci` removes the temporary tooling and restores the locked dependency tree.
 
 ## Config
 

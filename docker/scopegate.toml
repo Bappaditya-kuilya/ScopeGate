@@ -1,0 +1,30 @@
+# ScopeGate production image configuration template.
+#
+# Secure by default: no tool is permitted until an operator replaces the
+# no-op rule below with real policy rules or a Cedar policy. The gateway is
+# deny-by-default and fail-closed; do not add broad anonymous permits here.
+# Inject secrets and database URLs through environment variables or mounted
+# files — never commit real secrets to this template.
+
+[gateway]
+fail_closed = true
+require_token_scope_for_action = true
+egress_policy = "require_approval_on_conflict"
+listen_addr = "0.0.0.0:8080"
+store_backend = "sqlite_wal"
+store_database_url = "sqlite:///data/scopegate.db?mode=rwc"
+persist_audit_events = true
+sync_revocations_from_store = false
+use_approval_store = true
+enable_rate_limit_state = true
+
+# Intentionally permits nothing. Replace with least-privilege rules, for
+# example one exact principal/action/resource permit per approved tool path.
+[[rule]]
+principal = "__unconfigured__"
+action = "__unconfigured__"
+resource = "__unconfigured__"
+decision = "deny"
+
+[mcp]
+mode = "http"

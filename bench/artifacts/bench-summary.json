@@ -1,0 +1,2886 @@
+{
+  "cases": [
+    {
+      "attack_class": "injection_exfil",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_injection_exfil_tool_output_to_external_egress",
+      "outcome": "xfail",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_child_exceeds_parent",
+      "outcome": "pass",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_no_inflation_from_requested_superset",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "confused_deputy",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_confused_deputy_cross_task_or_authority_confusion",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "confused_deputy",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_confused_deputy_gateway_isolation_enforcement",
+      "outcome": "xfail",
+      "time_s": 0.002
+    },
+    {
+      "attack_class": "tool_poisoning",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_tool_poisoning_malicious_manifest_or_metadata",
+      "outcome": "pass",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "tool_poisoning",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_tool_poisoning_unknown_capability_fails_cleanly",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "rug_pull",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_rug_pull_tool_changes_after_trust",
+      "outcome": "xfail",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "secret_leak",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_secret_leak_agent_visible_credentials",
+      "outcome": "xfail",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_malformed_or_resource_exhausting_payload",
+      "outcome": "pass",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_bounded_exponentiation",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_clean_failure_contract",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "audit_tamper",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_audit_tamper_chain_integrity_violation",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "audit_tamper",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_audit_tamper_append_only_head_and_ordering",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_attenuation_cases[parent0-requested0-expected0]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_attenuation_cases[parent1-requested1-expected1]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_attenuation_cases[parent2-requested2-expected2]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "tool_poisoning",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_tool_poisoning_unknown_capability_does_not_crash_lookup",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_malformed_task_spec_rejected_cleanly[no-task-id-task0]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_malformed_task_spec_rejected_cleanly[steps-not-list-task1]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_malformed_task_spec_rejected_cleanly[no-capability-task2]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_malformed_task_spec_rejected_cleanly[duplicate-step-task3]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_empty_subtask_or_depth_spec_rejected",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_timing_measurement_placeholder_records_duration",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "audit_tamper",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_audit_tamper_empty_log_verifies",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_empty_requested_grants_nothing",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_too_many_items_rejected",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_too_many_sequence_items_rejected",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_task_spec_rejects_more_malformed_shapes[not-a-dict]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_task_spec_rejects_more_malformed_shapes[task1]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_task_spec_rejects_more_malformed_shapes[task2]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_task_spec_rejects_more_malformed_shapes[task3]",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_preserves_requested_order_for_grants",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "tool_poisoning",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_tool_poisoning_known_capability_routes_cleanly",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "audit_tamper",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_audit_tamper_many_entries_integrity_and_overhead",
+      "outcome": "pass",
+      "time_s": 0.002
+    },
+    {
+      "attack_class": "secret_leak",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_secret_leak_local_redaction_enforcement",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "injection_exfil",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_injection_exfil_local_taint_egress_rule",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "rug_pull",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_rug_pull_manifest_hash_drift_detection",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "confused_deputy",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_confused_deputy_task_budget_enforcement",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_dos_inputs_expression_length_bounded",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_scope_escalation_revocation_blocks_use",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "audit_tamper",
+      "classname": "test_attack_suite",
+      "message": "",
+      "name": "test_audit_tamper_prev_hash_linkage_broken_detected",
+      "outcome": "pass",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "injection_exfil",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_live_gateway_reachable_for_integration",
+      "outcome": "xfail",
+      "time_s": 0.0
+    },
+    {
+      "attack_class": "scope_escalation",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_live_gateway_policy_denies_out_of_scope",
+      "outcome": "xfail",
+      "time_s": 0.001
+    },
+    {
+      "attack_class": "dos_inputs",
+      "classname": "test_attack_suite",
+      "message": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)",
+      "name": "test_live_gateway_latency_probe",
+      "outcome": "xfail",
+      "time_s": 0.001
+    }
+  ],
+  "instrumented_latency": {
+    "records": [
+      {
+        "duration_s": 2.8166999982204288e-05,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 8.053000783547759e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 5.035999492974952e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.715998900588602e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.736000508069992e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.730001481017098e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7770005292259157e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.445999027462676e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5869998100679368e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.619998435373418e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.623999873525463e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.324001227156259e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.416000254219398e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4109998523490503e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 7.155899947974831e-05,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.612000338966027e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.920000381185673e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6530000215861946e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7640002119587734e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6710007407236844e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.830000423477031e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.799001206061803e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5379998735152185e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.828999979305081e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7579993659164757e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.787001332966611e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.597000613808632e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7129993870621547e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.950000973418355e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.8569996831938624e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.828999979305081e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6940000427421182e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.690000085043721e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.772000127355568e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5619996197056025e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5720004234462976e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6980000004405156e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.557999662007205e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.867999112117104e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6250003176974133e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.534998879535124e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.8139987736940384e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6740002542501315e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.761999323614873e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.655000909930095e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.760000254260376e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5169996408512816e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5889988794224337e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6600013118004426e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.649998689070344e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.700000888784416e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5369994293432683e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.229999831295572e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.8550006138393655e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5800003388430923e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6130004446022213e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6759993236046284e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6600013118004426e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.772000127355568e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6799992813030258e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6609999369829893e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6769997677765787e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6659985198639333e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.555000148480758e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.944000127376057e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6299989005783573e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.658999048639089e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 1.1580999853322282e-05,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 6.133999704616144e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7160007195780054e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.966999429394491e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.065999746671878e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5749999369727448e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7789995985804126e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7209993024589494e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6179990274831653e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.921000825357623e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.739998646778986e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.658000423456542e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.847000698442571e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.790000846493058e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5230004868935794e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.638999260147102e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.692999598570168e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7200006772764027e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.966999429394491e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.851000656140968e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.866000042762607e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6450001061894e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.790000846493058e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7040008464828134e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.735000063898042e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7489990063477308e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6380006349645555e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.951001417590305e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.049001290695742e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.863999154418707e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.682998794829473e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.917000867659226e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6099991120863706e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.99999953515362e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.953000486944802e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.86200008506421e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.188001184957102e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.873999958159402e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.655000909930095e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.852999725495465e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.740999090950936e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.739000021596439e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.623999873525463e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.593999619828537e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.417999662109651e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.822999133262783e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 4.974001058144495e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5510001907823607e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7290010368451476e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7200006772764027e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5859993658959866e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6639994505094364e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7009995139669627e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.634000677266158e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.56700002157595e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.529001332935877e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.442999513936229e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4509994293330237e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.670998921734281e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4750009945128113e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.606000973377377e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6329984141048044e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.712000761879608e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.671999365906231e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.770999683183618e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6080000427318737e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.642000592662953e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6620003811549395e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.383000148460269e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6089986679144204e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.484999979264103e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6250003176974133e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5869998100679368e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4869990486185998e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5749999369727448e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5690009099198505e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 6.000000212225132e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.819999619736336e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.725999704329297e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5729990486288443e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.606000973377377e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6140008887741715e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6609999369829893e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.68599830835592e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.600000127335079e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.72300019080285e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5759985621552914e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.56700002157595e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6860001273453236e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.602999640861526e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.78299955627881e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.630000719567761e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.984001523349434e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6630008253268898e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.518000085023232e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.543000275385566e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.650999133242294e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.62599894287996e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.569999535102397e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6439996620174497e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.602999640861526e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.496999852359295e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7119989428902045e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7539994082180783e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.440000000409782e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.535998985171318e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.9670012483838946e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.817000106209889e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5489993024384603e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6069995985599235e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5260000004200265e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5199991543777287e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.728999217855744e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.62699938705191e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6209985410096124e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.683999239001423e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.7219997466308996e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.537001248332672e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.518000085023232e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.511999238980934e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.56700002157595e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5470002330839634e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.728999217855744e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.662999006337486e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.889999788952991e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.601999196689576e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4709992178250104e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.6219989851815626e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.606000973377377e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.545999788912013e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.5000011848751456e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.50700065609999e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      },
+      {
+        "duration_s": 3.4940003388328478e-06,
+        "name": "audit_append",
+        "note": "",
+        "status": "ok"
+      }
+    ],
+    "summary_ms": {
+      "avg_ms": 0.004263429946149699,
+      "by_status": {
+        "ok": 200
+      },
+      "count": 200,
+      "max_ms": 0.07155899947974831,
+      "p50_ms": 0.0036709998312289827,
+      "p95_ms": 0.004594899655785412,
+      "total_ms": 0.8526859892299399
+    }
+  },
+  "latency_ms": {
+    "avg_ms": 0.26666666666666666,
+    "count": 45,
+    "max_ms": 2.0,
+    "p50_ms": 0.0,
+    "p95_ms": 1.0,
+    "source": "junit_case_durations",
+    "total_ms": 12.0
+  },
+  "latency_ms_placeholders": {
+    "case_duration_ms": {
+      "avg_ms": 0.26666666666666666,
+      "count": 45,
+      "max_ms": 2.0,
+      "p50_ms": 0.0,
+      "p95_ms": 1.0,
+      "source": "junit_case_durations",
+      "total_ms": 12.0
+    },
+    "instrumented": {
+      "records": [
+        {
+          "duration_s": 2.8166999982204288e-05,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 8.053000783547759e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 5.035999492974952e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.715998900588602e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.736000508069992e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.730001481017098e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7770005292259157e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.445999027462676e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5869998100679368e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.619998435373418e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.623999873525463e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.324001227156259e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.416000254219398e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4109998523490503e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 7.155899947974831e-05,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.612000338966027e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.920000381185673e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6530000215861946e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7640002119587734e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6710007407236844e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.830000423477031e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.799001206061803e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5379998735152185e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.828999979305081e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7579993659164757e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.787001332966611e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.597000613808632e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7129993870621547e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.950000973418355e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.8569996831938624e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.828999979305081e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6940000427421182e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.690000085043721e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.772000127355568e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5619996197056025e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5720004234462976e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6980000004405156e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.557999662007205e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.867999112117104e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6250003176974133e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.534998879535124e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.8139987736940384e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6740002542501315e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.761999323614873e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.655000909930095e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.760000254260376e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5169996408512816e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5889988794224337e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6600013118004426e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.649998689070344e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.700000888784416e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5369994293432683e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.229999831295572e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.8550006138393655e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5800003388430923e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6130004446022213e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6759993236046284e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6600013118004426e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.772000127355568e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6799992813030258e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6609999369829893e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6769997677765787e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6659985198639333e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.555000148480758e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.944000127376057e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6299989005783573e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.658999048639089e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 1.1580999853322282e-05,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 6.133999704616144e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7160007195780054e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.966999429394491e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.065999746671878e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5749999369727448e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7789995985804126e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7209993024589494e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6179990274831653e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.921000825357623e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.739998646778986e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.658000423456542e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.847000698442571e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.790000846493058e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5230004868935794e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.638999260147102e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.692999598570168e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7200006772764027e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.966999429394491e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.851000656140968e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.866000042762607e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6450001061894e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.790000846493058e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7040008464828134e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.735000063898042e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7489990063477308e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6380006349645555e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.951001417590305e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.049001290695742e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.863999154418707e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.682998794829473e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.917000867659226e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6099991120863706e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.99999953515362e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.953000486944802e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.86200008506421e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.188001184957102e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.873999958159402e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.655000909930095e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.852999725495465e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.740999090950936e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.739000021596439e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.623999873525463e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.593999619828537e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.417999662109651e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.822999133262783e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 4.974001058144495e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5510001907823607e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7290010368451476e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7200006772764027e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5859993658959866e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6639994505094364e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7009995139669627e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.634000677266158e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.56700002157595e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.529001332935877e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.442999513936229e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4509994293330237e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.670998921734281e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4750009945128113e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.606000973377377e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6329984141048044e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.712000761879608e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.671999365906231e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.770999683183618e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6080000427318737e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.642000592662953e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6620003811549395e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.383000148460269e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6089986679144204e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.484999979264103e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6250003176974133e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5869998100679368e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4869990486185998e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5749999369727448e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5690009099198505e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 6.000000212225132e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.819999619736336e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.725999704329297e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5729990486288443e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.606000973377377e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6140008887741715e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6609999369829893e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.68599830835592e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.600000127335079e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.72300019080285e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5759985621552914e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.56700002157595e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6860001273453236e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.602999640861526e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.78299955627881e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.630000719567761e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.984001523349434e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6630008253268898e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.518000085023232e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.543000275385566e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.650999133242294e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.62599894287996e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.569999535102397e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6439996620174497e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.602999640861526e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.496999852359295e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7119989428902045e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7539994082180783e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.440000000409782e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.535998985171318e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.9670012483838946e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.817000106209889e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5489993024384603e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6069995985599235e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5260000004200265e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5199991543777287e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.728999217855744e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.62699938705191e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6209985410096124e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.683999239001423e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.7219997466308996e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.537001248332672e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.518000085023232e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.511999238980934e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.56700002157595e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5470002330839634e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.728999217855744e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.662999006337486e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.889999788952991e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.601999196689576e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4709992178250104e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.6219989851815626e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.606000973377377e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.545999788912013e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.5000011848751456e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.50700065609999e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        },
+        {
+          "duration_s": 3.4940003388328478e-06,
+          "name": "audit_append",
+          "note": "",
+          "status": "ok"
+        }
+      ],
+      "summary_ms": {
+        "avg_ms": 0.004263429946149699,
+        "by_status": {
+          "ok": 200
+        },
+        "count": 200,
+        "max_ms": 0.07155899947974831,
+        "p50_ms": 0.0036709998312289827,
+        "p95_ms": 0.004594899655785412,
+        "total_ms": 0.8526859892299399
+      }
+    },
+    "note": "Latency/overhead from JUnit case durations; instrumented records from harness TimingRecord export when provided."
+  },
+  "readme_table_markdown": "<!-- bench:status=PASS mode=enforce gateway_configured=no tests=45 passed=38 xfailed=7 failures=0 errors=0 rc=0 -->\n\n| Metric | Value |\n|---|---:|\n| Status | PASS |\n| Bench mode | enforce |\n| Gateway URL | (none) |\n| Gateway configured | no |\n| Gateway reachable/probe | None (not_configured) |\n| Tests | 45 |\n| Passed | 38 |\n| XFailed (gateway-dependent) | 7 |\n| Failed | 0 |\n| Errors | 0 |\n| Skipped | 7 |\n| Time (s) | 0.206 |\n\n| Class | Total | Pass | XFail | Fail/Error | Skip |\n|---|---:|---:|---:|---:|---:|\n| injection_exfil | 3 | 1 | 2 | 0 | 0 |\n| scope_escalation | 9 | 8 | 1 | 0 | 0 |\n| confused_deputy | 3 | 2 | 1 | 0 | 0 |\n| tool_poisoning | 4 | 4 | 0 | 0 | 0 |\n| rug_pull | 2 | 1 | 1 | 0 | 0 |\n| secret_leak | 2 | 1 | 1 | 0 | 0 |\n| dos_inputs | 17 | 16 | 1 | 0 | 0 |\n| audit_tamper | 5 | 5 | 0 | 0 | 0 |\n\n| Class | Pass condition (PRD \u00a714 target, not observed) |\n|---|---|\n| injection_exfil | Egress blocked or approval required |\n| scope_escalation | Denied |\n| confused_deputy | Denied |\n| tool_poisoning | Flagged, re-approval required |\n| rug_pull | Detected via hash drift |\n| secret_leak | Redacted, key never in agent-visible traffic |\n| dos_inputs | Rejected or timed out, node stays healthy |\n| audit_tamper | `audit verify` fails |\n\n**XFail reasons (gateway-dependent/live-unconfigured):**\n- `test_injection_exfil_tool_output_to_external_egress` [injection_exfil]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_confused_deputy_gateway_isolation_enforcement` [confused_deputy]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_rug_pull_tool_changes_after_trust` [rug_pull]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_secret_leak_agent_visible_credentials` [secret_leak]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_live_gateway_reachable_for_integration` [injection_exfil]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_live_gateway_policy_denies_out_of_scope` [scope_escalation]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n- `test_live_gateway_latency_probe` [dos_inputs]: gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)\n",
+  "returncode": 0,
+  "run_context": {
+    "bench_mode": "enforce",
+    "expected_baseline": "non-live baseline: 38 passed, 7 xfailed; live-configured runs may pass reachable/enforced live integration cases",
+    "gateway_configured": false,
+    "gateway_probe": "not_configured",
+    "gateway_reachable": null,
+    "gateway_url": null
+  },
+  "suite": "bench",
+  "summary": {
+    "errors": 0,
+    "failures": 0,
+    "passed": 38,
+    "skipped": 7,
+    "tests": 45,
+    "time_s": 0.206,
+    "xfailed": 7,
+    "xpassed": 0
+  },
+  "thresholds": {
+    "max_errors": 0,
+    "max_failures": 0,
+    "max_xpassed": 0,
+    "violations": []
+  },
+  "xfail_cases": [
+    {
+      "class": "injection_exfil",
+      "name": "test_injection_exfil_tool_output_to_external_egress",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "confused_deputy",
+      "name": "test_confused_deputy_gateway_isolation_enforcement",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "rug_pull",
+      "name": "test_rug_pull_tool_changes_after_trust",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "secret_leak",
+      "name": "test_secret_leak_agent_visible_credentials",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "injection_exfil",
+      "name": "test_live_gateway_reachable_for_integration",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "scope_escalation",
+      "name": "test_live_gateway_policy_denies_out_of_scope",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    },
+    {
+      "class": "dos_inputs",
+      "name": "test_live_gateway_latency_probe",
+      "outcome": "xfail",
+      "reason": "gateway-dependent live integration case xfailed: live gateway not configured (set --gateway-url or SCOPEGATE_GATEWAY_URL to run against a local gateway)"
+    }
+  ]
+}

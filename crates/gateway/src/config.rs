@@ -67,6 +67,35 @@ pub struct RuntimeIntegrationHooks {
     pub enable_broker_injection: bool,
 }
 
+/// Configuration for the credential broker (secret resolution and injection).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct BrokerConfig {
+    /// Prefix prepended to environment variable names when resolving `env:` refs.
+    /// Example: `env_prefix = "SG_"` makes `env:DB_PASS` resolve from `SG_DB_PASS`.
+    pub env_prefix: Option<String>,
+    /// Base directory for resolving `file:` refs. Relative paths are joined with this directory.
+    /// Example: `file_dir = "/etc/secrets"` makes `file:api_key` resolve from `/etc/secrets/api_key`.
+    pub file_dir: Option<String>,
+    /// HTTP vault URL for resolving `vault:` refs (plaintext HTTP only; https is rejected).
+    /// Example: `vault_url = "http://vault:8200/v1/secret/data/myapp"`.
+    pub vault_url: Option<String>,
+    /// JSON field to extract from the vault HTTP response body.
+    /// Defaults to `"value"`.
+    pub vault_field: Option<String>,
+    /// Timeout in milliseconds for vault HTTP requests.
+    /// Defaults to `2000`.
+    pub vault_timeout_ms: Option<u64>,
+}
+
+impl BrokerConfig {
+    pub fn vault_field(&self) -> &str {
+        self.vault_field.as_deref().unwrap_or("value")
+    }
+    pub fn vault_timeout_ms(&self) -> u64 {
+        self.vault_timeout_ms.unwrap_or(2000)
+    }
+}
+
 impl Default for RuntimeIntegrationHooks {
     fn default() -> Self {
         Self {
@@ -106,6 +135,30 @@ pub struct GatewayConfig {
     pub runtime_hooks: RuntimeIntegrationHooks,
     /// Optional rate/budget limits for in-memory tracker state initialization.
     pub rate_limits: Limits,
+    /// Preview mode: policy/token denials are audited/streamed as "would-deny" but allowed.
+    /// Defaults to false (enforce). Non-policy errors still fail closed.
+    pub dry_run: bool,
+    /// Trusted Biscuit root public key (hex or base64) for encoded-token verification.
+    /// Gateway never holds the private key; encoded issuance/attenuation is verification-only.
+    pub biscuit_root_public_key: Option<String>,
+    /// Optional key id label for the configured root public key (observability only).
+    pub biscuit_root_public_key_kid: Option<String>,
+    /// Optional Cedar policy source as inline text. Mutually exclusive with `cedar_policy_path`.
+    /// When set, compiled and used by CedarPolicyEngine; otherwise local rules are used.
+    pub cedar_policy: Option<String>,
+    /// Optional path to Cedar policy file. Mutually exclusive with `cedar_policy`.
+    /// When set, loaded and compiled by CedarPolicyEngine; otherwise local rules are used.
+    pub cedar_policy_path: Option<String>,
+    /// Audit hash algorithm: "fnv" (default, FNV-1a 64-bit) or "sha256" (SHA-256, tamper-evidence only).
+    /// "sha256" requires the `sha2` feature and is NOT a cryptographic sign-off — it provides tamper
+    /// evidence when the published anchor is kept where the chain writer cannot rewrite it.
+    /// See scopegate_core::audit module docs for limits.
+    pub audit_algorithm: Option<String>,
+    /// Credential broker configuration for secret resolution and injection.
+    pub broker: BrokerConfig,
+    /// Enable Prometheus-style hot-path metrics emission at `/metrics`.
+    /// Defaults to true.
+    pub metrics_enabled: bool,
 }
 
 impl Default for GatewayConfig {
@@ -125,6 +178,14 @@ impl Default for GatewayConfig {
             store_database_url: None,
             runtime_hooks: RuntimeIntegrationHooks::default(),
             rate_limits: Limits::default(),
+            dry_run: false,
+            biscuit_root_public_key: None,
+            biscuit_root_public_key_kid: None,
+            cedar_policy: None,
+            cedar_policy_path: None,
+            audit_algorithm: Some("fnv".to_string()),
+            broker: BrokerConfig::default(),
+            metrics_enabled: true,
         }
     }
 }
@@ -179,6 +240,8 @@ struct FileConfig {
     #[serde(default)]
     gateway: GatewaySection,
     #[serde(default)]
+    broker: BrokerSection,
+    #[serde(default)]
     rule: Vec<RuleSection>,
     #[serde(default)]
     mcp: McpSection,
@@ -204,6 +267,22 @@ struct GatewaySection {
     enable_broker_injection: Option<bool>,
     rate_limit_per_token_call_limit: Option<u32>,
     rate_limit_per_token_budget: Option<u64>,
+    dry_run: Option<bool>,
+    biscuit_root_public_key: Option<String>,
+    biscuit_root_public_key_kid: Option<String>,
+    cedar_policy: Option<String>,
+    cedar_policy_path: Option<String>,
+    audit_algorithm: Option<String>,
+    metrics_enabled: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BrokerSection {
+    env_prefix: Option<String>,
+    file_dir: Option<String>,
+    vault_url: Option<String>,
+    vault_field: Option<String>,
+    vault_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -329,6 +408,28 @@ fn env_truthy(v: &str) -> bool {
         v.trim().to_ascii_lowercase().as_str(),
         "0" | "false" | "no" | "off"
     )
+}
+
+/// Parse a Biscuit root public key from hex (64 hex chars) or base64 (standard/url-safe).
+/// Gateway is verification-only: private keys are intentionally not accepted here.
+pub fn parse_biscuit_public_key(raw: &str) -> Result<biscuit_auth::PublicKey, String> {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("empty biscuit root public key".into());
+    }
+    let bytes = if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(raw).map_err(|e| format!("invalid hex public key: {e}"))?
+    } else {
+        STANDARD
+            .decode(raw)
+            .or_else(|_| URL_SAFE_NO_PAD.decode(raw))
+            .map_err(|e| format!("invalid base64 public key: {e}"))?
+    };
+    biscuit_auth::PublicKey::from_bytes(&bytes)
+        .map_err(|e| format!("invalid ed25519 public key: {e}"))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -460,6 +561,60 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             cfg.rate_limits.per_token_budget = Some(n);
         }
     }
+    if let Ok(v) = std::env::var("GATEWAY_DRY_RUN") {
+        cfg.dry_run = env_truthy(&v);
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BISCUIT_ROOT_PUBLIC_KEY") {
+        if !v.trim().is_empty() {
+            cfg.biscuit_root_public_key = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BISCUIT_ROOT_PUBLIC_KEY_KID") {
+        if !v.trim().is_empty() {
+            cfg.biscuit_root_public_key_kid = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_CEDAR_POLICY") {
+        if !v.trim().is_empty() {
+            cfg.cedar_policy = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_CEDAR_POLICY_PATH") {
+        if !v.trim().is_empty() {
+            cfg.cedar_policy_path = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_AUDIT_ALGORITHM") {
+        if !v.trim().is_empty() {
+            cfg.audit_algorithm = Some(v.trim().to_lowercase());
+        }
+    }
+    // Broker config from env
+    if let Ok(v) = std::env::var("GATEWAY_BROKER_ENV_PREFIX") {
+        if !v.trim().is_empty() {
+            cfg.broker.env_prefix = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BROKER_FILE_DIR") {
+        if !v.trim().is_empty() {
+            cfg.broker.file_dir = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BROKER_VAULT_URL") {
+        if !v.trim().is_empty() {
+            cfg.broker.vault_url = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BROKER_VAULT_FIELD") {
+        if !v.trim().is_empty() {
+            cfg.broker.vault_field = Some(v);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_BROKER_VAULT_TIMEOUT_MS") {
+        if let Ok(n) = v.trim().parse::<u64>() {
+            cfg.broker.vault_timeout_ms = Some(n);
+        }
+    }
     // Env shortcut: single HTTP upstream via endpoint URL.
     if let Ok(url) = std::env::var("GATEWAY_MCP_UPSTREAM_URL") {
         if !url.trim().is_empty() {
@@ -581,6 +736,61 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
     if let Some(v) = parsed.gateway.rate_limit_per_token_budget {
         cfg.rate_limits.per_token_budget = Some(v);
     }
+    if let Some(v) = parsed.gateway.dry_run {
+        cfg.dry_run = v;
+    }
+    if let Some(v) = parsed.gateway.biscuit_root_public_key {
+        if !v.trim().is_empty() {
+            cfg.biscuit_root_public_key = Some(v);
+        }
+    }
+    if let Some(v) = parsed.gateway.biscuit_root_public_key_kid {
+        if !v.trim().is_empty() {
+            cfg.biscuit_root_public_key_kid = Some(v);
+        }
+    }
+    if let Some(v) = parsed.gateway.cedar_policy {
+        if !v.trim().is_empty() {
+            cfg.cedar_policy = Some(v);
+        }
+    }
+    if let Some(v) = parsed.gateway.cedar_policy_path {
+        if !v.trim().is_empty() {
+            cfg.cedar_policy_path = Some(v);
+        }
+    }
+    if let Some(v) = parsed.gateway.audit_algorithm {
+        if !v.trim().is_empty() {
+            cfg.audit_algorithm = Some(v.trim().to_lowercase());
+        }
+    }
+    if let Some(v) = parsed.gateway.metrics_enabled {
+        cfg.metrics_enabled = v;
+    }
+    // Parse broker config from [broker] section
+    if let Some(v) = parsed.broker.env_prefix {
+        if !v.trim().is_empty() {
+            cfg.broker.env_prefix = Some(v);
+        }
+    }
+    if let Some(v) = parsed.broker.file_dir {
+        if !v.trim().is_empty() {
+            cfg.broker.file_dir = Some(v);
+        }
+    }
+    if let Some(v) = parsed.broker.vault_url {
+        if !v.trim().is_empty() {
+            cfg.broker.vault_url = Some(v);
+        }
+    }
+    if let Some(v) = parsed.broker.vault_field {
+        if !v.trim().is_empty() {
+            cfg.broker.vault_field = Some(v);
+        }
+    }
+    if let Some(v) = parsed.broker.vault_timeout_ms {
+        cfg.broker.vault_timeout_ms = Some(v);
+    }
     for r in parsed.rule {
         let decision = r
             .decision
@@ -634,6 +844,18 @@ pub fn load_gateway_config_from_env_placeholder() -> GatewayConfig {
 }
 pub fn load_gateway_config_from_path_placeholder(path: &str) -> GatewayConfig {
     load_gateway_config_from_path(path)
+}
+
+/// Returns the selected audit hasher based on the config's audit_algorithm.
+/// Defaults to FNV-1a when not configured or when "fnv" is selected.
+/// Returns SHA-256 hasher when "sha256" is selected (requires `sha2` feature).
+pub fn audit_hasher(config: &GatewayConfig) -> Box<dyn scopegate_core::audit::AuditHasher> {
+    match config.audit_algorithm.as_deref() {
+        Some("sha256") => scopegate_core::audit::runtime_hasher("sha256")
+            .expect("sha256 hasher requires sha2 feature"),
+        _ => scopegate_core::audit::runtime_hasher("fnv1a64")
+            .expect("fnv1a64 hasher always available"),
+    }
 }
 
 #[cfg(test)]
@@ -851,5 +1073,42 @@ database_url = "sqlite://./.scopegate/s1.db"
         assert!(!env_truthy("0"));
         assert!(!env_truthy("false"));
         assert!(!env_truthy("no"));
+    }
+
+    #[test]
+    fn dry_run_defaults_false_and_parses_from_config() {
+        assert!(!GatewayConfig::default().dry_run);
+        let cfg = parse_gateway_config("[gateway]\ndry_run = true\n");
+        assert!(cfg.dry_run);
+    }
+
+    #[test]
+    fn parses_biscuit_root_public_key_and_kid() {
+        let key = biscuit_auth::KeyPair::new();
+        let hex_key = key.public().to_bytes_hex();
+        let toml = format!(
+            "[gateway]\nbiscuit_root_public_key = \"{hex_key}\"\nbiscuit_root_public_key_kid = \"root-1\"\n"
+        );
+        let cfg = parse_gateway_config(&toml);
+        assert_eq!(
+            cfg.biscuit_root_public_key.as_deref(),
+            Some(hex_key.as_str())
+        );
+        assert_eq!(cfg.biscuit_root_public_key_kid.as_deref(), Some("root-1"));
+    }
+
+    #[test]
+    fn parse_biscuit_public_key_accepts_hex_and_base64() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+
+        let key = biscuit_auth::KeyPair::new().public();
+        let from_hex = parse_biscuit_public_key(&key.to_bytes_hex()).expect("hex key");
+        let from_b64 =
+            parse_biscuit_public_key(&STANDARD.encode(key.to_bytes())).expect("base64 key");
+        assert_eq!(from_hex, key);
+        assert_eq!(from_b64, key);
+        assert!(parse_biscuit_public_key("not-a-key").is_err());
+        assert!(parse_biscuit_public_key("").is_err());
     }
 }

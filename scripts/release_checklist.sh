@@ -49,5 +49,15 @@ Evidence / sign-off
 - [ ] Security hardening/sign-off recorded
 - [ ] Release notes and version/tag plan prepared
 
-See scripts/RELEASE_CHECKLIST.md and docs/RELEASE_READINESS.md for notes.
+Release (M7/M8)
+- [ ] Build: cargo build --release -p gateway (and -p scopegate-ctl)
+- [ ] Test: cargo test --all
+- [ ] Docker build: docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .
+- [ ] Compose smoke: docker compose -f docker/compose.yml up --build
+- [ ] Checksums: sha256sum scopegate-gateway-* > scopegate-gateway-v0.1.0-sha256.txt
+- [ ] Tag: git tag v0.1.0 on main after PR merge (strategy in docs/RELEASE.md)
+- [ ] Push tag: git push origin v0.1.0
+- [ ] Release: gh release create v0.1.0 ... (attach binaries + checksums file)
+
+See scripts/RELEASE_CHECKLIST.md and docs/RELEASE_READINESS.md for notes; full release docs in docs/RELEASE.md.
 EOF

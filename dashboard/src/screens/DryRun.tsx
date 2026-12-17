@@ -11,11 +11,11 @@ export default function DryRun() {
   const counts = rows.reduce((a, r) => ({ ...a, [r.decision]: (a[r.decision] || 0) + 1 }), {} as Record<string, number>)
   return (
     <section className="screen">
-      <h1>Dry Run</h1>
+      <h1 className="h1">Dry Run</h1>
       <p className="subtitle">Mock/preview simulated policy decisions (UI scaffold only; no gateway dry-run API endpoint). Shows example outcomes without blocking. Mode: <span className="badge info">dry-run</span> <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span></p>
       {loading ? <div className="panel"><p className="muted">Loading scenarios…</p></div> : (
         <>
-          <div className="grid" style={{ marginBottom: 16 }}>
+          <div className="grid">
             {['permit', 'require-approval', 'forbid', 'warn'].map(k => (
               <div key={k} className="stat"><div className="label">Would {k}</div><div className="value">{counts[k] || 0}</div><div className="muted">scenarios</div></div>
             ))}

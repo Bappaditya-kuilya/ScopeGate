@@ -30,8 +30,11 @@ fn app_state() -> Arc<AppState> {
         ),
     ]);
     cfg.mcp_default_upstream = None;
+    // Disable broker injection for this test since no broker is configured.
+    cfg.runtime_hooks.enable_broker_injection = false;
     let mut app = AppState::fail_closed().with_store(store);
     app.config = cfg;
+    app.configure_credential_broker(); // Initialize broker state (will be None since injection disabled)
     app.configure_mcp_runtime();
     Arc::new(app)
 }

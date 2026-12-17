@@ -632,6 +632,12 @@ mod imp {
         }
 
         /// Dispatch API for mcp-front/gateway: retries, timeouts, circuit/health aware.
+        ///
+        /// Each attempt is bounded by [`UpstreamConfig::effective_max_leases`] via
+        /// `acquire`/`release`, and the per-upstream breaker is checked *before* any
+        /// reconnect side effect, so an open circuit fails fast with
+        /// [`PoolError::CircuitOpen`] instead of reconnecting. Calls are wrapped in
+        /// `tokio::time::timeout` when a call timeout is configured.
         pub async fn dispatch(
             &mut self,
             upstream: &UpstreamId,
@@ -654,6 +660,13 @@ mod imp {
 
                 if let Some(slot) = self.upstreams.get_mut(upstream) {
                     slot.maybe_half_open_after_cooldown();
+                    // Enforce circuit state before reconnecting: an open circuit must not
+                    // spawn a subprocess / hit the network. `acquire` re-checks this.
+                    if !slot.breaker.allow_request() {
+                        return Err(PoolError::CircuitOpen(
+                            "requests blocked by circuit breaker".into(),
+                        ));
+                    }
                 }
                 if matches!(
                     self.state(upstream),
@@ -669,12 +682,7 @@ mod imp {
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
-                        if matches!(
-                            self.state(upstream),
-                            Some(ConnectionState::Unhealthy | ConnectionState::Disconnected)
-                        ) {
-                            let _ = self.connect(upstream).await;
-                        }
+                        // Loop top re-checks the circuit and reconnects if still allowed.
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -706,12 +714,7 @@ mod imp {
                             if !delay.is_zero() {
                                 tokio::time::sleep(delay).await;
                             }
-                            if matches!(
-                                self.state(upstream),
-                                Some(ConnectionState::Unhealthy | ConnectionState::Disconnected)
-                            ) {
-                                let _ = self.connect(upstream).await;
-                            }
+                            // Loop top re-checks the circuit and reconnects if still allowed.
                             continue;
                         }
                         return Err(e);
@@ -1033,6 +1036,7 @@ mod imp {
         struct TestManager {
             mode: TestMode,
             calls: Arc<AtomicU32>,
+            connects: Arc<AtomicU32>,
         }
 
         impl TestManager {
@@ -1040,6 +1044,7 @@ mod imp {
                 Self {
                     mode,
                     calls: Arc::new(AtomicU32::new(0)),
+                    connects: Arc::new(AtomicU32::new(0)),
                 }
             }
         }
@@ -1053,6 +1058,7 @@ mod imp {
                 server: &UpstreamServerConfig,
             ) -> Result<Self::Session, PoolError> {
                 let _ = server;
+                self.connects.fetch_add(1, Ordering::SeqCst);
                 Ok(TestSession {
                     mode: self.mode.clone(),
                     calls: self.calls.clone(),
@@ -1145,6 +1151,169 @@ mod imp {
             assert_eq!(calls.load(Ordering::SeqCst), 3);
             // retry_delay_for_attempt(1)=20ms, attempt(2)=20ms
             assert!(elapsed >= Duration::from_millis(35), "elapsed {elapsed:?}");
+        }
+
+        #[tokio::test]
+        async fn dispatch_open_circuit_blocks_before_reconnect_and_forward() {
+            let srv = server("t-open");
+            let id = srv.id.clone();
+            let mgr = TestManager::new(TestMode::FailThenOk {
+                fail_times: 0,
+                fail_msg: "unused",
+                ok_payload: "ok",
+            });
+            let calls = mgr.calls.clone();
+            let connects = mgr.connects.clone();
+            let mut pool = AsyncMcpPool::new(mgr, UpstreamConfig::default());
+            pool.register_with_server_config(
+                srv,
+                UpstreamConfig {
+                    breaker: CircuitBreakerPolicy {
+                        failure_threshold: 1,
+                        half_open_success_threshold: 1,
+                        open_cooldown: Duration::from_secs(60),
+                    },
+                    ..Default::default()
+                },
+            );
+            {
+                let slot = pool.upstreams.get_mut(&id).expect("slot");
+                slot.breaker.state = CircuitState::Open;
+                slot.breaker.failure_count = 1;
+                slot.circuit_opened_at = Some(tokio::time::Instant::now());
+                slot.state = ConnectionState::Disconnected;
+                slot.healthy = false;
+            }
+            let err = pool
+                .dispatch(
+                    &id,
+                    &CallRequest {
+                        method: "m".into(),
+                        payload: "{}".into(),
+                    },
+                )
+                .await
+                .expect_err("open circuit");
+            assert!(matches!(err, PoolError::CircuitOpen(_)));
+            assert_eq!(
+                connects.load(Ordering::SeqCst),
+                0,
+                "must not reconnect while circuit is open"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "must not forward while circuit is open"
+            );
+            assert_eq!(pool.state(&id), Some(ConnectionState::Disconnected));
+        }
+
+        #[tokio::test]
+        async fn dispatch_half_open_probe_recovers_and_closes_circuit() {
+            let srv = server("t-half");
+            let id = srv.id.clone();
+            let mut pool = AsyncMcpPool::new(
+                TestManager::new(TestMode::FailThenOk {
+                    fail_times: 0,
+                    fail_msg: "unused",
+                    ok_payload: "ok",
+                }),
+                UpstreamConfig::default(),
+            );
+            pool.register_with_server_config(
+                srv,
+                UpstreamConfig {
+                    breaker: CircuitBreakerPolicy {
+                        failure_threshold: 1,
+                        half_open_success_threshold: 1,
+                        open_cooldown: Duration::from_millis(1),
+                    },
+                    ..Default::default()
+                },
+            );
+            {
+                let slot = pool.upstreams.get_mut(&id).expect("slot");
+                slot.breaker.state = CircuitState::Open;
+                slot.breaker.failure_count = 1;
+                slot.circuit_opened_at = Some(
+                    tokio::time::Instant::now()
+                        .checked_sub(Duration::from_millis(50))
+                        .expect("instant arithmetic"),
+                );
+                slot.state = ConnectionState::Disconnected;
+                slot.healthy = false;
+            }
+            let out = pool
+                .dispatch(
+                    &id,
+                    &CallRequest {
+                        method: "m".into(),
+                        payload: "{}".into(),
+                    },
+                )
+                .await
+                .expect("half-open dispatch");
+            assert_eq!(out.response.payload, "ok:m");
+            assert_eq!(pool.state(&id), Some(ConnectionState::Connected));
+            assert_eq!(
+                pool.breaker(&id).map(|b| b.state),
+                Some(CircuitState::Closed)
+            );
+        }
+
+        #[tokio::test]
+        async fn dispatch_releases_lease_after_failure() {
+            let srv = server("t-release");
+            let id = srv.id.clone();
+            let mut pool = AsyncMcpPool::new(
+                TestManager::new(TestMode::FailThenOk {
+                    fail_times: 1,
+                    fail_msg: "boom",
+                    ok_payload: "ok",
+                }),
+                UpstreamConfig::default(),
+            );
+            pool.register_with_server_config(
+                srv,
+                UpstreamConfig {
+                    retry: RetryPolicy {
+                        max_retries: 0,
+                        backoff: Duration::ZERO,
+                    },
+                    breaker: CircuitBreakerPolicy {
+                        failure_threshold: 10,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            pool.connect(&id).await.expect("connect");
+            let err = pool
+                .dispatch(
+                    &id,
+                    &CallRequest {
+                        method: "m".into(),
+                        payload: "{}".into(),
+                    },
+                )
+                .await
+                .expect_err("fail");
+            assert!(matches!(err, PoolError::DispatchFailed(_)));
+            assert_eq!(pool.active_leases(&id), Some(0));
+
+            // Capacity is recovered, so a follow-up dispatch can acquire again.
+            let out = pool
+                .dispatch(
+                    &id,
+                    &CallRequest {
+                        method: "m".into(),
+                        payload: "{}".into(),
+                    },
+                )
+                .await
+                .expect("second dispatch");
+            assert!(out.response.payload.contains("ok"));
+            assert_eq!(pool.active_leases(&id), Some(0));
         }
 
         #[tokio::test]

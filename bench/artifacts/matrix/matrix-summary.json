@@ -1,0 +1,53 @@
+{
+  "gateway_probe_info": "/readyz:200",
+  "gateway_probe_ok": true,
+  "gateway_url": "http://127.0.0.1:64503",
+  "modes": [
+    {
+      "env_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-env.json",
+      "gateway_pid": null,
+      "gateway_url": "http://127.0.0.1:64503",
+      "junit_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-junit.xml",
+      "latency_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-latency.json",
+      "mode": "baseline",
+      "probe_info": "/healthz:200",
+      "probe_ok": true,
+      "pytest_rc": 0,
+      "readme_table_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-readme-table.md",
+      "report_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-report.md",
+      "report_rc": 0,
+      "summary_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/baseline/bench-summary.json"
+    },
+    {
+      "env_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-env.json",
+      "gateway_pid": null,
+      "gateway_url": "http://127.0.0.1:64503",
+      "junit_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-junit.xml",
+      "latency_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-latency.json",
+      "mode": "dryrun",
+      "probe_info": "/healthz:200",
+      "probe_ok": true,
+      "pytest_rc": 1,
+      "readme_table_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-readme-table.md",
+      "report_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-report.md",
+      "report_rc": 1,
+      "summary_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/dryrun/bench-summary.json"
+    },
+    {
+      "env_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-env.json",
+      "gateway_pid": null,
+      "gateway_url": "http://127.0.0.1:64503",
+      "junit_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-junit.xml",
+      "latency_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-latency.json",
+      "mode": "enforce",
+      "probe_info": "/healthz:200",
+      "probe_ok": true,
+      "pytest_rc": 1,
+      "readme_table_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-readme-table.md",
+      "report_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-report.md",
+      "report_rc": 1,
+      "summary_path": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/bench/artifacts/matrix/enforce/bench-summary.json"
+    }
+  ],
+  "timestamp_utc": "2026-12-02T18:29:29Z"
+}

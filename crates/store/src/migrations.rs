@@ -122,6 +122,98 @@ pub fn pending_migration_versions(
     Ok(pending)
 }
 
+/// Split a SQL script into individual statements for drivers (Postgres via
+/// sqlx prepared statements) that accept only one statement per execution.
+///
+/// Semicolons inside line comments (`--`), block comments (`/* ... */`),
+/// single-quoted strings, and double-quoted identifiers do not split. This
+/// matters for the embedded scripts, whose header comments contain prose
+/// semicolons (e.g. "`models; apply via migration tooling`").
+fn split_sql_statements(sql: &str) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Normal,
+        LineComment,
+        BlockComment,
+        SingleQuote,
+        DoubleQuote,
+    }
+
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut state = State::Normal;
+    let mut chars = sql.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match state {
+            State::Normal => {
+                if c == '-' && chars.peek() == Some(&'-') {
+                    current.push(c);
+                    current.push(chars.next().expect("peeked '-'"));
+                    state = State::LineComment;
+                } else if c == '/' && chars.peek() == Some(&'*') {
+                    current.push(c);
+                    current.push(chars.next().expect("peeked '*'"));
+                    state = State::BlockComment;
+                } else if c == '\'' {
+                    current.push(c);
+                    state = State::SingleQuote;
+                } else if c == '"' {
+                    current.push(c);
+                    state = State::DoubleQuote;
+                } else if c == ';' {
+                    let stmt = current.trim().to_string();
+                    if !stmt.is_empty() {
+                        statements.push(stmt);
+                    }
+                    current.clear();
+                } else {
+                    current.push(c);
+                }
+            }
+            State::LineComment => {
+                current.push(c);
+                if c == '\n' {
+                    state = State::Normal;
+                }
+            }
+            State::BlockComment => {
+                current.push(c);
+                if c == '*' && chars.peek() == Some(&'/') {
+                    current.push(chars.next().expect("peeked '/'"));
+                    state = State::Normal;
+                }
+            }
+            State::SingleQuote => {
+                current.push(c);
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        current.push(chars.next().expect("peeked quote"));
+                    } else {
+                        state = State::Normal;
+                    }
+                }
+            }
+            State::DoubleQuote => {
+                current.push(c);
+                if c == '"' {
+                    if chars.peek() == Some(&'"') {
+                        current.push(chars.next().expect("peeked quote"));
+                    } else {
+                        state = State::Normal;
+                    }
+                }
+            }
+        }
+    }
+
+    let tail = current.trim().to_string();
+    if !tail.is_empty() {
+        statements.push(tail);
+    }
+    statements
+}
+
 /// Apply embedded migrations using backend-native SQL execution.
 ///
 /// Tracks applied versions in `_schema_migrations` so repeated runs are
@@ -261,12 +353,18 @@ pub async fn apply_migrations(backend: BackendKind, database_url: &str) -> Store
                         crate::durable::map_durable_error("postgres begin migration tx", e)
                     })?;
 
-                    if let Err(e) = conn.execute(m.sql).await {
-                        let _ = conn.execute("ROLLBACK").await;
-                        return Err(crate::durable::map_durable_error(
-                            &format!("postgres migrate {}", m.name),
-                            e,
-                        ));
+                    // sqlx prepared statements accept only one statement on Postgres
+                    // (SQLite tolerates more, but that behavior is deprecated). Embedded
+                    // migration scripts contain several statements, so run each one inside
+                    // the same explicit transaction to keep the migration atomic.
+                    for stmt in split_sql_statements(m.sql) {
+                        if let Err(e) = conn.execute(stmt.as_str()).await {
+                            let _ = conn.execute("ROLLBACK").await;
+                            return Err(crate::durable::map_durable_error(
+                                &format!("postgres migrate {}", m.name),
+                                e,
+                            ));
+                        }
                     }
 
                     if let Err(e) = sqlx::query(
@@ -371,6 +469,25 @@ mod tests {
             validate_migrations(&bad),
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn split_sql_statements_ignores_semicolons_in_comments_and_strings() {
+        // Regression: the 001_init header comment contains a prose semicolon;
+        // a naive split(';') produced a statement starting with "apply ...".
+        let stmts = split_sql_statements(POSTGRES_001_INIT);
+        assert_eq!(stmts.len(), 6, "six CREATE TABLE statements: {stmts:?}");
+        assert!(stmts[0].contains("CREATE TABLE IF NOT EXISTS policies"));
+        assert!(
+            !stmts.iter().any(|s| s.trim_start().starts_with("apply")),
+            "no statement may start with comment prose: {stmts:?}"
+        );
+
+        let mixed = "-- comment; with semicolon\nSELECT ';'; /* block; comment */ SELECT 'it''s';";
+        let stmts = split_sql_statements(mixed);
+        assert_eq!(stmts.len(), 2, "{stmts:?}");
+        assert!(stmts[0].contains("SELECT ';'"));
+        assert!(stmts[1].contains("SELECT 'it''s'"));
     }
 
     #[cfg(feature = "sqlite-sqlx")]

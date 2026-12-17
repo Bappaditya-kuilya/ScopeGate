@@ -3,25 +3,70 @@ set -euo pipefail
 
 # Helper to run bench against a locally started ScopeGate gateway (live/enforce evidence).
 # Usage:
-#   SCOPEGATE_GATEWAY_URL=http://localhost:8080 ./bench/run_local_gateway.sh [baseline|dryrun|enforce]
+#   SCOPEGATE_GATEWAY_URL=http://localhost:8080 ./bench/run_local_gateway.sh [baseline|dryrun|enforce|matrix]
+#   ./bench/run_local_gateway.sh matrix [--modes baseline,dryrun,enforce] [--gateway-port PORT] [--keep-gateway]
 # Env:
 #   SCOPEGATE_GATEWAY_URL   - gateway base URL (required for live integration evidence)
-#   SCOPEGATE_BENCH_MODE    - fallback mode when arg omitted
+#   SCOPEGATE_BENCH_MODE    - fallback mode when arg omitted (single-mode)
 #   BENCH_OUT_DIR           - artifact output dir (default: bench/artifacts)
+#   BENCH_MATRIX_MODES      - comma-separated modes for matrix (default: baseline,dryrun,enforce)
+#   BENCH_MATRIX_PORT       - gateway port for matrix (0 = auto, default: 0)
 #
 # To start a local gateway (from repo root), typical options:
 #   ./scripts/run_gateway.sh
 #   cargo run -p gateway
 #   SCOPEGATE_CONFIG=./scopegate.toml.example SCOPEGATE_BIND_ADDR=127.0.0.1:8080 ./scripts/run_gateway.sh
 # Then run this script in another shell with SCOPEGATE_GATEWAY_URL set (e.g. http://127.0.0.1:8080).
+# For matrix mode, the script can also start the gateway automatically via scripts/run_sqlite_demo.sh.
 
-MODE="${1:-${SCOPEGATE_BENCH_MODE:-enforce}}"
+CMD="${1:-${SCOPEGATE_BENCH_MODE:-enforce}}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${BENCH_OUT_DIR:-$ROOT/bench/artifacts}"
 mkdir -p "$OUT_DIR"
 
 echo "== bench local-gateway run =="
-echo "mode=$MODE gateway_url=${SCOPEGATE_GATEWAY_URL:-<unset>} out_dir=$OUT_DIR"
+echo "cmd=$CMD gateway_url=${SCOPEGATE_GATEWAY_URL:-<unset>} out_dir=$OUT_DIR"
+
+if [[ "$CMD" == "matrix" ]]; then
+  shift
+  MATRIX_ARGS=("$@")
+  # Ensure matrix artifacts land under OUT_DIR/matrix so the consolidated copy below finds them
+  # (matrix.py defaults to bench/artifacts/matrix, which breaks custom BENCH_OUT_DIR).
+  MATRIX_ARGS=(--out-dir "$OUT_DIR/matrix" "${MATRIX_ARGS[@]}")
+  if [[ -z "${BENCH_MATRIX_MODES:-}" ]]; then
+    MATRIX_ARGS=(--modes baseline,dryrun,enforce "${MATRIX_ARGS[@]}")
+  fi
+  if [[ -n "${BENCH_MATRIX_PORT:-}" ]]; then
+    MATRIX_ARGS=(--gateway-port "$BENCH_MATRIX_PORT" "${MATRIX_ARGS[@]}")
+  fi
+  if [[ -n "${BENCH_MATRIX_KEEP_GATEWAY:-}" ]]; then
+    MATRIX_ARGS=(--keep-gateway "${MATRIX_ARGS[@]}")
+  fi
+  # If SCOPEGATE_GATEWAY_URL is set, use it; otherwise let matrix.py start the gateway
+  if [[ -n "${SCOPEGATE_GATEWAY_URL:-}" ]]; then
+    MATRIX_ARGS=(--no-gateway "${MATRIX_ARGS[@]}")
+  fi
+  python3 bench/matrix.py "${MATRIX_ARGS[@]}"
+  MATRIX_RC=$?
+
+  # Copy consolidated matrix artifacts to main OUT_DIR for convenience
+  MATRIX_OUT_DIR="${BENCH_OUT_DIR:-$ROOT/bench/artifacts}/matrix"
+  if [[ -d "$MATRIX_OUT_DIR" ]]; then
+    cp -f "$MATRIX_OUT_DIR"/matrix-report.md "$OUT_DIR/bench-matrix-report.md" 2>/dev/null || true
+    cp -f "$MATRIX_OUT_DIR"/matrix-summary.json "$OUT_DIR/bench-matrix-summary.json" 2>/dev/null || true
+    for m in baseline dryrun enforce; do
+      if [[ -f "$MATRIX_OUT_DIR/$m/bench-readme-table.md" ]]; then
+        cp -f "$MATRIX_OUT_DIR/$m/bench-readme-table.md" "$OUT_DIR/bench-readme-table-$m.md" 2>/dev/null || true
+      fi
+    done
+    echo "Consolidated matrix artifacts copied to $OUT_DIR"
+  fi
+
+  exit $MATRIX_RC
+fi
+
+# Single mode run (backward compatible)
+MODE="$CMD"
 
 if [[ -z "${SCOPEGATE_GATEWAY_URL:-}" ]]; then
   echo "WARN: SCOPEGATE_GATEWAY_URL not set; live cases will xfail and no live enforcement evidence will be collected." >&2

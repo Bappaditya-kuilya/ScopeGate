@@ -33,6 +33,18 @@
 4. Validate ops: `/healthz`, `/readyz`, `/metrics`, tracing/OTel, rate-limit/taint hooks, fail-closed audit/store/policy/token errors, approval timeout-deny behavior.
 5. Security review, hosted demo/S1-S2 validation, and release notes/tag.
 
+## Release steps (M7/M8)
+
+1. Build: `cargo build --release -p gateway` and `cargo build --release -p scopegate-ctl`. Artifacts: `target/release/gateway`, `target/release/scopegatectl` (renamed to `scopegate-gateway-*` / `scopegatectl-*` at release time).
+2. Test: `cargo test --all` (green required).
+3. Docker build: `docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .`; smoke check `docker compose -f docker/compose.yml up --build`.
+4. Checksums: `sha256sum scopegate-gateway-* > scopegate-gateway-v0.1.0-sha256.txt` (generated at release time; no pre-built artifacts in this snapshot).
+5. Tag: `git tag v0.1.0` — on `main` after the `feat/prd-m0-m4` PR merges (tag strategy decided in docs/RELEASE.md). Do not tag `v0.1.0` on the feature branch.
+6. Push tag: `git push origin v0.1.0`.
+7. Release: `gh release create v0.1.0 ...` attaching release binaries, Docker image reference, and the SHA-256 checksums file.
+
+See docs/RELEASE.md for full release documentation.
+
 ## Known gaps to track
 
 - Real Biscuit/Cedar/`rmcp` runtime wiring and end-to-end fail-closed enforcement path.

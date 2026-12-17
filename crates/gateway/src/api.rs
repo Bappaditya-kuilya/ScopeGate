@@ -3,14 +3,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::GatewayConfig;
+use crate::config::{audit_hasher, GatewayConfig};
 use crate::lifecycle::{InboundRequest, RequestHints, Stage};
 use crate::state::AppState;
 use broker::{ApprovalRequest, ApprovalStatus};
+use scopegate_core::audit::digest_with;
 use scopegate_core::policy::{BudgetHint, CallCountHint, RateLimitHint};
 use scopegate_core::taint::{OperationTarget, TaintLabel};
-use scopegate_core::token::{Budget, Expiry, RevocationId, Scope, TaskToken};
+use scopegate_core::token::biscuit_adapter::BiscuitTokenEngine;
+use scopegate_core::token::{
+    Attenuation, Budget, Expiry, RevocationId, Scope, TaskToken, TokenError,
+};
 
+use hex;
 use store::{
     AuditEvent, AuditQuery, PolicyRecord, RevocationRecord, StoreError, TaskQuery, TaskRecord,
 };
@@ -23,8 +28,10 @@ pub mod routes {
     pub const V1_TASKS: &str = "/v1/tasks";
     pub const V1_TASKS_ID: &str = "/v1/tasks/:id";
     pub const V1_TASKS_REVOKE: &str = "/v1/tasks/:id/revoke";
+    pub const V1_TASKS_ATTENUATE: &str = "/v1/tasks/:id/attenuate";
     pub const V1_AUDIT: &str = "/v1/audit";
     pub const V1_AUDIT_VERIFY: &str = "/v1/audit/verify";
+    pub const V1_AUDIT_ANCHOR: &str = "/v1/audit/anchor";
     pub const V1_APPROVALS: &str = "/v1/approvals";
     pub const V1_APPROVALS_ID: &str = "/v1/approvals/:id";
     pub const V1_APPROVALS_RESOLVE: &str = "/v1/approvals/:id/resolve";
@@ -37,8 +44,10 @@ pub mod routes {
         V1_TASKS,
         V1_TASKS_ID,
         V1_TASKS_REVOKE,
+        V1_TASKS_ATTENUATE,
         V1_AUDIT,
         V1_AUDIT_VERIFY,
+        V1_AUDIT_ANCHOR,
         V1_APPROVALS,
         V1_APPROVALS_ID,
         V1_APPROVALS_RESOLVE,
@@ -200,6 +209,34 @@ pub struct TaskRevokeRequest {
     pub now: Option<u64>,
 }
 
+/// Attenuate an encoded Biscuit parent token into a narrowed child token.
+/// The gateway holds only the root public key; attenuation appends a signed block
+/// without requiring the private key. Plain JSON parent tokens are rejected (fail-closed).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAttenuateRequest {
+    /// Base64-encoded Biscuit parent token.
+    pub parent_token: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub max_calls: Option<u32>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub child_revocation_id: Option<String>,
+    #[serde(default)]
+    pub now: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAttenuateResponse {
+    pub child_token: String,
+    pub revocation_id: String,
+    pub scopes: Vec<String>,
+    pub max_calls: Option<u32>,
+    pub expires_at: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditQueryRequest {
     pub task_id: Option<String>,
@@ -215,6 +252,14 @@ pub struct AuditQueryResponse {
     pub chain_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<store::AuditVerificationReport>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAnchorResponse {
+    pub algorithm: String,
+    pub anchor: String,
+    pub head_seq: u64,
+    pub head_hash: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,7 +475,9 @@ pub fn handle_healthz(_config: &GatewayConfig) -> ApiResponse<HealthzResponse> {
 
 pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
     let store_ok = state.has_store() && state.store_healthy().await;
-    let broker_ok = state.has_broker();
+    // Broker is only required when injection is enabled.
+    let broker_required = state.config.runtime_hooks.enable_broker_injection;
+    let broker_ok = !broker_required || state.has_broker();
     if store_ok && broker_ok {
         ApiResponse::ok(ReadyzResponse {
             ready: true,
@@ -523,6 +570,7 @@ pub async fn handle_v1_tasks(
 
     // Append lifecycle summary audit event before persisting task state so the decision
     // is durably recorded when the store enforces append-before-return semantics.
+    let hasher = audit_hasher(&state.config);
     let audit = AuditEvent {
         seq: 0,
         ts: inbound.now.to_string(),
@@ -530,11 +578,11 @@ pub async fn handle_v1_tasks(
         tool: Some(inbound.action.clone()),
         decision: state_str.to_string(),
         reason: out.error.as_ref().map(|e| format!("{e:?}")),
-        args_digest: Some(scopegate_core::audit::digest(&format!(
-            "{}:{}",
-            inbound.action, inbound.resource
-        ))),
-        result_digest: Some(scopegate_core::audit::digest(&stage)),
+        args_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!("{}:{}", inbound.action, inbound.resource),
+        )),
+        result_digest: Some(digest_with(hasher.as_ref(), &stage)),
         prev_hash: None,
         hash: None,
     };
@@ -686,6 +734,7 @@ pub async fn handle_v1_task_revoke(
     }
 
     // Append-before-return: durable audit for task revocation. Fail closed on append failure.
+    let hasher = audit_hasher(&state.config);
     let audit = AuditEvent {
         seq: 0,
         ts: revoked_at_ts,
@@ -693,14 +742,17 @@ pub async fn handle_v1_task_revoke(
         tool: Some("task.revoke".to_string()),
         decision: "revoked".to_string(),
         reason: reason.clone(),
-        args_digest: Some(scopegate_core::audit::digest(&format!(
-            "revocation_id={};revoked_by={}",
-            revocation_id_for_audit, revoked_by_for_audit
-        ))),
-        result_digest: Some(scopegate_core::audit::digest(&format!(
-            "revoked={};task_id={}",
-            task.revoked, task.id
-        ))),
+        args_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!(
+                "revocation_id={};revoked_by={}",
+                revocation_id_for_audit, revoked_by_for_audit
+            ),
+        )),
+        result_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!("revoked={};task_id={}", task.revoked, task.id),
+        )),
         prev_hash: None,
         hash: None,
     };
@@ -723,6 +775,171 @@ pub async fn handle_v1_task_revoke(
     }
 
     ApiResponse::ok(task)
+}
+
+fn attenuation_error(e: TokenError) -> (HttpStatus, String) {
+    let msg = format!("attenuation failed (fail-closed): {e}");
+    let status = match e {
+        TokenError::ScopeNotSubset { .. }
+        | TokenError::BudgetWidened
+        | TokenError::ExpiryWidened
+        | TokenError::MissingScopes
+        | TokenError::EmptyScope
+        | TokenError::EmptyRevocationId
+        | TokenError::InvalidExpiry
+        | TokenError::InvalidBudget
+        | TokenError::MalformedToken => HttpStatus::BadRequest,
+        TokenError::Revoked
+        | TokenError::Expired
+        | TokenError::ScopeDenied { .. }
+        | TokenError::BudgetExhausted
+        | TokenError::InvalidSignature
+        | TokenError::UnknownKey => HttpStatus::Forbidden,
+    };
+    (status, msg)
+}
+
+async fn append_attenuate_audit(
+    state: &AppState,
+    store: &dyn store::Store,
+    task_id: &str,
+    decision: &str,
+    reason: Option<String>,
+    result_digest: Option<String>,
+) -> Result<(), String> {
+    let hasher = audit_hasher(&state.config);
+    let args_digest = digest_with(hasher.as_ref(), task_id);
+    let result_digest = result_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
+    let ev = AuditEvent {
+        seq: 0,
+        ts: now_unix().to_string(),
+        task_id: Some(task_id.to_string()),
+        tool: Some("task.attenuate".to_string()),
+        decision: decision.to_string(),
+        reason,
+        args_digest: Some(args_digest),
+        result_digest: Some(result_digest),
+        prev_hash: None,
+        hash: None,
+    };
+    match store.append_audit_event(ev).await {
+        Ok(_) => {
+            state
+                .metrics
+                .audit_appends
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        Err(e) => {
+            state
+                .metrics
+                .audit_append_failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(format!("audit append failed: {e}"))
+        }
+    }
+}
+
+/// Attenuate an encoded Biscuit parent token into a narrowed child token.
+/// Fail-closed when no root public key is configured, the task is missing/revoked,
+/// or the parent token is not encoded (JSON issuance would require a private key).
+pub async fn handle_v1_task_attenuate(
+    state: &AppState,
+    id: &str,
+    req: TaskAttenuateRequest,
+) -> ApiResponse<TaskAttenuateResponse> {
+    let Some(store) = &state.store else {
+        return ApiResponse::unavailable("store unavailable (fail-closed)");
+    };
+    if id.trim().is_empty() {
+        return ApiResponse::bad_request("task id required");
+    }
+    match store.get_task(id).await {
+        Ok(Some(t)) if t.revoked => return ApiResponse::forbidden("task revoked (fail-closed)"),
+        Ok(Some(_)) => {}
+        Ok(None) => return ApiResponse::fail(HttpStatus::NotFound, "task not found"),
+        Err(e) => return map_store_err(e),
+    }
+    let Some(key_raw) = state.config.biscuit_root_public_key.as_deref() else {
+        return ApiResponse::unavailable("biscuit_root_public_key not configured (fail-closed)");
+    };
+    let key = match crate::config::parse_biscuit_public_key(key_raw) {
+        Ok(k) => k,
+        Err(e) => {
+            return ApiResponse::unavailable(format!(
+                "biscuit_root_public_key invalid (fail-closed): {e}"
+            ))
+        }
+    };
+    if req.parent_token.trim().is_empty() {
+        return ApiResponse::bad_request("parent_token required (fail-closed)");
+    }
+    let scopes: Vec<Scope> = req.scopes.iter().cloned().map(Scope::new).collect();
+    if scopes.is_empty() {
+        return ApiResponse::bad_request("scopes required (fail-closed)");
+    }
+    let child_revocation_id = req
+        .child_revocation_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let now = req.now.unwrap_or_else(now_unix);
+    let revoked = match state.effective_revoked_token_ids().await {
+        Ok(v) => v,
+        Err(e) => {
+            return ApiResponse::unavailable(format!("auth context unavailable (fail-closed): {e}"))
+        }
+    };
+    let revoked_refs: Vec<&str> = revoked.iter().map(String::as_str).collect();
+    let engine = BiscuitTokenEngine::verifier(key);
+    let attenuation = Attenuation {
+        scopes: scopes.clone(),
+        budget: Budget {
+            max_calls: req.max_calls,
+        },
+        expires_at: req.expires_at.map(Expiry),
+    };
+    let child = match engine.attenuate_with_revoked(
+        &req.parent_token,
+        attenuation,
+        RevocationId::new(child_revocation_id.clone()),
+        now,
+        &revoked_refs,
+    ) {
+        Ok(child) => child,
+        Err(e) => {
+            let (status, msg) = attenuation_error(e);
+            if append_attenuate_audit(state, store.as_ref(), id, "deny", Some(msg.clone()), None)
+                .await
+                .is_err()
+                && state.config.fail_closed
+            {
+                return ApiResponse::unavailable("audit append failed (fail-closed)");
+            }
+            return ApiResponse::fail(status, msg);
+        }
+    };
+    if append_attenuate_audit(
+        state,
+        store.as_ref(),
+        id,
+        "allow",
+        None,
+        Some(scopegate_core::audit::digest(&child)),
+    )
+    .await
+    .is_err()
+        && state.config.fail_closed
+    {
+        return ApiResponse::unavailable("audit append failed (fail-closed)");
+    }
+    ApiResponse::ok(TaskAttenuateResponse {
+        child_token: child,
+        revocation_id: child_revocation_id,
+        scopes: scopes.iter().map(|s| s.0.clone()).collect(),
+        max_calls: req.max_calls,
+        expires_at: req.expires_at,
+    })
 }
 
 pub async fn handle_v1_audit(
@@ -811,6 +1028,89 @@ pub async fn handle_v1_audit_verify(
             error: Some("audit chain verification failed (fail-closed)".into()),
         },
         Err(e) => map_store_err(e),
+    }
+}
+
+/// Get the SHA-256 chain-head anchor when audit_algorithm=sha256.
+/// Returns 404/unsupported when the gateway is not configured for SHA-256 audit chains.
+/// This provides tamper-evidence only — NOT a cryptographic security sign-off.
+/// The anchor is a point-in-time digest of the current chain head; publish it
+/// where the chain writer cannot rewrite it for meaningful detection.
+pub async fn handle_v1_audit_anchor(state: &AppState) -> ApiResponse<AuditAnchorResponse> {
+    // Only supported when sha256 audit algorithm is configured
+    let is_sha256 = matches!(state.config.audit_algorithm.as_deref(), Some("sha256"));
+    if !is_sha256 {
+        return ApiResponse::fail(
+            HttpStatus::NotFound,
+            "audit anchor unsupported: configure audit_algorithm=sha256 (tamper-evidence only)",
+        );
+    }
+
+    let Some(store) = &state.store else {
+        return ApiResponse::unavailable("store unavailable (fail-closed)");
+    };
+
+    // Query all audit events to compute the chain anchor
+    let events = match store.query_audit(AuditQuery::default()).await {
+        Ok(v) => v,
+        Err(e) => return map_store_err(e),
+    };
+
+    // Convert store events to core AuditEntry for chain verification.
+    // Store uses seq starting at 1; core expects seq starting at 0. Adjust by -1.
+    // Stored prev_hash/hash are raw SHA-256 bytes; hex-encode them for core.
+    let mut chain: Vec<scopegate_core::audit::AuditEntry> = Vec::with_capacity(events.len());
+    for ev in &events {
+        let prev_hash = ev
+            .prev_hash
+            .as_deref()
+            .map(hex::encode)
+            .unwrap_or_else(|| "genesis".to_string());
+        let hash = ev.hash.as_deref().map(hex::encode).unwrap_or_default();
+        chain.push(scopegate_core::audit::AuditEntry {
+            seq: ev.seq.saturating_sub(1) as u64,
+            ts: ev.ts.parse().unwrap_or(0),
+            task_id: ev.task_id.clone().unwrap_or_default(),
+            tool: ev.tool.clone().unwrap_or_default(),
+            decision: ev.decision.clone(),
+            reason: ev.reason.clone().unwrap_or_default(),
+            args_digest: ev.args_digest.clone().unwrap_or_default(),
+            result_digest: ev.result_digest.clone().unwrap_or_default(),
+            prev_hash,
+            hash,
+            metadata: Vec::new(),
+        });
+    }
+
+    // Verify the chain with SHA-256 hasher
+    #[cfg(feature = "sha2")]
+    {
+        use scopegate_core::audit::{sha256_chain_anchor, verify_sha256_chain_detailed};
+        if let Err(err) = verify_sha256_chain_detailed(&chain) {
+            return ApiResponse::fail(
+                HttpStatus::ServiceUnavailable,
+                format!("audit chain verification failed: {err}"),
+            );
+        }
+        let anchor = sha256_chain_anchor(&chain);
+        let (head_seq, head_hash) = match chain.last() {
+            Some(tail) => (tail.seq, tail.hash.clone()),
+            None => (0, "genesis".to_string()),
+        };
+        ApiResponse::ok(AuditAnchorResponse {
+            algorithm: "sha256".to_string(),
+            anchor,
+            head_seq,
+            head_hash,
+        })
+    }
+    #[cfg(not(feature = "sha2"))]
+    {
+        // This branch should be unreachable because is_sha256 requires the sha2 feature
+        ApiResponse::fail(
+            HttpStatus::ServiceUnavailable,
+            "sha256 audit not compiled (sha2 feature required)",
+        )
     }
 }
 
@@ -937,6 +1237,7 @@ pub async fn handle_v1_approvals(
                 .lock()
                 .expect("approvals lock")
                 .resolve(&req.id, decision, now);
+            let hasher = audit_hasher(&state.config);
             let audit = AuditEvent {
                 seq: 0,
                 ts: now.to_string(),
@@ -944,15 +1245,18 @@ pub async fn handle_v1_approvals(
                 tool: Some("approval.resolve".to_string()),
                 decision: format!("{:?}", r.status).to_lowercase(),
                 reason: req.reason.clone(),
-                args_digest: Some(scopegate_core::audit::digest(&format!(
-                    "approval_id={};principal={}",
-                    r.id,
-                    req.principal.as_deref().unwrap_or("")
-                ))),
-                result_digest: Some(scopegate_core::audit::digest(&format!(
-                    "status={:?};task_id={}",
-                    r.status, r.task_id
-                ))),
+                args_digest: Some(digest_with(
+                    hasher.as_ref(),
+                    &format!(
+                        "approval_id={};principal={}",
+                        r.id,
+                        req.principal.as_deref().unwrap_or("")
+                    ),
+                )),
+                result_digest: Some(digest_with(
+                    hasher.as_ref(),
+                    &format!("status={:?};task_id={}", r.status, r.task_id),
+                )),
                 prev_hash: None,
                 hash: None,
             };
@@ -2431,6 +2735,124 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Relaxed)
                     >= 1
             );
+        });
+    }
+
+    #[test]
+    fn attenuate_route_narrows_encoded_parent_and_audits() {
+        rt().block_on(async {
+            let mut st = state_with_store();
+            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
+            let _ = handle_v1_tasks(&st, task_req()).await;
+
+            let parent = signer
+                .issue(&TaskToken::new(
+                    RevocationId::new("r1"),
+                    vec![Scope::new("tool.invoke"), Scope::new("tool.read")],
+                    Budget::limited(5),
+                    Some(Expiry(1_000_000_000)),
+                ))
+                .expect("issue parent");
+
+            let resp = handle_v1_task_attenuate(
+                &st,
+                "t1",
+                TaskAttenuateRequest {
+                    parent_token: parent,
+                    scopes: vec!["tool.invoke".into()],
+                    max_calls: Some(2),
+                    expires_at: Some(900_000_000),
+                    child_revocation_id: Some("child-1".into()),
+                    now: Some(1),
+                },
+            )
+            .await;
+            assert_eq!(resp.status, HttpStatus::Ok, "{:?}", resp.error);
+            let body = resp.body.unwrap();
+            assert_eq!(body.revocation_id, "child-1");
+
+            let child = signer
+                .verify(
+                    &body.child_token,
+                    &scopegate_core::token::VerificationContext::new(1, &[]),
+                )
+                .expect("verify child");
+            assert_eq!(child.revocation_id.as_str(), "child-1");
+            assert_eq!(child.scopes, vec![Scope::new("tool.invoke")]);
+            assert_eq!(child.budget, Budget::limited(2));
+
+            let events = st
+                .store
+                .as_ref()
+                .unwrap()
+                .query_audit(store::AuditQuery {
+                    limit: Some(20),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(events
+                .iter()
+                .any(|e| e.tool.as_deref() == Some("task.attenuate") && e.decision == "allow"));
+        });
+    }
+
+    #[test]
+    fn attenuate_fails_closed_without_root_public_key() {
+        rt().block_on(async {
+            let st = state_with_store();
+            let _ = handle_v1_tasks(&st, task_req()).await;
+            let resp = handle_v1_task_attenuate(
+                &st,
+                "t1",
+                TaskAttenuateRequest {
+                    parent_token: "encoded".into(),
+                    scopes: vec!["tool.invoke".into()],
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(resp.status, HttpStatus::ServiceUnavailable);
+            assert!(resp.fail_closed);
+            assert!(resp
+                .error
+                .unwrap_or_default()
+                .contains("biscuit_root_public_key"));
+        });
+    }
+
+    #[test]
+    fn attenuate_rejects_scope_widening_fail_closed() {
+        rt().block_on(async {
+            let mut st = state_with_store();
+            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
+            let _ = handle_v1_tasks(&st, task_req()).await;
+            let parent = signer
+                .issue(&TaskToken::new(
+                    RevocationId::new("r1"),
+                    vec![Scope::new("tool.invoke")],
+                    Budget::limited(5),
+                    Some(Expiry(1_000_000_000)),
+                ))
+                .expect("issue parent");
+            let resp = handle_v1_task_attenuate(
+                &st,
+                "t1",
+                TaskAttenuateRequest {
+                    parent_token: parent,
+                    scopes: vec!["tool.admin".into()],
+                    max_calls: Some(1),
+                    expires_at: Some(900_000_000),
+                    child_revocation_id: Some("child-bad".into()),
+                    now: Some(1),
+                },
+            )
+            .await;
+            assert_eq!(resp.status, HttpStatus::BadRequest);
+            assert!(resp.fail_closed);
+            assert!(resp.error.unwrap_or_default().contains("scope not subset"));
         });
     }
 }

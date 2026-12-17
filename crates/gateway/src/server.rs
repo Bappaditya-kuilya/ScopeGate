@@ -27,9 +27,11 @@ pub fn router(state: SharedState) -> Router {
         .route(routes::METRICS, get(metrics))
         .route(routes::V1_TASKS, post(v1_tasks).get(v1_tasks_list))
         .route(routes::V1_TASKS_REVOKE, post(v1_task_revoke))
+        .route(routes::V1_TASKS_ATTENUATE, post(v1_task_attenuate))
         .route(routes::V1_TASKS_ID, get(v1_task_get))
         .route(routes::V1_AUDIT, get(v1_audit_get).post(v1_audit_post))
         .route(routes::V1_AUDIT_VERIFY, get(v1_audit_verify))
+        .route(routes::V1_AUDIT_ANCHOR, get(v1_audit_anchor))
         .route(
             routes::V1_APPROVALS,
             get(v1_approvals_list).post(v1_approvals),
@@ -98,7 +100,6 @@ async fn healthz(State(state): State<SharedState>) -> Response {
 
 async fn readyz(State(state): State<SharedState>) -> Response {
     let has_store = state.has_store();
-    let has_broker = state.has_broker();
     let ready_store = if has_store {
         match &state.store {
             Some(s) => s.health_check().await.is_ok(),
@@ -107,6 +108,9 @@ async fn readyz(State(state): State<SharedState>) -> Response {
     } else {
         false
     };
+    // Broker is only required when injection is enabled.
+    let broker_required = state.config.runtime_hooks.enable_broker_injection;
+    let has_broker = !broker_required || state.has_broker();
     let resp = if ready_store && has_broker {
         ApiResponse::ok(api::ReadyzResponse {
             ready: true,
@@ -175,6 +179,20 @@ async fn v1_task_revoke(
     json_response(resp)
 }
 
+async fn v1_task_attenuate(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req = if body.is_empty() {
+        api::TaskAttenuateRequest::default()
+    } else {
+        serde_json::from_slice::<api::TaskAttenuateRequest>(&body).unwrap_or_default()
+    };
+    let resp = api::handle_v1_task_attenuate(&state, &id, req).await;
+    json_response(resp)
+}
+
 async fn v1_audit_get(
     State(state): State<SharedState>,
     Query(req): Query<api::AuditQueryRequest>,
@@ -193,6 +211,11 @@ async fn v1_audit_post(
 
 async fn v1_audit_verify(State(state): State<SharedState>) -> Response {
     let resp = api::handle_v1_audit_verify(&state).await;
+    json_response(resp)
+}
+
+async fn v1_audit_anchor(State(state): State<SharedState>) -> Response {
+    let resp = api::handle_v1_audit_anchor(&state).await;
     json_response(resp)
 }
 
@@ -695,5 +718,26 @@ mod tests {
         assert_eq!(body["error"]["code"], -32003);
         assert_eq!(body["fail_closed"], true);
         assert!(body.get("payload_json").is_none());
+    }
+
+    #[tokio::test]
+    async fn attenuate_route_is_wired_and_fails_closed_for_missing_task() {
+        let app = router(app_state());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/tasks/missing/attenuate")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+        assert!(body["error"].as_str().unwrap().contains("task not found"));
     }
 }

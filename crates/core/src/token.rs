@@ -173,6 +173,12 @@ pub enum TokenError {
     InvalidBudget,
     ExpiryWidened,
     InvalidExpiry,
+    /// Encoded token is not valid base64 or not a well-formed Biscuit.
+    MalformedToken,
+    /// Token signature did not verify (tampered token or wrong root key).
+    InvalidSignature,
+    /// No configured root key verified the token (unknown or rotated-out key).
+    UnknownKey,
 }
 
 impl std::fmt::Display for TokenError {
@@ -190,6 +196,9 @@ impl std::fmt::Display for TokenError {
             Self::InvalidBudget => f.write_str("invalid budget"),
             Self::ExpiryWidened => f.write_str("expiry widened"),
             Self::InvalidExpiry => f.write_str("invalid expiry"),
+            Self::MalformedToken => f.write_str("malformed token"),
+            Self::InvalidSignature => f.write_str("invalid token signature"),
+            Self::UnknownKey => f.write_str("unknown root key"),
         }
     }
 }
@@ -979,7 +988,7 @@ pub mod biscuit_adapter {
             ctx: &VerificationContext<'_>,
         ) -> Result<TaskToken, TokenError> {
             let biscuit = biscuit_auth::Biscuit::from_base64(encoded, self.root_public_key)
-                .map_err(|_| TokenError::Revoked)?;
+                .map_err(map_biscuit_error)?;
 
             if let Err(e) = authorize_with_time(&biscuit, ctx.now_unix) {
                 // If signed token is otherwise readable, prefer precise expiry/revocation mapping.
@@ -1018,7 +1027,7 @@ pub mod biscuit_adapter {
             now_unix: u64,
         ) -> Result<TaskToken, TokenError> {
             let biscuit = biscuit_auth::Biscuit::from_base64(encoded, self.root_public_key)
-                .map_err(|_| TokenError::Revoked)?;
+                .map_err(map_biscuit_error)?;
 
             if let Err(e) = authorize_with_time(&biscuit, now_unix) {
                 if let Ok(claims) = extract_sg_claims(&biscuit) {
@@ -1079,7 +1088,7 @@ pub mod biscuit_adapter {
             let parent = self.verify(parent_encoded, &ctx)?;
             let child = parent.attenuate(attenuation, child_revocation_id, now_unix)?;
             let biscuit = biscuit_auth::Biscuit::from_base64(parent_encoded, self.root_public_key)
-                .map_err(|_| TokenError::Revoked)?;
+                .map_err(map_biscuit_error)?;
             let mut block = biscuit_auth::builder::BlockBuilder::new();
             let code = render_claims(
                 child.revocation_id.as_str(),
@@ -1107,7 +1116,7 @@ pub mod biscuit_adapter {
             let parent = self.verify_with_store(parent_encoded, store, now_unix)?;
             let child = parent.attenuate(attenuation, child_revocation_id, now_unix)?;
             let biscuit = biscuit_auth::Biscuit::from_base64(parent_encoded, self.root_public_key)
-                .map_err(|_| TokenError::Revoked)?;
+                .map_err(map_biscuit_error)?;
             let mut block = biscuit_auth::builder::BlockBuilder::new();
             let code = render_claims(
                 child.revocation_id.as_str(),
@@ -1211,7 +1220,9 @@ pub mod biscuit_adapter {
                 let engine = Self::verifier(root_public_key);
                 match engine.verify(encoded, ctx) {
                     Ok(token) => return Ok(token),
-                    Err(TokenError::Revoked) => continue,
+                    Err(
+                        TokenError::Revoked | TokenError::InvalidSignature | TokenError::UnknownKey,
+                    ) => continue,
                     Err(e) => return Err(e),
                 }
             }
@@ -1237,7 +1248,9 @@ pub mod biscuit_adapter {
                 let engine = Self::verifier(root_public_key);
                 match engine.verify_with_store(encoded, store, now_unix) {
                     Ok(token) => return Ok(token),
-                    Err(TokenError::Revoked) => continue,
+                    Err(
+                        TokenError::Revoked | TokenError::InvalidSignature | TokenError::UnknownKey,
+                    ) => continue,
                     Err(e) => return Err(e),
                 }
             }
@@ -1261,6 +1274,98 @@ pub mod biscuit_adapter {
                 Self::verify_with_store_any_root_key(encoded, store, now_unix, root_public_keys)?;
             token.require_scope(scope)?;
             Ok(token)
+        }
+    }
+
+    /// A set of accepted Biscuit root public keys, each tagged with a `kid`.
+    ///
+    /// Rotate signing keys by adding the new key while keeping the previous one
+    /// in the ring until tokens signed by it have expired. Verification tries
+    /// every key and fails closed when none matches; malformed tokens and
+    /// precise claim failures (expired/revoked) are not retried against other keys.
+    #[derive(Debug, Clone, Default)]
+    pub struct BiscuitKeyRing {
+        keys: Vec<(String, biscuit_auth::PublicKey)>,
+    }
+
+    impl BiscuitKeyRing {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Add or replace a root public key under `kid`.
+        pub fn insert(&mut self, kid: impl Into<String>, key: biscuit_auth::PublicKey) {
+            let kid = kid.into();
+            if let Some(existing) = self.keys.iter_mut().find(|(k, _)| *k == kid) {
+                existing.1 = key;
+            } else {
+                self.keys.push((kid, key));
+            }
+        }
+
+        /// Builder-style [`insert`](Self::insert).
+        pub fn with_key(mut self, kid: impl Into<String>, key: biscuit_auth::PublicKey) -> Self {
+            self.insert(kid, key);
+            self
+        }
+
+        pub fn get(&self, kid: &str) -> Option<biscuit_auth::PublicKey> {
+            self.keys
+                .iter()
+                .find(|(k, _)| k == kid)
+                .map(|(_, key)| *key)
+        }
+
+        pub fn len(&self) -> usize {
+            self.keys.len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.keys.is_empty()
+        }
+
+        /// Verify an encoded token against every accepted root key.
+        pub fn verify(
+            &self,
+            encoded: &str,
+            ctx: &VerificationContext<'_>,
+        ) -> Result<TaskToken, TokenError> {
+            self.verify_with(|engine| engine.verify(encoded, ctx))
+        }
+
+        /// Verify an encoded token against the ring and a runtime revocation store.
+        pub fn verify_with_store<S: super::RevocationStore + ?Sized>(
+            &self,
+            encoded: &str,
+            store: &S,
+            now_unix: u64,
+        ) -> Result<TaskToken, TokenError> {
+            self.verify_with(|engine| engine.verify_with_store(encoded, store, now_unix))
+        }
+
+        fn verify_with<F>(&self, mut verify: F) -> Result<TaskToken, TokenError>
+        where
+            F: FnMut(&BiscuitTokenEngine) -> Result<TaskToken, TokenError>,
+        {
+            if self.keys.is_empty() {
+                return Err(TokenError::UnknownKey);
+            }
+            let mut signature_error = None;
+            for (_, key) in &self.keys {
+                let engine = BiscuitTokenEngine::verifier(*key);
+                match verify(&engine) {
+                    Ok(token) => return Ok(token),
+                    // Structural errors cannot be fixed by another key.
+                    Err(TokenError::MalformedToken) => return Err(TokenError::MalformedToken),
+                    // A key mismatch may still verify under a rotated-in key.
+                    Err(e @ (TokenError::InvalidSignature | TokenError::UnknownKey)) => {
+                        signature_error = Some(e);
+                    }
+                    // Signature matched but claims failed: precise and final.
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(signature_error.unwrap_or(TokenError::UnknownKey))
         }
     }
 
@@ -1328,6 +1433,13 @@ pub mod biscuit_adapter {
         now_unix: u64,
     ) -> Result<(), biscuit_auth::error::Token> {
         let mut authorizer = biscuit.authorizer()?;
+        // The upstream default is a 1 ms datalog budget. That is too tight under
+        // load and surfaces as a spurious `Revoked` on a valid token. Keep a
+        // bounded evaluation ceiling, but leave enough headroom to avoid
+        // load-dependent false denials. This is a safety limit, not a latency target.
+        let mut limits = authorizer.limits().clone();
+        limits.max_time = std::time::Duration::from_millis(100);
+        authorizer.set_limits(limits);
         // Ambient time for expiry checks: `check if time($time), $time < expiry`.
         authorizer.add_code(format!(
             "time({});\nallow if true;",
@@ -1337,9 +1449,27 @@ pub mod biscuit_adapter {
         Ok(())
     }
 
-    fn map_biscuit_error(_e: biscuit_auth::error::Token) -> TokenError {
-        // Fail closed. Specific mappings are refined by extracted claims when available.
-        TokenError::Revoked
+    fn map_biscuit_error(e: biscuit_auth::error::Token) -> TokenError {
+        use biscuit_auth::error::{Format, Token as BiscuitError};
+        match e {
+            // Malformed encoding/structure: never retry another key.
+            BiscuitError::Base64(_) => TokenError::MalformedToken,
+            BiscuitError::Format(Format::Signature(_) | Format::SealedSignature) => {
+                TokenError::InvalidSignature
+            }
+            BiscuitError::Format(Format::UnknownPublicKey) => TokenError::UnknownKey,
+            BiscuitError::Format(_) => TokenError::MalformedToken,
+            // Authorization/execution failures remain fail-closed; expiry and
+            // revocation are refined from extracted claims by callers.
+            BiscuitError::FailedLogic(_)
+            | BiscuitError::RunLimit(_)
+            | BiscuitError::Execution(_)
+            | BiscuitError::InternalError
+            | BiscuitError::AppendOnSealed
+            | BiscuitError::AlreadySealed
+            | BiscuitError::Language(_)
+            | BiscuitError::ConversionError(_) => TokenError::Revoked,
+        }
     }
 
     fn normalize_scopes(scopes: &[Scope]) -> Vec<Scope> {
@@ -1405,9 +1535,7 @@ pub mod biscuit_adapter {
         // Prefer the latest block containing SG claims (attenuation appends a new block).
         let count = biscuit.block_count();
         for idx in (0..count).rev() {
-            let src = biscuit
-                .print_block_source(idx)
-                .map_err(|_| TokenError::Revoked)?;
+            let src = biscuit.print_block_source(idx).map_err(map_biscuit_error)?;
             if src.contains("sg_claims(\"v1\")") {
                 return parse_claims_from_source(&src);
             }
@@ -2709,7 +2837,7 @@ mod tests {
 #[cfg(all(test, feature = "biscuit"))]
 mod biscuit_tests {
     use super::biscuit_adapter::{
-        BiscuitTokenAttenuator, BiscuitTokenEngine, BiscuitTokenVerifier,
+        BiscuitKeyRing, BiscuitTokenAttenuator, BiscuitTokenEngine, BiscuitTokenVerifier,
     };
     use super::*;
 
@@ -2959,7 +3087,10 @@ mod biscuit_tests {
 
         assert!(matches!(
             other.verify(&encoded, &ctx),
-            Err(TokenError::Revoked | TokenError::Expired | TokenError::MissingScopes)
+            Err(TokenError::InvalidSignature
+                | TokenError::Revoked
+                | TokenError::Expired
+                | TokenError::MissingScopes)
         ));
 
         let mut tampered = encoded.clone();
@@ -3123,6 +3254,196 @@ mod biscuit_tests {
             Err(TokenError::ScopeDenied {
                 scope: "tool:admin".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn three_level_attenuation_chain_stays_subset() {
+        let engine = engine();
+        let root = TaskToken::new(
+            RevocationId::new("l0"),
+            vec![
+                Scope::new("tool:read"),
+                Scope::new("tool:write"),
+                Scope::new("tool:admin"),
+            ],
+            Budget::limited(10),
+            Some(Expiry(1_000)),
+        );
+        let l0 = engine.issue(&root).expect("issue root");
+
+        let l1 = engine
+            .attenuate(
+                &l0,
+                Attenuation {
+                    scopes: vec![Scope::new("tool:read"), Scope::new("tool:write")],
+                    budget: Budget::limited(8),
+                    expires_at: Some(Expiry(900)),
+                },
+                RevocationId::new("l1"),
+                10,
+            )
+            .expect("attenuate level 1");
+        let l2 = engine
+            .attenuate(
+                &l1,
+                Attenuation {
+                    scopes: vec![Scope::new("tool:read"), Scope::new("tool:write")],
+                    budget: Budget::limited(5),
+                    expires_at: Some(Expiry(800)),
+                },
+                RevocationId::new("l2"),
+                10,
+            )
+            .expect("attenuate level 2");
+        let l3 = engine
+            .attenuate(
+                &l2,
+                Attenuation {
+                    scopes: vec![Scope::new("tool:read")],
+                    budget: Budget::limited(2),
+                    expires_at: Some(Expiry(700)),
+                },
+                RevocationId::new("l3"),
+                10,
+            )
+            .expect("attenuate level 3");
+
+        let ctx = VerificationContext::new(10, &[]);
+        let v1 = engine.verify(&l1, &ctx).expect("verify l1");
+        let v2 = engine.verify(&l2, &ctx).expect("verify l2");
+        let v3 = engine.verify(&l3, &ctx).expect("verify l3");
+
+        let set = |scopes: &[Scope]| {
+            scopes
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert!(set(&v1.scopes).is_subset(&set(&root.scopes)));
+        assert!(set(&v2.scopes).is_subset(&set(&v1.scopes)));
+        assert!(set(&v3.scopes).is_subset(&set(&v2.scopes)));
+        assert_eq!(v3.scopes, vec![Scope::new("tool:read")]);
+
+        assert!(v1.budget.remaining_calls().unwrap() <= 10);
+        assert!(v2.budget.remaining_calls().unwrap() <= v1.budget.remaining_calls().unwrap());
+        assert!(v3.budget.remaining_calls().unwrap() <= v2.budget.remaining_calls().unwrap());
+        assert!(v3.expires_at.unwrap().0 <= v2.expires_at.unwrap().0);
+
+        // Level 3 cannot widen back to a scope its parent dropped.
+        let widen = engine.attenuate(
+            &l3,
+            Attenuation {
+                scopes: vec![Scope::new("tool:write")],
+                budget: Budget::limited(1),
+                expires_at: Some(Expiry(600)),
+            },
+            RevocationId::new("l4"),
+            10,
+        );
+        assert!(matches!(widen, Err(TokenError::ScopeNotSubset { .. })));
+    }
+
+    #[test]
+    fn key_ring_rotation_accepts_old_and_new_rejects_unknown() {
+        let old = engine();
+        let new = engine();
+        let unknown = engine();
+        let ctx = VerificationContext::new(10, &[]);
+
+        let old_token = old.issue(&sample_token()).expect("issue old");
+        let new_token = new.issue(&sample_token()).expect("issue new");
+        let unknown_token = unknown.issue(&sample_token()).expect("issue unknown");
+
+        let ring = BiscuitKeyRing::new()
+            .with_key("old", old.root_public_key())
+            .with_key("new", new.root_public_key());
+        assert_eq!(ring.len(), 2);
+        assert_eq!(ring.get("old"), Some(old.root_public_key()));
+        assert_eq!(ring.get("retired"), None);
+
+        assert_eq!(
+            ring.verify(&old_token, &ctx)
+                .expect("old key still accepted")
+                .revocation_id
+                .as_str(),
+            "root-rev"
+        );
+        assert_eq!(
+            ring.verify(&new_token, &ctx)
+                .expect("new key accepted")
+                .revocation_id
+                .as_str(),
+            "root-rev"
+        );
+        assert_eq!(
+            ring.verify(&unknown_token, &ctx),
+            Err(TokenError::InvalidSignature)
+        );
+
+        // After rotation, a ring without the old key rejects old tokens.
+        let rotated = BiscuitKeyRing::new().with_key("new", new.root_public_key());
+        assert_eq!(
+            rotated.verify(&old_token, &ctx),
+            Err(TokenError::InvalidSignature)
+        );
+        rotated.verify(&new_token, &ctx).expect("new key accepted");
+
+        // Empty ring fails closed.
+        assert_eq!(
+            BiscuitKeyRing::new().verify(&new_token, &ctx),
+            Err(TokenError::UnknownKey)
+        );
+
+        // Ring propagates precise claim failures instead of retrying keys.
+        let revoked = std::collections::HashSet::from(["root-rev".to_string()]);
+        assert_eq!(
+            ring.verify_with_store(&new_token, &revoked, 10),
+            Err(TokenError::Revoked)
+        );
+        assert_eq!(
+            ring.verify_with_store(&new_token, &revoked, 1_000),
+            Err(TokenError::Expired)
+        );
+    }
+
+    #[test]
+    fn encoded_token_errors_are_precisely_mapped() {
+        let signer = engine();
+        let encoded = signer.issue(&sample_token()).expect("issue");
+        let ctx = VerificationContext::new(10, &[]);
+
+        // Malformed base64 is distinct from a signature failure.
+        assert_eq!(
+            signer.verify("!!!!not-base64!!!!", &ctx),
+            Err(TokenError::MalformedToken)
+        );
+
+        // Wrong root key and tampered payloads fail signature verification.
+        let other = engine();
+        assert_eq!(
+            other.verify(&encoded, &ctx),
+            Err(TokenError::InvalidSignature)
+        );
+
+        let mut tampered = encoded.clone();
+        let mid = tampered.len() / 2;
+        let byte = tampered.as_bytes()[mid];
+        let replacement = if byte == b'A' { 'B' } else { 'A' };
+        tampered.replace_range(mid..mid + 1, &replacement.to_string());
+        assert!(matches!(
+            signer.verify(&tampered, &ctx),
+            Err(TokenError::InvalidSignature | TokenError::MalformedToken)
+        ));
+
+        // Claim-level denials stay precise.
+        assert_eq!(
+            signer.verify(&encoded, &VerificationContext::new(1_000, &[])),
+            Err(TokenError::Expired)
+        );
+        assert_eq!(
+            signer.verify(&encoded, &VerificationContext::new(10, &["root-rev"])),
+            Err(TokenError::Revoked)
         );
     }
 }

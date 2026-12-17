@@ -878,6 +878,132 @@ pub fn sha256_runtime_hasher() -> Sha256Hasher {
     Sha256Hasher
 }
 
+// ---------------------------------------------------------------------------
+// Explicit SHA-256 chain API (PRD §8 audit writer, §13.1 periodic anchor, G5).
+//
+// TAMPER-EVIDENCE ONLY — NOT A SECURITY SIGN-OFF. These helpers use an UNKEYED
+// hash: there is no signature, no secret key, and no external anchoring or
+// timestamp service. Anyone who can rewrite both the chain and its published
+// head digest can produce a fully "valid" pair. Detection is only meaningful
+// when the published anchor is kept where the chain writer cannot rewrite it
+// (e.g. a separate append-only store or a second party). An anchor is a
+// point-in-time digest of the current head: appending entries moves the head,
+// so an old anchor must be checked against the retained prefix of the chain.
+// DEFAULT_HASHER is deliberately unchanged; default chains remain FNV-1a.
+// ---------------------------------------------------------------------------
+
+/// Append an audit entry to a chain using SHA-256 explicitly (tamper-evidence only).
+///
+/// Thin wrapper over [`append_entry_with`] pinned to [`Sha256Hasher`]. Use
+/// [`AuditEventBuilder::append_with`] with `&Sha256Hasher` when metadata is needed.
+#[cfg(feature = "sha2")]
+#[allow(clippy::too_many_arguments)]
+pub fn append_sha256_entry(
+    entries: &mut Vec<AuditEntry>,
+    ts: u64,
+    task_id: impl Into<String>,
+    tool: impl Into<String>,
+    decision: impl Into<String>,
+    reason: impl Into<String>,
+    args_digest: impl Into<String>,
+    result_digest: impl Into<String>,
+) -> &AuditEntry {
+    append_entry_with(
+        entries,
+        &Sha256Hasher,
+        ts,
+        task_id,
+        tool,
+        decision,
+        reason,
+        args_digest,
+        result_digest,
+    )
+}
+
+/// Verify a SHA-256 audit chain (structural linkage + recomputed hashes).
+/// Tamper-evidence only; see the module section comment for limits.
+#[cfg(feature = "sha2")]
+pub fn verify_sha256_chain(entries: &[AuditEntry]) -> bool {
+    verify_chain_with(entries, &Sha256Hasher)
+}
+
+/// Verify a SHA-256 audit chain with the failing index/reason, if any.
+/// Tamper-evidence only; see the module section comment for limits.
+#[cfg(feature = "sha2")]
+pub fn verify_sha256_chain_detailed(entries: &[AuditEntry]) -> Result<(), VerifyError> {
+    verify_chain_detailed_with(entries, &Sha256Hasher)
+}
+
+/// Canonical payload for a chain-head anchor: head sequence + head hash.
+#[cfg(feature = "sha2")]
+fn sha256_anchor_payload(entries: &[AuditEntry]) -> String {
+    match chain_tail(entries) {
+        Some(tail) => format!("sha256-chain-head\nseq={}\nhash={}", tail.seq, tail.hash),
+        None => "sha256-chain-head\ngenesis".to_string(),
+    }
+}
+
+/// Compute the SHA-256 chain-head digest ("anchor") for periodic publication.
+///
+/// Deterministic and 64 hex chars; an empty chain anchors to a fixed genesis
+/// digest. Tamper-evidence only: publish this where the chain writer cannot
+/// rewrite it, otherwise the anchor provides no protection.
+#[cfg(feature = "sha2")]
+pub fn sha256_chain_anchor(entries: &[AuditEntry]) -> String {
+    digest_sha256(&sha256_anchor_payload(entries))
+}
+
+/// Failure to verify a chain against a previously published head anchor.
+#[cfg(feature = "sha2")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorError {
+    /// The chain failed SHA-256 linkage/hash verification itself.
+    Chain(VerifyError),
+    /// The chain head changed since the anchor was published.
+    AnchorMismatch { published: String, computed: String },
+}
+
+#[cfg(feature = "sha2")]
+impl std::fmt::Display for AnchorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chain(err) => write!(f, "audit anchor chain error: {err}"),
+            Self::AnchorMismatch {
+                published,
+                computed,
+            } => write!(
+                f,
+                "audit anchor mismatch (published {published}, computed {computed})"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "sha2")]
+impl std::error::Error for AnchorError {}
+
+/// Verify a SHA-256 chain and compare its head digest to a previously published anchor.
+///
+/// The chain must be internally valid under SHA-256 and its current head must
+/// equal `published`. After appending, check an old anchor against the retained
+/// prefix instead. Tamper-evidence only; see the section comment for limits.
+#[cfg(feature = "sha2")]
+pub fn verify_sha256_chain_anchor(
+    entries: &[AuditEntry],
+    published: &str,
+) -> Result<(), AnchorError> {
+    verify_sha256_chain_detailed(entries).map_err(AnchorError::Chain)?;
+    let computed = sha256_chain_anchor(entries);
+    if computed != published {
+        return Err(AnchorError::AnchorMismatch {
+            published: published.to_string(),
+            computed,
+        });
+    }
+    Ok(())
+}
+
 /// Append a new hash-chained entry continuing from an explicit durable chain state.
 #[allow(clippy::too_many_arguments)]
 pub fn append_entry_continuing(
@@ -2063,5 +2189,189 @@ mod tests {
         let end = verify_chain_continuation_state_with(&seg, &h, state.next_seq, &state.prev_hash)
             .unwrap();
         assert_eq!(end.prev_hash.len(), 64);
+    }
+
+    #[cfg(feature = "sha2")]
+    #[test]
+    fn explicit_sha256_chain_api_builds_verifies_and_anchors() {
+        let mut log = Vec::new();
+        append_sha256_entry(&mut log, 1, "task", "read_file", "allow", "ok", "a", "r");
+        append_sha256_entry(
+            &mut log,
+            2,
+            "task",
+            "write_file",
+            "deny",
+            "policy",
+            "b",
+            "r2",
+        );
+
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].seq, log[0].seq + 1);
+        assert_eq!(log[1].prev_hash, log[0].hash);
+        assert!(log
+            .iter()
+            .all(|e| e.hash.len() == 64 && e.hash.chars().all(|c| c.is_ascii_hexdigit())));
+        assert_eq!(verify_sha256_chain_detailed(&log), Ok(()));
+        assert!(verify_sha256_chain(&log));
+
+        let anchor = sha256_chain_anchor(&log);
+        assert_eq!(anchor.len(), 64);
+        assert_eq!(anchor, sha256_chain_anchor(&log));
+        assert_eq!(verify_sha256_chain_anchor(&log, &anchor), Ok(()));
+        // Empty chain has a deterministic genesis anchor distinct from a real head.
+        assert_eq!(sha256_chain_anchor(&[]), sha256_chain_anchor(&[]));
+        assert_ne!(sha256_chain_anchor(&[]), anchor);
+    }
+
+    #[cfg(feature = "sha2")]
+    #[test]
+    fn sha256_chain_anchor_detects_seq_prev_hash_hash_and_metadata_edits() {
+        let mut base = Vec::new();
+        AuditEventBuilder::new("task", "tool", "allow")
+            .ts(1)
+            .args_digest("a1")
+            .result_digest("r1")
+            .meta("k", "v")
+            .append_with(&mut base, &Sha256Hasher);
+        AuditEventBuilder::new("task", "tool", "deny")
+            .ts(2)
+            .args_digest("a2")
+            .result_digest("r2")
+            .meta("k", "v")
+            .append_with(&mut base, &Sha256Hasher);
+        let published = sha256_chain_anchor(&base);
+        assert_eq!(verify_sha256_chain_anchor(&base, &published), Ok(()));
+
+        // seq edit
+        let mut tampered = base.clone();
+        tampered[1].seq = tampered[1].seq.saturating_add(1);
+        assert_eq!(
+            verify_sha256_chain_detailed(&tampered),
+            Err(VerifyError {
+                index: 1,
+                kind: VerifyErrorKind::SeqMismatch {
+                    expected: 1,
+                    found: 2,
+                },
+            })
+        );
+        assert!(verify_sha256_chain_anchor(&tampered, &published).is_err());
+
+        // prev_hash edit
+        let mut tampered = base.clone();
+        tampered[1].prev_hash = "tampered-prev".to_string();
+        assert_eq!(
+            verify_sha256_chain_detailed(&tampered),
+            Err(VerifyError {
+                index: 1,
+                kind: VerifyErrorKind::PrevHashMismatch {
+                    expected: base[0].hash.clone(),
+                    found: "tampered-prev".to_string(),
+                },
+            })
+        );
+        assert!(verify_sha256_chain_anchor(&tampered, &published).is_err());
+
+        // stored hash edit
+        let mut tampered = base.clone();
+        tampered[1].hash = "deadbeef".to_string();
+        assert_eq!(
+            verify_sha256_chain_detailed(&tampered),
+            Err(VerifyError {
+                index: 1,
+                kind: VerifyErrorKind::HashMismatch {
+                    expected: tampered[1].compute_hash_with(&Sha256Hasher),
+                    found: "deadbeef".to_string(),
+                },
+            })
+        );
+        assert!(verify_sha256_chain_anchor(&tampered, &published).is_err());
+
+        // metadata edit (metadata is part of the canonical hash payload)
+        let mut tampered = base.clone();
+        tampered[1].metadata.push(("k2".into(), "v2".into()));
+        assert_eq!(
+            verify_sha256_chain_detailed(&tampered),
+            Err(VerifyError {
+                index: 1,
+                kind: VerifyErrorKind::HashMismatch {
+                    expected: tampered[1].compute_hash_with(&Sha256Hasher),
+                    found: base[1].hash.clone(),
+                },
+            })
+        );
+        assert!(verify_sha256_chain_anchor(&tampered, &published).is_err());
+
+        // Even a self-consistent edit (hash recomputed for the tail) is caught
+        // by the previously published head digest.
+        let mut relinked = base.clone();
+        relinked[1].metadata[0].1 = "tampered".to_string();
+        relinked[1].hash = relinked[1].compute_hash_with(&Sha256Hasher);
+        assert!(verify_sha256_chain(&relinked));
+        assert_eq!(
+            verify_sha256_chain_anchor(&relinked, &published),
+            Err(AnchorError::AnchorMismatch {
+                published: published.clone(),
+                computed: sha256_chain_anchor(&relinked),
+            })
+        );
+    }
+
+    #[cfg(feature = "sha2")]
+    #[test]
+    fn sha256_anchor_continuity_across_segments() {
+        let mut first = Vec::new();
+        append_sha256_entry(&mut first, 1, "task", "tool", "allow", "", "a1", "r1");
+        append_sha256_entry(&mut first, 2, "task", "tool", "deny", "", "a2", "r2");
+        let published = sha256_chain_anchor(&first);
+        let state = ChainState::from_tail(&first);
+        assert_eq!(
+            state,
+            ChainState::from_tail_verified_with(&first, &Sha256Hasher).unwrap()
+        );
+
+        // Continue from the anchored state in a separate segment.
+        let mut segment = Vec::new();
+        AuditEventBuilder::new("task", "tool", "allow")
+            .ts(3)
+            .args_digest("a3")
+            .result_digest("r3")
+            .append_continuing_with(&mut segment, &Sha256Hasher, state.clone());
+        assert_eq!(segment[0].prev_hash, state.prev_hash);
+        assert!(segment[0].hash_consistent_with(&Sha256Hasher));
+        let seg_end = verify_chain_continuation_state_with(
+            &segment,
+            &Sha256Hasher,
+            state.next_seq,
+            &state.prev_hash,
+        )
+        .unwrap();
+        assert_eq!(seg_end, ChainState::from_tail(&segment));
+        assert!(verify_chain_continuation_state_with(
+            &segment,
+            &Sha256Hasher,
+            state.next_seq,
+            "wrong"
+        )
+        .is_err());
+
+        let mut full = first.clone();
+        full.extend(segment);
+        assert!(verify_sha256_chain(&full));
+
+        // Old anchor still verifies against the retained anchored prefix.
+        assert_eq!(sha256_chain_anchor(&full[..first.len()]), published);
+        assert_eq!(
+            verify_sha256_chain_anchor(&full[..first.len()], &published),
+            Ok(())
+        );
+        // Head moved, so the old anchor no longer matches the full chain;
+        // the new head can be published and verified.
+        assert!(verify_sha256_chain_anchor(&full, &published).is_err());
+        let updated = sha256_chain_anchor(&full);
+        assert_ne!(updated, published);
+        assert_eq!(verify_sha256_chain_anchor(&full, &updated), Ok(()));
     }
 }
