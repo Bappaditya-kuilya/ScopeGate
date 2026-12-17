@@ -1,6 +1,15 @@
 # ScopeGate — Status
 
-> Factual status snapshot (2026-11-21; branch update 2026-12-02). Not a release sign-off.
+> Factual status snapshot (2026-11-21; branch updates 2026-12-02 and 2026-12-17). Not a release sign-off.
+
+## Branch update — 2026-12-17 (`feat/prd-m0-m4`, production preparation)
+
+- **Release prep:** distroless gateway image + nginx-unprivileged dashboard image build; production Compose (default SQLite stack healthy; `--profile s2` gateway+Postgres healthy, verified 2026-12-17). See `docs/RELEASE.md`, `docs/QUICKSTART.md`, `docs/BENCHMARK_RESULTS.md`.
+- **Security audit:** `cargo audit` initial 9 vulnerabilities → **5 remain** after lockfile-only updates (`serde_json`, `url`, `serde*`, `pin-project-lite`). Remaining: `curve25519-dalek` (Biscuit, stable-build workaround), `libsqlite3-sys` (needs `sqlx` 0.9), `rmcp` ×2 (not in default gateway binary), `rsa` (not in default gateway tree). `cargo deny` licenses/bans/sources pass with new `deny.toml`; advisories fail by design. See `docs/SECURITY_AUDIT.md`. **v0.1.0 remains preview, not production sign-off.**
+- **Postgres:** live validation passes (`scripts/validate_postgres.sh`: connect → migrate → re-migrate → audit chain → restart continuity). Fixed a real migration-splitter bug (semicolons in SQL comments) found by the live test.
+- **Load baseline:** `scripts/run_load_test.sh` end-to-end loopback (10s, concurrency 10): 19,123 requests, 0% errors, p50 3.348 ms / p99 11.056 ms — above the PRD G3 hot-path target as an HTTP measurement; not hot-path evidence.
+- **Runtime wiring now live (supersedes 2026-12-02 \"still not done\" where noted):** Cedar engine initialized at startup + decision cache; encoded-Biscuit verification in `/mcp`; credential-broker injection into upstream `tools/call`; dry-run gating across lifecycle/MCP denial paths; SHA-256 audit anchor opt-in. Still incomplete: full `rmcp` server front (gateway dispatch is minimal JSON-RPC), production vault/TLS, multi-node S2/HA, OTel export, hosted demo, signed release artifacts.
+- **Dashboard:** Hiregram Dark Prestige redesign with glass components and SVG icons; Playwright axe WCAG 2.1 AA + keyboard tests pass locally (not yet in CI).
 
 ## Branch update — 2026-12-02 (`feat/prd-m0-m4`)
 

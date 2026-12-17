@@ -1,65 +1,59 @@
-# syntax=docker/dockerfile:1
-# ScopeGate gateway Dockerfile (SQLite S1 preview / best-effort build)
-# Tries to build the `gateway` crate; falls back to a placeholder binary so the
-# image remains buildable while runtime targets/wiring are incomplete.
-# Runtime store/upstream envs (gateway/config defaults preserved if unset):
+# syntax=docker/dockerfile:1.7
+# ScopeGate gateway — production multi-stage distroless image.
+#
+# Runtime env (defaults preserved if unset):
 #   GATEWAY_CONFIG=/app/scopegate.toml
 #   GATEWAY_ADDR=0.0.0.0:8080
-#   GATEWAY_STORE_BACKEND=sqlite_wal|sqlite|inmemory (and SCOPEGATE_* aliases)
-#   GATEWAY_DATABASE_URL=sqlite:///data/scopegate.db (and SCOPEGATE_*/DATABASE_URL aliases)
-#   GATEWAY_MCP_UPSTREAM_URL|GATEWAY_MCP_UPSTREAM_CMD(+ARGS/ID) for real upstream wiring
+#   GATEWAY_STORE_BACKEND=sqlite_wal|sqlite|postgres|inmemory
+#   GATEWAY_DATABASE_URL=sqlite:///data/scopegate.db
+#   GATEWAY_MCP_UPSTREAM_URL|GATEWAY_MCP_UPSTREAM_CMD(+ARGS/ID) for upstream wiring
+#
+# The build intentionally fails if the gateway binary is not produced. There
+# is no placeholder fallback for release images.
 
-# Keep aligned with rust-toolchain.toml when practical.
-ARG RUST_VERSION=1.77
-FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE} AS builder
 
 WORKDIR /workspace
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
+    && apt-get install -y --no-install-recommends binutils ca-certificates libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 # Workspace manifests first for layer caching.
-COPY Cargo.toml Cargo.lock* rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
-COPY scopegate.toml.example ./scopegate.toml.example
-# COPY policies ./policies
+COPY docker/scopegate.toml ./scopegate.toml
 
-# Build gateway package (release). If crate/bin naming differs or build is not
-# ready in this snapshot, emit a placeholder to keep compose/dev workflows usable.
-RUN set -eux; \
-    cargo build --release -p gateway || cargo build --release -p scopegate-gateway || true; \
-    mkdir -p /workspace/target/release; \
-    if [ -x /workspace/target/release/gateway ]; then \
-      cp /workspace/target/release/gateway /workspace/target/release/scopegate-gateway-bin; \
-    elif [ -x /workspace/target/release/scopegate-gateway ]; then \
-      cp /workspace/target/release/scopegate-gateway /workspace/target/release/scopegate-gateway-bin; \
-    else \
-      printf '%s\n' '#!/bin/sh' 'echo "ScopeGate gateway placeholder (runtime not fully implemented)"' 'echo "Set GATEWAY_CONFIG/GATEWAY_ADDR/RUST_LOG and rebuild when gateway target is ready."' 'exec sleep infinity' > /workspace/target/release/scopegate-gateway-bin; \
-      chmod +x /workspace/target/release/scopegate-gateway-bin; \
-    fi
+RUN cargo build --locked --release -p gateway \
+    && test -x /workspace/target/release/gateway \
+    && strip /workspace/target/release/gateway \
+    && mkdir -p /workspace/data
 
-FROM debian:bookworm-slim AS runtime
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home /nonexistent --shell /usr/sbin/nologin scopegate
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /workspace/target/release/gateway /usr/local/bin/scopegate-gateway
+COPY --from=builder --chown=65534:65534 /workspace/scopegate.toml /app/scopegate.toml
+COPY --from=builder --chown=65534:65534 /workspace/data /data
 
 WORKDIR /app
-COPY --from=builder /workspace/target/release/scopegate-gateway-bin /usr/local/bin/scopegate-gateway
-COPY --from=builder /workspace/scopegate.toml.example /app/scopegate.toml
-RUN mkdir -p /data && chown scopegate:scopegate /data /app
 
 ENV GATEWAY_CONFIG=/app/scopegate.toml \
     SCOPEGATE_CONFIG=/app/scopegate.toml \
     GATEWAY_ADDR=0.0.0.0:8080 \
     SCOPEGATE_BIND_ADDR=0.0.0.0:8080 \
+    GATEWAY_STORE_BACKEND=sqlite_wal \
+    SCOPEGATE_STORE_BACKEND=sqlite_wal \
+    GATEWAY_DATABASE_URL=sqlite:///data/scopegate.db?mode=rwc \
+    SCOPEGATE_DATABASE_URL=sqlite:///data/scopegate.db?mode=rwc \
     RUST_LOG=info
 
 EXPOSE 8080
-# Admin/ops ports may be split later when implemented.
 VOLUME ["/data"]
 
-USER scopegate
+USER 65534:65534
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/scopegate-gateway", "--healthcheck"]
+
 ENTRYPOINT ["/usr/local/bin/scopegate-gateway"]
-# CMD ["--config", "/app/scopegate.toml"] # enable when CLI args are finalized

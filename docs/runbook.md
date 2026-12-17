@@ -47,6 +47,28 @@
 - **Policies:** example policies under `policies/examples/` are illustrative only.
 - **Preflight (planned):** config/policy checks before rollout; pin policy versions and keep rollback artifact/version ready.
 
+#### Gateway config knobs (`[gateway]`)
+
+Current real knobs (from `scopegate.toml.example`; env aliases accepted):
+
+| Knob | Meaning | Status |
+|------|---------|--------|
+| `egress_policy` | `require_approval_on_conflict` (default/fail-closed) \| `block_on_conflict` | Present in example config; runtime wiring partial |
+| `listen_addr` | HTTP listen address, default `127.0.0.1:8080` (env `GATEWAY_ADDR`) | Implemented |
+| `store_backend` / `store_database_url` | `memory` \| `sqlite_wal` \| `sqlite` \| `postgres` + DB URL | Optional SQLite wired; guarantees unproven |
+| `fail_closed` | Fail closed on audit/store/policy/token errors | `true` default; intent present, end-to-end unproven |
+| `persist_audit_events`, `sync_revocations_from_store`, `use_approval_store`, `enable_rate_limit_state` | Runtime hooks/limits | Preview toggles, conservative defaults |
+
+Additional implemented knobs (env names shown; TOML keys accepted where noted):
+
+| Knob | Intended meaning | Status |
+|------|------------------|--------|
+| `dry_run` (`GATEWAY_DRY_RUN`) | Log what would be blocked without blocking (PRD F13) | Implemented; default `false` (enforce). Non-policy errors (audit append, malformed input, store errors) still fail closed |
+| `audit_algorithm` (`GATEWAY_AUDIT_ALGORITHM`) | Hash-chain algorithm selection | Implemented; `fnv` default (non-cryptographic), `sha256` opt-in tamper-evidence (see docs/SECURITY_AUDIT.md) |
+| `biscuit_root_public_key` (`GATEWAY_BISCUIT_ROOT_PUBLIC_KEY`) | Biscuit root verification key (public only; gateway is verify-only) | Implemented for encoded-token verification; plain-JSON token path retained for tests/preview |
+
+See `scopegate.toml.example` for the full example. Mount config read-only in Docker; inject secrets via env/file (never commit raw secrets).
+
 ### 2.5 Operator CLI (`scopegatectl`)
 
 A local client for a running gateway lives in `crates/cli/`. It links no gateway internals and can only change state through the documented approval-resolution endpoint.
@@ -67,6 +89,40 @@ Options: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--toke
 
 **Ops caveat:** CLI output is a live read of preview surfaces. It is not validation, enforce-mode evidence, or a sign-off artifact. A failing `audit verify` should be handled as a fail-closed integrity signal, not silently retried away.
 
+### 2.6 Start / stop the gateway
+
+**Local (cargo, SQLite S1 preview):**
+
+```bash
+# Start (Terminal 1)
+./scripts/run_sqlite_demo.sh
+# or manually:
+# GATEWAY_STORE_BACKEND=sqlite_wal GATEWAY_DATABASE_URL=sqlite://./.scopegate/scopegate.db cargo run -p gateway
+
+# Verify
+curl -fsS http://127.0.0.1:8080/healthz
+
+# Stop
+Ctrl+C   # in the gateway terminal
+```
+
+State: `.scopegate/scopegate.db` (SQLite WAL) by default; in-memory store is the fallback default.
+
+**Docker (compose, preview):**
+
+```bash
+# Start
+docker compose -f docker/compose.yml up --build
+# gateway → http://localhost:8080, dashboard → http://localhost:3000
+
+# Stop
+docker compose -f docker/compose.yml down
+```
+
+Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules/Cedar are configured) and persists SQLite state in the `gateway-data` volume. Postgres + Redis run only under `--profile s2`.
+
+**Stop safety:** the gateway is single-node by default (S1); stop before any config/store change, restart after. No graceful-drain or multi-node shutdown is implemented yet.
+
 ## 3. Health, readiness, and rollback notes (partial)
 
 | Endpoint | Purpose | Current behavior (factual) | Ops note |
@@ -74,6 +130,27 @@ Options: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--toke
 | `/healthz` | Liveness | Implemented in gateway HTTP server (`server.rs`/`api.rs`) | Use as basic liveness probe; does not prove full enforcement/runtime correctness. |
 | `/readyz` | Readiness | Implemented with store/broker readiness checks in current wiring; may return unavailable/fail-closed reasons | Gate traffic on 200/ready semantics when meaningful; readiness criteria will evolve with durable deps. |
 | `/metrics` | Prometheus scrape | Implemented (Prometheus text exposition from in-process metrics) | Metrics set/schemas are limited/scaffold-level; do not assume production coverage. |
+
+#### 3.1 Admin API endpoints (`/v1/*`)
+
+| Endpoint | Methods | Purpose | Current status |
+|----------|---------|---------|----------------|
+| `/v1/tasks` | GET, POST | List / mint task capability tokens | Wired to store-backed paths where available |
+| `/v1/tasks/:id` | GET | Get a task | Implemented |
+| `/v1/tasks/:id/revoke` | POST | Revoke a task | Implemented |
+| `/v1/approvals` | GET, POST | List / create approvals | Implemented; timeout = deny |
+| `/v1/approvals/:id` | GET | Get an approval | Implemented |
+| `/v1/approvals/:id/resolve` | POST | Approve / deny / timeout an approval (only mutating CLI op) | Implemented via broker |
+| `/v1/audit` | GET, POST | Query / append audit events | Query + store-backed append |
+| `/v1/audit/verify` | GET | Verify the store-backed hash chain | Implemented; fails closed on unavailable/invalid chain |
+| `/v1/policies` | GET, POST | Manage policy versions | Implemented (minimal) |
+| `/v1/stream` | GET | SSE live events for the dashboard | Implemented |
+
+Contracts/behavior may evolve; treat as preview surfaces, not stable APIs.
+
+#### 3.2 MCP endpoint (`/mcp`)
+
+Agents connect here with a task token in the `Authorization` header. Implemented as minimal JSON-RPC dispatch (`initialize`, `ping`, `tools/list`, local `gateway.health` tool, pool-forwarding abstractions when configured) with fail-closed behavior on unsupported/denied paths. **Not** a full `rmcp` runtime or complete upstream MCP execution/proxy.
 
 **Rollback/release-gate intent (PRD-aligned, future):** health check fails twice, deny-rate anomaly vs baseline, or audit verify fails. Treat audit integrity failures as high severity and preserve evidence.
 

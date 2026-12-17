@@ -1,12 +1,22 @@
-# ScopeGate - development compose (SQLite S1 preview)
-# Intent: single gateway node + dashboard dev server with SQLite/WAL state volume.
-# Runtime wiring is still partial; use for local preview/checks, not production proof.
+# ScopeGate — production Compose (v0.1.0)
 #
-# Quick start:
+# Default profile: gateway (distroless, SQLite WAL) + static dashboard.
 #   docker compose -f docker/compose.yml up --build
-# Optional real upstream wiring (pass-through to gateway env shortcuts):
-#   GATEWAY_MCP_UPSTREAM_URL=http://host.docker.internal:9000/mcp docker compose -f docker/compose.yml up --build
-#   # or stdio: GATEWAY_MCP_UPSTREAM_CMD=... GATEWAY_MCP_UPSTREAM_ARGS="..." (requires command in image)
+#
+# S2 profile (Postgres + Redis scaffolding for multi-node work):
+#   GATEWAY_STORE_BACKEND=postgres \
+#   GATEWAY_DATABASE_URL=postgres://scopegate:<password>@postgres:5432/scopegate \
+#   POSTGRES_PASSWORD=<strong-password> \
+#   docker compose -f docker/compose.yml --profile s2 up --build
+#
+# Important:
+# - docker/scopegate.toml is secure-by-default (permits nothing). Replace its
+#   no-op rule with least-privilege rules or a Cedar policy before use.
+# - VITE_API_BASE_URL is baked into the dashboard at build time and must be a
+#   URL reachable from the visitor's browser. For local Compose use the
+#   default http://localhost:8080 (gateway host port). For a public deploy,
+#   rebuild with your public gateway URL.
+# - Secrets belong in environment variables or mounted files, never in Git.
 
 name: scopegate
 
@@ -16,101 +26,118 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.gateway
       args:
-        RUST_VERSION: "1.77"
-    image: scopegate-gateway:dev
-    container_name: scopegate-gateway
+        RUST_IMAGE: ${RUST_IMAGE:-rust:1-bookworm}
+    image: ${SCOPEGATE_GATEWAY_IMAGE:-scopegate-gateway:v0.1.0}
     ports:
-      - "8080:8080"   # HTTP API/MCP/ops (scaffolded runtime surfaces)
+      - "${GATEWAY_HOST_PORT:-8080}:8080"
     environment:
-      # Config + bind (gateway reads GATEWAY_CONFIG; SCOPEGATE_CONFIG kept for script/tooling compat)
       GATEWAY_CONFIG: /app/scopegate.toml
       SCOPEGATE_CONFIG: /app/scopegate.toml
       GATEWAY_ADDR: 0.0.0.0:8080
       SCOPEGATE_BIND_ADDR: 0.0.0.0:8080
-      # SQLite S1 defaults (gateway accepts GATEWAY_*/SCOPEGATE_*/DATABASE_URL aliases)
       GATEWAY_STORE_BACKEND: ${GATEWAY_STORE_BACKEND:-${SCOPEGATE_STORE_BACKEND:-sqlite_wal}}
       SCOPEGATE_STORE_BACKEND: ${SCOPEGATE_STORE_BACKEND:-${GATEWAY_STORE_BACKEND:-sqlite_wal}}
-      GATEWAY_DATABASE_URL: ${GATEWAY_DATABASE_URL:-${SCOPEGATE_DATABASE_URL:-sqlite:///data/scopegate.db}}
-      SCOPEGATE_DATABASE_URL: ${SCOPEGATE_DATABASE_URL:-${GATEWAY_DATABASE_URL:-sqlite:///data/scopegate.db}}
-      SCOPEGATE_STORE_URL: ${SCOPEGATE_STORE_URL:-${SCOPEGATE_DATABASE_URL:-${GATEWAY_DATABASE_URL:-sqlite:///data/scopegate.db}}}
-      # Safety/runtime knobs
+      GATEWAY_DATABASE_URL: ${GATEWAY_DATABASE_URL:-${SCOPEGATE_DATABASE_URL:-sqlite:///data/scopegate.db?mode=rwc}}
+      SCOPEGATE_DATABASE_URL: ${SCOPEGATE_DATABASE_URL:-${GATEWAY_DATABASE_URL:-sqlite:///data/scopegate.db?mode=rwc}}
+      DATABASE_URL: ${DATABASE_URL:-}
       GATEWAY_FAIL_CLOSED: ${GATEWAY_FAIL_CLOSED:-true}
-      SCOPEGATE_FAIL_CLOSED_ON_AUDIT_ERROR: ${SCOPEGATE_FAIL_CLOSED_ON_AUDIT_ERROR:-true}
-      RUST_LOG: ${RUST_LOG:-info}
-      # Real upstream wiring passthrough (optional; configure a reachable MCP upstream)
-      GATEWAY_MCP_MODE: ${GATEWAY_MCP_MODE:-http}
-      GATEWAY_MCP_DEFAULT_UPSTREAM: ${GATEWAY_MCP_DEFAULT_UPSTREAM:-}
-      GATEWAY_MCP_UPSTREAM_ID: ${GATEWAY_MCP_UPSTREAM_ID:-}
+      GATEWAY_DRY_RUN: ${GATEWAY_DRY_RUN:-false}
+      GATEWAY_AUDIT_ALGORITHM: ${GATEWAY_AUDIT_ALGORITHM:-fnv}
+      GATEWAY_ENABLE_BROKER_INJECTION: ${GATEWAY_ENABLE_BROKER_INJECTION:-true}
+      GATEWAY_PERSIST_AUDIT_EVENTS: ${GATEWAY_PERSIST_AUDIT_EVENTS:-true}
+      GATEWAY_SYNC_REVOCATIONS_FROM_STORE: ${GATEWAY_SYNC_REVOCATIONS_FROM_STORE:-false}
+      GATEWAY_USE_APPROVAL_STORE: ${GATEWAY_USE_APPROVAL_STORE:-true}
+      GATEWAY_ENABLE_RATE_LIMIT_STATE: ${GATEWAY_ENABLE_RATE_LIMIT_STATE:-true}
+      GATEWAY_CEDAR_POLICY: ${GATEWAY_CEDAR_POLICY:-}
+      GATEWAY_CEDAR_POLICY_PATH: ${GATEWAY_CEDAR_POLICY_PATH:-}
+      GATEWAY_BISCUIT_ROOT_PUBLIC_KEY: ${GATEWAY_BISCUIT_ROOT_PUBLIC_KEY:-}
       GATEWAY_MCP_UPSTREAM_URL: ${GATEWAY_MCP_UPSTREAM_URL:-}
       GATEWAY_MCP_UPSTREAM_CMD: ${GATEWAY_MCP_UPSTREAM_CMD:-}
       GATEWAY_MCP_UPSTREAM_ARGS: ${GATEWAY_MCP_UPSTREAM_ARGS:-}
-      # Optional runtime hooks / limits
-      GATEWAY_PERSIST_AUDIT_EVENTS: ${GATEWAY_PERSIST_AUDIT_EVENTS:-}
-      GATEWAY_SYNC_REVOCATIONS_FROM_STORE: ${GATEWAY_SYNC_REVOCATIONS_FROM_STORE:-}
-      GATEWAY_USE_APPROVAL_STORE: ${GATEWAY_USE_APPROVAL_STORE:-}
-      GATEWAY_ENABLE_RATE_LIMIT_STATE: ${GATEWAY_ENABLE_RATE_LIMIT_STATE:-}
-      # SCOPEGATE_ADMIN_BIND_ADDR: 0.0.0.0:8081
-      # SCOPEGATE_REDIS_URL: redis://redis:6379 (S2 events/approvals)
+      GATEWAY_MCP_UPSTREAM_ID: ${GATEWAY_MCP_UPSTREAM_ID:-}
+      GATEWAY_MCP_DEFAULT_UPSTREAM: ${GATEWAY_MCP_DEFAULT_UPSTREAM:-}
+      RUST_LOG: ${RUST_LOG:-info}
     volumes:
-      - ../scopegate.toml.example:/app/scopegate.toml:ro
-      - gateway-data:/data # SQLite/WAL persistence for default DB path
+      - ../docker/scopegate.toml:/app/scopegate.toml:ro
+      - gateway-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
     healthcheck:
-      # /healthz is implemented in current gateway HTTP server; treat as best-effort probe during startup/partial wiring.
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/healthz || exit 1"]
+      test: ["CMD", "/usr/local/bin/scopegate-gateway", "--healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dashboard
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+        VITE_STREAM_PATH: ${VITE_STREAM_PATH:-/v1/stream}
+        VITE_API_TIMEOUT_MS: ${VITE_API_TIMEOUT_MS:-10000}
+    image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.1.0}
+    ports:
+      - "${DASHBOARD_HOST_PORT:-3000}:8080"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=101,gid=101
+      - /var/cache/nginx:rw,noexec,nosuid,size=64m,uid=101,gid=101,mode=755
+      - /var/run:rw,noexec,nosuid,size=16m,uid=101,gid=101,mode=755
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["s2"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-scopegate}
+      POSTGRES_USER: ${POSTGRES_USER:-scopegate}
+      # Required in real deployments: export a strong POSTGRES_PASSWORD.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scopegate}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-scopegate} -d $${POSTGRES_DB:-scopegate}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Reserved for S2 event streams / shared approvals. The current gateway
+  # uses in-process events, so Redis is not required by the default profile.
+  redis:
+    image: redis:7-alpine
+    profiles: ["s2"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
-      start_period: 15s
     restart: unless-stopped
-
-  dashboard:
-    # Dev scaffold: runs Vite against mounted dashboard source. Connects to
-    # gateway API via VITE_API_BASE_URL (default: http://gateway:8080) with
-    # mock fallback when the gateway is unreachable.
-    image: node:20-alpine
-    container_name: scopegate-dashboard
-    working_dir: /app
-    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0 --port 3000"]
-    ports:
-      - "3000:3000"
-    environment:
-      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://gateway:8080}
-    volumes:
-      - ../dashboard:/app
-      - dashboard-node-modules:/app/node_modules
-    depends_on:
-      gateway:
-        condition: service_started
-    restart: unless-stopped
-
-  # --- S2 profile placeholders (enable when multi-node/HA work begins) ---
-  # postgres:
-  #   image: postgres:16-alpine
-  #   environment:
-  #     POSTGRES_DB: scopegate
-  #     POSTGRES_USER: scopegate
-  #     POSTGRES_PASSWORD: change-me
-  #   volumes:
-  #     - postgres-data:/var/lib/postgresql/data
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U scopegate -d scopegate"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 5
-  #
-  # redis:
-  #   image: redis:7-alpine
-  #   command: ["redis-server", "--appendonly", "yes"]
-  #   volumes:
-  #     - redis-data:/data
-  #   healthcheck:
-  #     test: ["CMD", "redis-cli", "ping"]
-  #     interval: 10s
-  #     timeout: 3s
-  #     retries: 5
 
 volumes:
   gateway-data:
-  dashboard-node-modules:
-  # postgres-data:
-  # redis-data:
+  postgres-data:
+  redis-data:

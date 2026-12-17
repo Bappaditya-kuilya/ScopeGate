@@ -1,7 +1,9 @@
 //! Gateway binary entrypoint.
 
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gateway::{config, mcp, server, state::AppState};
 use store::{BackendKind, InMemoryStore, PostgresStore, SqliteStore, Store, StoreConfig};
@@ -17,6 +19,78 @@ fn sqlite_database_url_or_default(configured: Option<&str>) -> String {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("sqlite://scopegate.db")
         .to_string()
+}
+
+/// Redact the password in a database URL for logging (`scheme://user:pass@host`
+/// becomes `scheme://user:REDACTED@host`). URLs without credentials are returned
+/// unchanged. Startup logs must never contain database passwords.
+fn redact_url_password(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let rest = &url[scheme_end + 3..];
+    let Some(at) = rest.find('@') else {
+        return url.to_string();
+    };
+    match rest[..at].find(':') {
+        Some(colon) => format!(
+            "{}://{}:REDACTED@{}",
+            &url[..scheme_end],
+            &rest[..colon],
+            &rest[at + 1..]
+        ),
+        None => url.to_string(),
+    }
+}
+
+fn healthcheck_requested(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter()
+        .any(|a| a == "--healthcheck" || a == "healthcheck")
+}
+
+fn healthcheck_socket_addr_from(raw: Option<&str>) -> SocketAddr {
+    let default = SocketAddr::from((Ipv4Addr::LOCALHOST, 8080));
+    let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+        return default;
+    };
+    match raw.trim().parse::<SocketAddr>() {
+        Ok(addr) if addr.ip().is_unspecified() => {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port()))
+        }
+        Ok(addr) => addr,
+        Err(_) => default,
+    }
+}
+
+fn healthcheck_socket_addr() -> SocketAddr {
+    let raw = std::env::var("GATEWAY_ADDR")
+        .ok()
+        .or_else(|| std::env::var("SCOPEGATE_BIND_ADDR").ok());
+    healthcheck_socket_addr_from(raw.as_deref())
+}
+
+fn healthcheck_status_ok(status_line: &str) -> bool {
+    status_line
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|code| code == "200")
+}
+
+fn run_healthcheck() -> anyhow::Result<()> {
+    let addr = healthcheck_socket_addr();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut buf = vec![0u8; 1024];
+    let n = stream.read(&mut buf)?;
+    let response = String::from_utf8_lossy(&buf[..n]);
+    let status_line = response.lines().next().unwrap_or_default();
+    if healthcheck_status_ok(status_line) {
+        Ok(())
+    } else {
+        anyhow::bail!("gateway healthcheck failed: {status_line}")
+    }
 }
 
 /// Configure the tracing subscriber. MCP stdio traffic stays on stdout, so all
@@ -42,6 +116,9 @@ fn init_tracing() {
 }
 
 fn main() -> anyhow::Result<()> {
+    if healthcheck_requested(std::env::args()) {
+        return run_healthcheck();
+    }
     // Keep MCP stdio stdout clean for protocol traffic.
     init_tracing();
     tokio::runtime::Builder::new_multi_thread()
@@ -146,7 +223,7 @@ async fn async_main() -> anyhow::Result<()> {
                 pg.health_check().await.map_err(|e| {
                     anyhow::anyhow!("postgres store health check failed (fail-closed): {e}")
                 })?;
-                tracing::info!(database_url = %db_url, "using postgres durable store");
+                tracing::info!(database_url = %redact_url_password(&db_url), "using postgres durable store");
                 Arc::new(pg)
             }
             config::StoreSelection::SqliteWal => {
@@ -167,7 +244,7 @@ async fn async_main() -> anyhow::Result<()> {
                 sqlite.health_check().await.map_err(|e| {
                     anyhow::anyhow!("sqlite store health check failed (fail-closed): {e}")
                 })?;
-                tracing::info!(database_url = %db_url, "using sqlite durable store");
+                tracing::info!(database_url = %redact_url_password(&db_url), "using sqlite durable store");
                 Arc::new(sqlite)
             }
             config::StoreSelection::InMemory => Arc::new(InMemoryStore::default()),
@@ -227,7 +304,10 @@ async fn async_main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{sqlite_database_url_or_default, stdio_mode_requested};
+    use super::{
+        healthcheck_socket_addr_from, healthcheck_status_ok, redact_url_password,
+        sqlite_database_url_or_default, stdio_mode_requested,
+    };
 
     #[test]
     fn stdio_mode_requested_accepts_flag_and_subcommand() {
@@ -264,5 +344,52 @@ mod tests {
             sqlite_database_url_or_default(Some("sqlite://./.scopegate/s1.db")),
             "sqlite://./.scopegate/s1.db"
         );
+    }
+
+    #[test]
+    fn healthcheck_address_normalizes_unspecified_bind_to_loopback() {
+        assert_eq!(
+            healthcheck_socket_addr_from(Some("0.0.0.0:8080")).to_string(),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            healthcheck_socket_addr_from(Some("127.0.0.1:9090")).to_string(),
+            "127.0.0.1:9090"
+        );
+        assert_eq!(
+            healthcheck_socket_addr_from(Some("invalid")).to_string(),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            healthcheck_socket_addr_from(None).to_string(),
+            "127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn redact_url_password_strips_credentials_and_preserves_plain_urls() {
+        assert_eq!(
+            redact_url_password("postgres://scopegate:s3cret@postgres:5432/scopegate"),
+            "postgres://scopegate:REDACTED@postgres:5432/scopegate"
+        );
+        assert_eq!(
+            redact_url_password("postgres://postgres:5432/scopegate"),
+            "postgres://postgres:5432/scopegate"
+        );
+        assert_eq!(
+            redact_url_password("sqlite:///data/scopegate.db?mode=rwc"),
+            "sqlite:///data/scopegate.db?mode=rwc"
+        );
+        assert_eq!(
+            redact_url_password("postgres://scopegate@postgres:5432/scopegate"),
+            "postgres://scopegate@postgres:5432/scopegate"
+        );
+    }
+
+    #[test]
+    fn healthcheck_status_requires_http_200() {
+        assert!(healthcheck_status_ok("HTTP/1.1 200 OK"));
+        assert!(!healthcheck_status_ok("HTTP/1.1 503 Service Unavailable"));
+        assert!(!healthcheck_status_ok(""));
     }
 }
