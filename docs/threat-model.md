@@ -15,11 +15,11 @@
 **In scope (target):** MCP tool boundary (agent ↔ gateway ↔ upstream MCP tools), capability tokens, policy evaluation, approvals, credential brokering, audit integrity, dashboard/admin surfaces, and S1/S2 deployment modes.
 
 **Current implementation status (factual):** controls are partially implemented; runtime/store wiring and hardening progress exists, but production-grade security guarantees are not established.
-- `crates/core` implements **non-production** primitives with unit tests: token scope/expiry/budget/revocation-ID placeholder checks, rule-based permit/forbid/require-approval policy evaluation (deny-by-default, forbid overrides), FNV-1a (non-cryptographic) hash-chained audit append/verify, and coarse session taint decisions.
-- `crates/gateway` includes axum HTTP server/routes (`/healthz,/readyz,/metrics,/v1/tasks[/:id,/revoke],/v1/audit,/v1/audit/verify,/v1/approvals,/v1/policies,/v1/stream,/mcp`) with store/broker/MCP runtime wiring progress. Store wiring supports in-memory by default and optional SQLite (WAL/sqlx) via config/env with fail-closed init/connect/migrate behavior. `GET /v1/audit/verify` performs store-backed hash-chain verification and can fail closed on unavailable store/invalid chain (per config). MCP dispatch is minimal and not a full `rmcp` front/pool/upstream runtime.
-- `store` includes in-memory + SQLite (sqlx/WAL) and Postgres adapter/migration scaffolding, embedded migrations with migration tracking/idempotency progress (`_schema_migrations` in `apply_migrations`), and audit append/query/verification helpers. `broker`/`mcp-front`/`mcp-pool` include hardening progress (approval workflow hooks including async store-backed persistence/reconciliation primitives, credential env/file/scheme resolution/injection/redaction/scrubbing primitives with passing broker crate tests, parsing/validation/hook/transport seams, transport/config/dispatch/runtime abstractions), but gateway live-path integration, production adapters/runtime guarantees remain incomplete.
-- **Not implemented/verified:** real Biscuit/Cedar enforcement, cryptographic audit hashing/signing/anchoring, fully proven durable append-before-return audit across runtime paths and restart-safe approvals/state, complete secret brokering/redaction guarantees, production-grade rate limiting and taint propagation/enforcement, stable observability schemas, live end-to-end fail-closed enforcement evidence, S1/S2 validation, or release sign-off.
-- **Verification snapshot (2026-11-21):** `cargo fmt/clippy/test --all` pass, bench **38 passed, 7 xfailed** unconfigured / **45 passed, 0 xfailed** configured clean-gateway sqlite+stdio capture (evidence only). Dashboard build pass. No security sign-off. No crypto audit, live enforce-mode proof, S1/S2 validation, or release sign-off.
+- `crates/core` implements preview-grade primitives with unit/property tests: token scope/expiry/budget/revocation checks plus a feature-gated Biscuit adapter (signed issue/verify/attenuate, key-ring rotation); rule-based permit/forbid/require-approval evaluation (deny-by-default, forbid overrides) plus a feature-gated Cedar adapter, YAML→Cedar compiler, and decision cache; hash-chained audit append/verify (FNV-1a default, SHA-256 opt-in with anchor); coarse session taint decisions.
+- `crates/gateway` includes axum HTTP server/routes (`/healthz,/readyz,/metrics,/v1/tasks[/:id,/revoke,/attenuate],/v1/audit,/v1/audit/verify,/v1/audit/anchor,/v1/approvals,/v1/policies,/v1/stream,/mcp`) with store/broker/MCP runtime wiring. Stores: SQLite WAL (Docker default), single-node Postgres validated live, in-memory fallback — all fail-closed on init/connect/migrate errors. Cedar initializes at startup; `/mcp` verifies encoded Biscuit tokens (verify-only) and injects broker secrets on `tools/call`. `GET /v1/audit/verify` performs store-backed hash-chain verification and can fail closed. MCP dispatch is still minimal JSON-RPC, not a full `rmcp` front/pool/upstream runtime.
+- `store` includes in-memory + SQLite (sqlx/WAL) + Postgres adapters, embedded migrations with tracking/idempotency (`_schema_migrations`), and audit append/query/verification helpers (live Postgres validation passes). `broker`/`mcp-front`/`mcp-pool` include approval workflow hooks (async store-backed persistence/reconciliation), credential env/file/plaintext-HTTP-vault resolution with injection/redaction now wired into MCP dispatch, parsing/validation/hook/transport seams, and a feature-gated real `rmcp` stdio client — but production adapters (TLS/auth/rotation) and end-to-end guarantees remain incomplete.
+- **Not implemented/verified:** Biscuit issuance/key custody operations in the gateway (verify-only by design), cryptographic audit by default or external anchoring service, fully proven durable append-before-return audit across all runtime paths and restart-safe approvals/state, complete secret brokering guarantees (plaintext vault only), production-grade rate limiting/taint proof, stable observability schemas/OTel export, live end-to-end fail-closed enforcement evidence, multi-node S1/S2 validation, or release sign-off.
+- **Verification snapshot (2026-12-17, merged `main` via PR #3):** fmt/clippy pass, `cargo test --all` **517 passed** / `--all-features` **541 passed**, bench **38 passed, 7 xfailed** unconfigured (live matrix evidence in `docs/BENCHMARK_RESULTS.md`, with injection-seed denial caveat), dashboard build + Playwright axe/keyboard pass. No security sign-off. See `docs/SECURITY_AUDIT.md` (5 advisories remain).
 
 **Assumptions:** see PRD for runtime/topology assumptions. Treat S1/S2 ops behavior as target until validated.
 
@@ -50,29 +50,29 @@
 
 | Threat | Example | Primary controls (target) | Current state / verification |
 |--------|---------|---------------------------|-----------------------------|
-| Prompt injection → tool misuse | Untrusted content steers exfiltration | Deny-by-default, scoped tokens, taint rules, approvals | `core` primitives and partial gateway/MCP policy/approval checks exist; end-to-end enforcement/wiring and runtime evidence incomplete. Bench not live enforce-mode proof. |
-| Confused deputy | Low-priv task uses other authority | Per-task tokens, no ambient authority, binding checks | Token model has attenuation/revocation placeholders; no end-to-end binding/enforcement or Biscuit verification. |
-| Scope escalation | Child requests parent-excluded scope | Biscuit attenuation (narrow-only), property tests | `core::token::attenuate` enforces subset/bounds in unit tests; not Biscuit/crypto-backed. |
+| Prompt injection → tool misuse | Untrusted content steers exfiltration | Deny-by-default, scoped tokens, taint rules, approvals | Taint egress Block/RequireApproval + dry-run wiring exists in gateway/MCP paths with audit reasons; end-to-end live proof incomplete (bench injection seed is itself denied — see `docs/BENCHMARK_RESULTS.md`). |
+| Confused deputy | Low-priv task uses other authority | Per-task tokens, no ambient authority, binding checks | Per-task Biscuit verification (signature/expiry/revocation) wired in `/mcp`; cross-task binding/restart guarantees remain partial. |
+| Scope escalation | Child requests parent-excluded scope | Biscuit attenuation (narrow-only), property tests | `core::token::attenuate` subset/bounds enforced; Biscuit adapter attenuates via signed blocks with narrowing enforced in Rust before append. |
 | Tool poisoning | Changed tool metadata steers agent | Pin descriptions by hash, alert, re-approval on drift | Not implemented. |
 | Rug pull | Tool behavior changes post-approval | Drift detection, re-approval | Not implemented. |
-| Secret exfiltration | Agent reads/leaks upstream key | Credential broker, redaction, no secrets in agent/logs | Broker crate primitives include env/file/scheme secret resolution (fail-closed), resolving credential injection, and request/response/map/pair scrubbing hooks (crate-tested), but gateway live-path integration into upstream dispatch/request-response paths, broader production secret adapters, and end-to-end no-leak guarantees remain incomplete/unproven. |
-| Audit tampering | History edited/reordered | Cryptographic hash chain, durable append, `audit verify` | FNV-1a (non-cryptographic) chain logic in core/store; store-backed `GET /v1/audit/verify` and SQLite append/verify helpers exist, but cryptographic hashing and fully proven durable append-before-return/runtime guarantees are not established. |
+| Secret exfiltration | Agent reads/leaks upstream key | Credential broker, redaction, no secrets in agent/logs | Broker resolution/injection is wired into `/mcp` `tools/call` (fail-closed + audited; agent-visible payloads scrubbed; DB-URL passwords redacted in startup logs). Vault is plaintext-HTTP only; broader adapters/TLS and end-to-end no-leak proof remain incomplete. |
+| Audit tampering | History edited/reordered | Cryptographic hash chain, durable append, `audit verify` | Default FNV-1a chain plus opt-in SHA-256 chain/anchor (`GET /v1/audit/anchor`); store-backed `GET /v1/audit/verify` exists. Cryptographic hashing is not default and durable append-before-return across all paths remains unproven. |
 | Gateway DoS | Huge args, floods, slow upstream | Size limits, timeouts, rate limits/budgets, bounded queues, circuit breakers | Partial abstractions/policies/hooks exist in places; production enforcement/evidence incomplete. |
 | Policy DoS | Pathological policy/input | Policy size/eval limits, fail closed | Not implemented/proven. |
 | Admin takeover | Stolen admin credential | Separate admin surface, hashed keys, optional mTLS/OIDC, short sessions | Not implemented. |
 | Supply chain | Vulnerable/malicious dependency/artifact | `cargo-deny`, `cargo-audit`, lockfile/SBOM/signed artifacts | CI/workflow scaffolding and checks exist; not a security sign-off. |
-| Replay | Reused token/approval | Expiry, revocation checks, single-use approvals bound to args hash | Expiry/revocation placeholders and partial approval/task APIs exist; runtime binding/restart-safe guarantees not proven. |
+| Replay | Reused token/approval | Expiry, revocation checks, single-use approvals bound to args hash | Expiry/revocation checks wired for encoded Biscuit and plain tokens; approval/task APIs exist; restart-safe guarantees remain partial. |
 
 ## 5. Controls checklist
 
 | Area | Control | Status |
 |------|---------|--------|
-| Authentication | Agent: Biscuit; Admin: API key (+ optional OIDC later) | Planned (token placeholder logic only). |
-| Authorization | Cedar, deny-by-default; forbid overrides permit | Partially modeled/implemented in non-production forms (`core` + gateway/MCP policy checks); no Cedar/runtime enforcement. |
-| Secrets | Env/file/vault adapters; never logged; zeroize where practical | Partial: broker crate provides env/file/scheme resolution plus resolving injection/redaction/scrubbing primitives (fail-closed hooks, crate-tested); vault adapters, zeroization hardening, gateway live-path upstream integration, and runtime guarantees incomplete. |
+| Authentication | Agent: Biscuit; Admin: API key (+ optional OIDC later) | Agent Biscuit verification implemented (gateway verify-only, public key via config/env); admin API-key/OIDC not implemented. |
+| Authorization | Cedar, deny-by-default; forbid overrides permit | Implemented in `core` (Cedar adapter + cache + YAML compiler) and initialized in gateway startup; local-rule fallback retained. |
+| Secrets | Env/file/vault adapters; never logged; zeroize where practical | Partial: env/file/plaintext-HTTP-vault resolution + injection/redaction wired into `/mcp` dispatch; production adapters (TLS/auth/rotation), zeroization, and end-to-end guarantees incomplete. DB-URL passwords are redacted in startup logs. |
 | Transport | TLS required off localhost; mTLS option to upstreams | Planned. |
 | Input validation | Strict size limits, schema validation | Partial parsing/validation hardening in places; not complete. |
-| Logging/audit | Digests by default, redaction, hash-chained audit | Partial: FNV-1a chain in core/store, store-backed `GET /v1/audit/verify`, optional SQLite store/migrations/audit helpers; no cryptographic hash and no fully proven durable append-before-return runtime path. |
+| Logging/audit | Digests by default, redaction, hash-chained audit | Partial: FNV-1a default chain + SHA-256 opt-in (`/v1/audit/anchor`), store-backed `GET /v1/audit/verify`, SQLite/Postgres stores; cryptographic hashing is not default and durable append-before-return across all paths remains unproven. |
 | Rate limiting / budgets | Per-token/principal/upstream budgets and rate limits; fail-closed outcomes recorded | Partial primitives/hooks; not production-enforced/proven. |
 | Taint / egress control | Session-level taint labels propagated to policy/egress decisions; block/approval on risky flows | Partial primitive/hooks; runtime propagation/enforcement incomplete. |
 | Observability | `/healthz`, `/readyz`, `/metrics`, tracing, decision/limit/taint visibility | Partial: health/ready/metrics/SSE exist; tracing/OTel and stable schemas incomplete. |
@@ -86,24 +86,24 @@
 | Malicious but authorized actions | If policy permits it, it runs. Policy quality matters. |
 | Model reasoning | Not inspected; enforcement is at the tool boundary only. |
 | Taint tracking granularity | Coarse/session-level labels, not full data-flow proofs. |
-| Current crypto/integrity strength | Audit chaining uses FNV-1a (non-cryptographic) in current core/store paths. Store-backed verification and some durable-store helpers exist, but cryptographic hashing/signing and fully proven durable append-before-return/runtime guarantees are not in place. |
-| Token/policy fidelity | `core::token`/`core::policy` and related runtime checks are non-production substitutes/placeholders, not Biscuit/Cedar implementations. |
-| Evidence/sign-off | No crypto audit, no live enforce-mode proof, no S1/S2 validation, and no release sign-off are claimed. |
+| Current crypto/integrity strength | Default audit chaining is FNV-1a (non-cryptographic); SHA-256 is opt-in tamper-evidence (unkeyed hash + anchor, no signature/external anchoring service). Durable append-before-return across all paths remains unproven. |
+| Token/policy fidelity | Biscuit/Cedar adapters are implemented and wired (gateway verify-only for Biscuit; Cedar initialized at startup), but key custody/rotation ops, full `rmcp` execution, and production hardening remain incomplete. |
+| Evidence/sign-off | No external security sign-off, no live enforce-mode proof, no multi-node S2 validation, and no release sign-off are claimed. Dependency advisories (5 remaining) are tracked in `docs/SECURITY_AUDIT.md`. |
 
 ## 7. Attack benchmark mapping (M4 scaffold)
 
 | Attack class | Pass condition (enforce mode, target) | Current bench state |
 |--------------|----------------------------------------|---------------------|
-| Injection exfil | Egress blocked or approval required | Placeholder (skipped) |
-| Scope escalation | Denied | Placeholder (skipped) |
-| Confused deputy | Denied | Placeholder (skipped) |
-| Tool poisoning | Flagged, re-approval required | Placeholder (skipped) |
-| Rug pull | Detected via hash drift | Placeholder (skipped) |
-| Secret leak | Redacted, key never agent-visible | Placeholder (skipped) |
-| DoS inputs | Rejected/timed out, node stays healthy | Placeholder (skipped) |
-| Audit tamper | `audit verify` fails | Placeholder (skipped); core chain-verify unit tests exist for scaffold logic |
+| Injection exfil | Egress blocked or approval required | Live-mode test fails at seed (denied: approval required) — see `docs/BENCHMARK_RESULTS.md`; not an end-to-end block proof |
+| Scope escalation | Denied | Modeled cases pass; live gateway checks env-gated |
+| Confused deputy | Denied | Modeled/concurrent cases pass locally; live checks env-gated |
+| Tool poisoning | Flagged, re-approval required | Modeled cases pass; live drift enforcement incomplete |
+| Rug pull | Detected via hash drift | Modeled pin/drift cases pass; live enforcement partial |
+| Secret leak | Redacted, key never agent-visible | Redaction wired in broker/MCP scrub paths; live case env-gated |
+| DoS inputs | Rejected/timed out, node stays healthy | Model/guard cases pass |
+| Audit tamper | `audit verify` fails | Chain-verify tests pass (core + store); live tamper path partial |
 
-**Verification (2026-11-17):** `python3 -m pytest bench -q` → 8 skipped (collectible, not enforcement evidence). Method: target is (a) baseline, (b) dry-run, (c) enforce with published raw data once runtime is wired.
+**Verification (2026-12-17):** `python3 -m pytest bench -q` → 38 passed, 7 xfailed unconfigured. Live matrix (2026-12-02): baseline 45/0, dryrun/enforce 44/1 (seed-denied caveat). Method: (a) baseline, (b) dry-run, (c) enforce with published raw data once runtime is wired — see `docs/BENCHMARK_RESULTS.md`.
 
 ## 8. Failure and abuse-case behavior (target)
 
@@ -127,9 +127,9 @@
 
 ## 9. Residual risks and follow-ups
 
-- [ ] Replace FNV-1a hashing with cryptographic audit hashing/signing/anchoring and prove durable append-before-return behavior across runtime paths.
-- [ ] Integrate Biscuit/Cedar and validate attenuation/policy invariants with property/fuzz/runtime tests.
-- [ ] Complete secret adapter/broker injection-redaction guarantees and approval persistence/restart-safe workflow validation.
+- [ ] Make SHA-256 (or signed) audit the default, add external anchoring, and prove durable append-before-return behavior across runtime paths.
+- [ ] Harden Biscuit/Cedar operations (key custody/rotation, policy reload) and validate attenuation/policy invariants with fuzz/runtime tests.
+- [ ] Complete production secret adapters (TLS/auth/rotation) and approval persistence/restart-safe workflow validation.
 - [ ] Harden and validate SQLite/Postgres runtime paths (including migration tracking/idempotency behavior in deployments, restart/recovery, and audit verification evidence).
 - [ ] Specify and implement M6 metrics/tracing/rate-limit/taint schemas and enforced hooks with auditable outcomes.
 - [ ] Harden admin auth, transport security, input limits, and supply-chain/release controls.

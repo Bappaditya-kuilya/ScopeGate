@@ -2,13 +2,13 @@
 
 > Operational skeleton aligned to current scaffold state and PRD intent. **Iteration:** M0/M6/M7/M8 prep loop (2026-11-17).
 > **Important:** many interfaces/behaviors below are **planned** (not implemented). Default safety intent is **fail closed** on audit store/policy/token errors.
-> **Blockers:** real deps/integrations and runtime wiring remain incomplete; do not claim operational readiness. Current verified baseline (2026-11-21): fmt/clippy/test-all pass, bench 38p/7xf unconfigured / 45p/0x configured clean-gateway sqlite+stdio capture (evidence only), dashboard build pass (capture reproducible evidence/logs for each run). Gateway supports optional SQLite store wiring via config/env (`[gateway].store_backend`/`database_url`, `GATEWAY_STORE_BACKEND`/`GATEWAY_STORE_URL`/`DATABASE_URL` etc., default in-memory) with fail-closed init/connect/migrate errors. Implemented HTTP surfaces include ops, tasks (list/create/get/revoke), approvals (list/get/create/resolve), audit query/verify, policies, stream, and MCP dispatch (limited methods/tools); behavior depends on store/runtime wiring and remains not production-proven.
+> **Blockers:** do not claim operational readiness. Current verified baseline (merged `main`, 2026-12-17, PR #3): fmt/clippy pass, `cargo test --all` 517 passed / `--all-features` 541 passed, bench 38p/7xf unconfigured (live matrix evidence in `docs/BENCHMARK_RESULTS.md`), dashboard build + Playwright axe/keyboard pass, Docker/Compose stacks healthy including single-node Postgres. Gateway supports SQLite (Docker default) and Postgres stores via config/env (`[gateway].store_backend`/`database_url`, `GATEWAY_STORE_BACKEND`/`GATEWAY_DATABASE_URL` etc.) with fail-closed init/connect/migrate errors. Implemented HTTP surfaces include ops, tasks (list/create/get/revoke/attenuate), approvals (list/get/create/resolve), audit query/verify/anchor, policies, stream, and MCP dispatch (limited methods/tools; broker injection wired); behavior depends on store/runtime wiring and remains preview-grade — see `docs/SECURITY_AUDIT.md` (5 advisories remain) and `docs/STATUS.md`.
 
 ## 1. Service overview
 
 - **Service:** ScopeGate (least-privilege MCP gateway for AI agents)
 - **Primary interfaces (planned):** MCP endpoint (`/mcp`), Admin API (`/v1/*`), Ops (`/healthz`, `/readyz`, `/metrics`)
-- **Current runtime reality:** Rust crates with partial runtime wiring. `gateway` includes an axum HTTP server/binary with ops/admin/MCP-dispatch routes and in-memory store wiring by default; optional SQLite (WAL/sqlx) store wiring is supported via config/env with fail-closed init/connect/migrate errors. Task/approval/audit/policy/stream handlers are wired to store/lifecycle components in part, but enforcement remains incomplete (no real Biscuit/Cedar/`rmcp` full runtime, limited broker/secret live-path integration despite broker primitives, no production secret adapters/guarantees, durable append-before-return/runtime guarantees not fully proven end-to-end, limited MCP tool execution). Do not treat as production-operable.
+- **Current runtime reality:** Rust gateway with wired lifecycle enforcement on key paths: encoded-Biscuit verification (verify-only), Cedar engine + decision cache initialized at startup (local-rule fallback), taint/rate hooks, approvals, broker secret injection into upstream `tools/call`, redaction, and audit append/verify. Stores: SQLite WAL (Docker default) and single-node Postgres validated; in-memory fallback for bare binaries. Still preview-grade: `/mcp` is minimal JSON-RPC dispatch (not a full `rmcp` front), vault is plaintext-HTTP only, durable append-before-return is not proven across all paths. Do not treat as production-operable.
 - **Key dependencies (target):** store, events, upstream MCP servers, secret sources
   - **S1:** SQLite WAL + in-process events (single node)
   - **S2:** Postgres + Redis streams (N stateless nodes, HA)
@@ -30,12 +30,12 @@
 - **Events:** Redis streams for approvals/SSE/live propagation.
 - **Topology:** N nodes behind LB; hot path should avoid DB for token verify + cached policy decisions.
 - **State:** no sticky sessions required by target design; hydrate taint/session snapshots from store on miss (TBD).
-- **Current state:** placeholders in compose/config/docs only; **not implemented/validated**.
+- **Current state:** Postgres adapter + migrations validated single-node live (`scripts/validate_postgres.sh` passes; Compose `--profile s2` gateway boots against Postgres healthy). Redis/multi-node HA semantics are **not implemented** (Redis service is reserved for S2 streams; gateway events remain in-process).
 
 ### 2.3 Docker / compose (skeleton/prep)
 
-- **Files:** `docker/compose.yml`, `docker/Dockerfile.gateway`
-- **Compose behavior (current):** gateway builds via cargo in image (with fallback placeholder artifact if build/target unavailable in snapshot) and mounts `scopegate.toml.example`; dashboard runs Vite dev scaffold. Postgres/Redis services are commented S2 placeholders.
+- **Files:** `docker/compose.yml`, `docker/Dockerfile.gateway` (distroless), `docker/Dockerfile.dashboard` (nginx-unprivileged), `docker/scopegate.toml` (secure-by-default template)
+- **Compose behavior (current):** gateway image builds the real release binary (`cargo build --locked --release -p gateway`, build fails if the binary is missing — no placeholder) and runs non-root on distroless with a built-in `--healthcheck`; dashboard serves the static Vite build via nginx. Postgres/Redis run only under `--profile s2`. Verified healthy 2026-12-17 (default + S2 stacks).
 - **Config/secrets:** mount config read-only; inject secrets via env/file/vault adapter refs when implemented (never commit raw secrets).
 - **Ports:** gateway exposed on `8080`, dashboard on `3000`.
 - **Bring-up:** `docker compose -f docker/compose.yml up --build`
@@ -229,14 +229,14 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 
 - **Versioning (planned):** SemVer (e.g. `v0.1.0` initial tag).
 - **Release gates (planned):** CI green, benchmark passes, fresh-machine compose test, security/audit checks clean.
-- **Current CI:** `.github/workflows/rust-ci.yml` runs fmt, clippy (`-D warnings`), tests; `cargo-audit`/`cargo-deny` are non-failing placeholders if tools are absent.
-- **Verification note (2026-11-17):** current verified baseline is fmt pass / clippy pass / tests pass, bench 38 passed / 7 xfailed, dashboard build pass. Use `scripts/check_rust_toolchain.sh` (and `CHECK_RUST_RUN=1` when appropriate) to capture reproducible CI-parity evidence.
+- **Current CI:** `.github/workflows/rust-ci.yml` runs fmt, clippy (`-D warnings`), tests (default + all-features); `cargo-audit`/`cargo-deny` steps are best-effort (`continue-on-error`, skipped if tools absent) — run them locally per `docs/SECURITY_AUDIT.md` (advisories currently fail by design). Scaffold checks run bench baseline, dashboard build, and SDK typechecks.
+- **Verification note (2026-12-17):** fmt pass / clippy pass / tests 517 default + 541 all-features pass, bench 38p/7xf unconfigured, dashboard build + Playwright pass. Use `scripts/check_rust_toolchain.sh` (and `CHECK_RUST_RUN=1` when appropriate) to capture reproducible CI-parity evidence.
 - **E2E/scripts:** `./e2e/demo_flow.sh` and `scripts/*` run real cargo/gateway/bench-oriented steps where possible and capture logs; failures may still occur due to incomplete runtime behavior/integrations.
 
 ## 9. Known gaps (operational)
 
-- Gateway HTTP/admin/MCP-dispatch routes exist, but enforcement is partial: no real Biscuit/Cedar/`rmcp` full runtime, limited upstream execution/pool/front wiring, limited broker/secret live-path integration (broker crate primitives exist; no production adapters/guarantees), and durability/append-before-return guarantees not fully proven (optional SQLite store wiring and store-backed `GET /v1/audit/verify` exist).
-- No S1/S2 runtime validation, backup/restore drills, alerting, or on-call/escalation process finalized.
+- Gateway HTTP/admin/MCP-dispatch routes exist with wired enforcement on key paths (Biscuit verify, Cedar, taint, approvals, broker injection), but full `rmcp` front/pool upstream execution, production secret adapters (TLS/auth/rotation), and durability/append-before-return guarantees across all paths remain unproven. Single-node Postgres is validated; multi-node S2 is not.
+- S1 validation is partial (evidence artifacts exist; no sign-off bundle); S2 backup/restore drills are documented scaffolds in `crates/store/migrations/README.md`, not executed drills. No alerting or on-call/escalation process finalized.
 - Config/policy schemas and runtime loaders are not finalized/validated; observability/rate-limit/taint controls need hardening and evidence.
 
 ## 10. References

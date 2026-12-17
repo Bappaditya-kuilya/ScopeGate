@@ -1,16 +1,12 @@
-# ScopeGate (S1 preview)
+# ScopeGate
 
-Least-privilege MCP gateway for AI agents (Rust workspace). **Preview, not production-ready; no security/release sign-off.**
+Least-privilege MCP gateway for AI agents (Rust workspace). **S1 preview core merged to `main` (PR #3); not production-ready and no security/release sign-off.** The `v0.1.0` tag and published release artifacts are still pending — see [`docs/RELEASE.md`](docs/RELEASE.md).
 
-> **Verification (current source, 2026-11-21):** `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all` **green**. Bench: **38 passed, 7 xfailed** unconfigured; configured clean-gateway sqlite+stdio capture **45 passed, 0 xfailed** (`phase3a-t6-live-bench-20261121T170500Z`, evidence only). Dashboard `npm run build` and SDK checks (`py_compile`, `tsc --noEmit`) **green**. Not sign-off.
+> **Verification (merged `main`, 2026-12-17):** `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings` **green**; `cargo test --all` **517 passed** and `cargo test --all --all-features` **541 passed** (CI green on PR #3). Bench baseline **38 passed, 7 xfailed** unconfigured; live matrix evidence (baseline 45/0, dryrun/enforce 44/1 with the injection seed denied at the policy gate) in [`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md) — evidence only, not an enforced-block claim. Dashboard `npm run build` **green**; Playwright axe WCAG 2.1 AA + keyboard tests **pass** locally. Docker images build; default Compose stack and `--profile s2` (gateway+Postgres) stacks verified healthy.
 >
-> **CLI (2026-11-26):** `crates/cli` adds `scopegatectl` (one-shot commands + ratatui TUI); `cargo test -p scopegate-ctl` **13 passed** (including a render assertion), `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` **green**. Smoke-tested against the local sqlite demo gateway. Preview client, not a sign-off surface.
+> **Security gate:** `cargo audit` reports **5 remaining vulnerabilities** (patched `serde_json`/`url`/yanked crates in this cycle) — reachability and upgrade plan in [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md). `cargo deny` licenses/bans/sources pass. Do not treat this preview as production-ready.
 >
-> **Captured sqlite+stdio S1 proof:** [`e2e/logs/proof-s1-source-20261120T194149Z/`](e2e/logs/proof-s1-source-20261120T194149Z/) (`sqlite_wal`, stdio upstream demo; manifest `scopegate.e2e_evidence_manifest.v1`, commit `2e16912`). Shows managed runtime/API flow evidence including MCP allow, deny (fail-closed), approval pending-deny → approved-allow, and `/v1/audit/verify` (`ok:true`, `checked_events:14` in captured probe). Not S1/S2 validation or sign-off.
->
-> **Captured sqlite+stdio restart evidence:** [`e2e/logs/proof-s1-source-restart-20261120T201236Z/`](e2e/logs/proof-s1-source-restart-20261120T201236Z/) (same sqlite_wal DB/config): pre-restart S1 flow + post-restart audit verify/continuity and task-state continuity captured. [`e2e/logs/smoke-scripts-restart-evidence/`](e2e/logs/smoke-scripts-restart-evidence/) provides additional two-phase restart smoke. Runtime endpoint evidence only; **not** full restart/durability/prod proof.
->
-> **Evidence index:** [`e2e/FINAL_S1_EVIDENCE.md`](e2e/FINAL_S1_EVIDENCE.md).
+> **Historical evidence:** captured sqlite+stdio proof/restart artifacts under [`e2e/logs/`](e2e/logs/) (index: [`e2e/FINAL_S1_EVIDENCE.md`](e2e/FINAL_S1_EVIDENCE.md)). Runtime endpoint evidence only; not S1/S2 validation or sign-off.
 
 ## Architecture at a glance
 
@@ -42,19 +38,19 @@ flowchart LR
 flowchart LR
     Client["CLI / SDK / Dashboard"] --> GW["gateway (axum :8080)"]
     GW --> R["/v1/* admin API"]
-    GW --> M["/mcp minimal JSON-RPC"]
+    GW --> M["/mcp dispatch + broker injection"]
     GW --> E["/v1/stream SSE"]
     R --> L["lifecycle.rs (8 stages)"]
-    M --> G["fail-closed gates"]
+    M --> G["fail-closed gates<br/>Biscuit verify · Cedar · taint · approvals"]
     L --> Core["core primitives<br/>token / policy / taint / audit / rate"]
     G --> Core
-    G --> Br["broker<br/>approvals + secrets"]
+    G --> Br["broker<br/>approvals + secret injection/redaction"]
     G --> Pool["mcp-pool<br/>stdio / http / rmcp seams"]
     L --> ST[("Store trait")]
     G --> ST
-    ST --> Mem[("in-memory (default)")]
-    ST --> Sqlite[("SQLite WAL (optional)")]
-    ST --> Pg[("Postgres (scaffold)")]
+    ST --> Mem[("in-memory")]
+    ST --> Sqlite[("SQLite WAL (Docker default)")]
+    ST --> Pg[("Postgres (single-node validated)")]
 ```
 
 **Target request lifecycle** — audit is appended before the result returns (`docs/architecture.md:83-95`); that guarantee is not proven end-to-end across all runtime paths (`docs/STATUS.md:30-35`):
@@ -90,9 +86,10 @@ sequenceDiagram
 ```bash
 # 1) Baseline checks
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all
-python3 -m pytest bench -q              # 38 passed, 7 xfailed unconfigured; 45 passed, 0 xfailed on configured clean-gateway capture
+cargo test --all --all-features
+python3 -m pytest bench -q              # 38 passed, 7 xfailed unconfigured (see docs/BENCHMARK_RESULTS.md)
 python3 -m py_compile sdk/python/src/scopegate_sdk/__init__.py
 cd dashboard && npm ci && npm run build && cd ..
 
@@ -107,9 +104,14 @@ curl -s http://127.0.0.1:8080/metrics | head
 
 # 4) MCP stdio mode (preview)
 # GATEWAY_CONFIG=./scopegate.toml.example cargo run -p gateway -- --stdio
+
+# 5) Docker (production-style images; see docs/QUICKSTART.md + docs/RELEASE.md)
+docker compose -f docker/compose.yml up --build
+# gateway → http://localhost:8080, dashboard → http://localhost:3000
+# S2 profile (gateway + Postgres): add --profile s2 and set GATEWAY_STORE_BACKEND=postgres + GATEWAY_DATABASE_URL + POSTGRES_PASSWORD
 ```
 
-Config/examples: `scopegate.toml.example`, `policies/examples/`. Dashboard: `VITE_API_BASE_URL=http://127.0.0.1:8080` (`dashboard/.env.example`), `npm run dev` (live API/SSE with fallback). SDKs: `sdk/python`, `sdk/ts` (preview HTTP/MCP clients).
+Config/examples: `scopegate.toml.example` (local demo), `docker/scopegate.toml` (production image, secure-by-default), `policies/examples/`. Dashboard: `VITE_API_BASE_URL=http://127.0.0.1:8080` (`dashboard/.env.example`), `npm run dev` (live API/SSE with fallback). SDKs: `sdk/python`, `sdk/ts` (preview HTTP/MCP clients). Full walkthrough: [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
 
 ## Operator CLI — `scopegatectl`
 
@@ -149,23 +151,27 @@ Typical artifacts: `evidence-manifest.json` / `manifest.json`, API/MCP request-r
 
 ## Status snapshot (preview)
 
-- **Workspace:** `crates/{core,gateway,mcp-front,mcp-pool,broker,store,cli}`. Axum gateway exposes ops/admin/MCP-dispatch routes (`/healthz`, `/readyz`, `/metrics`, `/v1/tasks*`, `/v1/approvals*`, `/v1/audit*`, `/v1/policies`, `/v1/stream`, `/mcp`) with fail-closed intent on key paths; not full `rmcp`/end-to-end upstream runtime.
-- **Store:** in-memory default; optional SQLite (WAL/sqlx) wiring with store-backed audit verification (`/v1/audit/verify`) in part. Captured sqlite+stdio proof/restart artifacts exist; durable end-to-end guarantees unproven.
-- **Bench/SDKs/dashboard:** 38p/7xf unconfigured baseline, 45p/0x configured clean-gateway capture (evidence only); dashboard build + Python/TS static checks pass; clients/UI target evolving preview surfaces.
+- **Workspace:** `crates/{core,gateway,mcp-front,mcp-pool,broker,store,cli}`. Axum gateway exposes ops/admin/MCP-dispatch routes (`/healthz`, `/readyz`, `/metrics`, `/v1/tasks*` incl. `/:id/attenuate`, `/v1/approvals*`, `/v1/audit*` incl. `/anchor`, `/v1/policies`, `/v1/stream`, `/mcp`) with fail-closed behavior on key paths; `/mcp` dispatch is minimal JSON-RPC (not a full `rmcp` server front), with Biscuit verification, Cedar policy (initialized at startup + decision cache), taint checks, approvals, and broker secret injection wired in.
+- **Store:** SQLite WAL is the Docker default (URL needs `?mode=rwc` to create); Postgres adapter validated single-node (migrations, audit chain, restart continuity via `scripts/validate_postgres.sh`); in-memory remains the bare-binary fallback. Durable append-before-return across *all* paths is still not proven end-to-end.
+- **Bench/SDKs/dashboard:** 38p/7xf unconfigured baseline; live matrix evidence in [`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md) (enforce mode denies at the policy gate; injection seed-denial caveat documented). Dashboard (Hiregram Dark Prestige + glass components + SVG icons) builds and passes Playwright axe/keyboard checks locally. SDK static checks pass in CI.
 - **Operator CLI:** `crates/cli` (`scopegatectl`) provides one-shot inspection/approval commands and a btop/abtop-style TUI over the v1 API; client only, no gateway enforcement logic.
-- **Source of truth:** [`docs/STATUS.md`](docs/STATUS.md), [`docs/architecture.md`](docs/architecture.md), [`docs/RELEASE_READINESS.md`](docs/RELEASE_READINESS.md).
+- **Source of truth:** [`docs/STATUS.md`](docs/STATUS.md), [`docs/architecture.md`](docs/architecture.md), [`docs/RELEASE.md`](docs/RELEASE.md), [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md).
 
 ## Remaining gaps & limitations
 
-- **No sign-off / production readiness:** no security hardening sign-off, no complete S1/S2 runtime validation, no live authoritative enforce-mode proof, no hosted demo/release artifacts.
-- **Durability/restart not proven:** captured restart evidence is a persistence signal only; restart-safe approvals/state/revocation/budgets, append-before-return audit across all runtime paths, recovery semantics, and production store behavior remain unverified.
-- **Capability gaps (current source):** unresolved xfails/gaps include untrusted tool-output taint propagation to egress enforcement, concurrent cross-task isolation in live MCP handling, manifest/schema pinning/drift detection/re-approval, and agent-visible secret redaction/boundary enforcement.
-- **Incomplete runtime/security integrations:** real Biscuit verification/attenuation, Cedar policy engine/YAML compile-load, full `rmcp` front↔pool↔upstream execution, production secret broker/adapters/injection-redaction guarantees, cryptographic/durable audit across all paths, Postgres/Redis S2 path, hardened ops/observability/rate-limit/budget/taint enforcement.
+- **No sign-off / production readiness:** no security sign-off, no hosted demo, no published `v0.1.0` tag/release artifacts yet (tag on `main` after this merge; see [`docs/RELEASE.md`](docs/RELEASE.md)). `cargo audit` still reports 5 vulnerabilities — see [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) for reachability (`libsqlite3-sys` via `sqlx` 0.8 and `curve25519-dalek` via Biscuit are the reachable ones; `rmcp`/`rsa` are not in the default gateway binary).
+- **Durability/restart not fully proven:** captured restart evidence is a persistence signal only; restart-safe approvals/state across all scenarios, append-before-return audit across all runtime paths, and production store behavior remain unverified end-to-end.
+- **Capability gaps (current source):** taint propagation, cross-task isolation, tool pinning/drift, and secret redaction are wired with tests, but live end-to-end enforcement proof is incomplete (see bench caveat above); manifest/schema pinning and approval workflows remain preview-grade.
+- **Incomplete runtime/security integrations:** Biscuit verification/attenuation and Cedar evaluation are wired (gateway is verify-only; key custody/rotation ops are out of scope), but full `rmcp` front↔pool↔upstream execution/streamable HTTP, production vault/KMS adapters with TLS/auth/rotation (current vault resolver is plaintext HTTP), cryptographic audit by default (FNV unless `audit_algorithm=sha256`), multi-node Postgres/Redis S2/HA and load sign-off, and OTel export remain incomplete.
 - **Non-goals (preview):** not an agent framework/LLM planner, not prompt-injection classification, not upstream MCP hosting, not multi-tenant SaaS/billing, not OS sandbox replacement, not broad non-MCP protocol support.
 
 ## Documentation
 
 - [`docs/STATUS.md`](docs/STATUS.md) — implementation & verification snapshot
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — 5-minute quickstart (local + Docker)
+- [`docs/RELEASE.md`](docs/RELEASE.md) — v0.1.0 release plan, artifacts, tag strategy
+- [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — dependency audit + reachability (5 remaining advisories)
+- [`docs/BENCHMARK_RESULTS.md`](docs/BENCHMARK_RESULTS.md) — bench/load evidence snapshots (not sign-off)
 - [`docs/architecture.md`](docs/architecture.md) — component mapping & gaps
 - [`docs/runbook.md`](docs/runbook.md) — ops/evidence notes (preview)
 - [`crates/cli/README.md`](crates/cli/README.md) — `scopegatectl` CLI/TUI usage
