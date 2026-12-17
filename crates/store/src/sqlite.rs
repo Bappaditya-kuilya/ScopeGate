@@ -273,7 +273,7 @@ impl Store for SqliteStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(-1); // -1 = no limit in sqlite
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }
@@ -436,7 +436,7 @@ impl Store for SqliteStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(-1);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }
@@ -674,7 +674,7 @@ impl Store for SqliteStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(-1);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.revoked {
                 q = q.bind(if v { 1_i64 } else { 0_i64 });
             }
@@ -886,7 +886,7 @@ impl Store for SqliteStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(-1);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.target_kind {
                 q = q.bind(v);
             }
@@ -1035,7 +1035,7 @@ impl Store for SqliteStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(-1);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }

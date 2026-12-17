@@ -358,7 +358,7 @@ pub async fn apply_migrations(backend: BackendKind, database_url: &str) -> Store
                     // migration scripts contain several statements, so run each one inside
                     // the same explicit transaction to keep the migration atomic.
                     for stmt in split_sql_statements(m.sql) {
-                        if let Err(e) = conn.execute(stmt.as_str()).await {
+                        if let Err(e) = conn.execute(sqlx::AssertSqlSafe(stmt.as_str())).await {
                             let _ = conn.execute("ROLLBACK").await;
                             return Err(crate::durable::map_durable_error(
                                 &format!("postgres migrate {}", m.name),

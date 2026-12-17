@@ -6,7 +6,7 @@
 
 - `feat/prd-m0-m4` merged to `main` as PR #3 (merge commit `ba22938`); all CI checks green (rust, bench, dashboard, sdk). One CI-only fix landed with it: quote-free Rust CI step name (YAML `: ` parse error).
 - Production preparation on `main`: distroless gateway image, nginx-unprivileged dashboard image, production Compose (default + `--profile s2`), security audit (`docs/SECURITY_AUDIT.md`), benchmark evidence (`docs/BENCHMARK_RESULTS.md`), quickstart/release docs.
-- `v0.1.0` tag/release not yet created (tag on `main` per `docs/RELEASE.md`).
+- Tag `v0.1.0` created on the snapshot; published release artifacts pending (see `docs/RELEASE.md`). Active development continues on `develop` (fast-forwarded to this snapshot, branch-protected alongside `main`).
 
 ## Branch update — 2026-12-17 (`feat/prd-m0-m4`, production preparation)
 
@@ -59,4 +59,4 @@
 - **Bench/evidence:** unconfigured 38p/7x; configured clean-capture 45p/0x evidence-only (`phase3a-t6-live-bench-20261121T170500Z`). 4 capability + 3 live-gateway integration tests env-gated in unconfigured runs; pass configured. No enforce-mode/live release bundle.
 - **Durability/audit:** append-before-return/crypto audit guarantees across all runtime paths/scenarios unproven. Rate/budget snapshot caveats remain (full-snapshot-per-dirty-persist, global snapshot, config-drift as-is). Restart-safe proof across all scenarios incomplete.
 - **S2/HA/load:** single-node Postgres validated (`scripts/validate_postgres.sh` passes live); multi-node HA/Redis streams and load sign-off not implemented. Load baseline recorded in `docs/BENCHMARK_RESULTS.md` (end-to-end HTTP, G3 target not met by that measurement).
-- **Security/release:** no Biscuit/Cedar/full rmcp/secret broker hardening sign-off; `cargo audit` retains 5 advisories (see `docs/SECURITY_AUDIT.md`); no published v0.1.0 artifacts/checksums yet (tag on `main` pending per `docs/RELEASE.md`).
+- **Security/release:** no Biscuit/Cedar/full rmcp/secret broker hardening sign-off; `cargo audit` retains 3 advisories after the `sqlx` 0.9 upgrade (see `docs/SECURITY_AUDIT.md`); tag `v0.1.0` exists, published artifacts/checksums pending.
