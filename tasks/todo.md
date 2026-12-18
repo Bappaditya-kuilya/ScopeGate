@@ -98,11 +98,21 @@
   - **Acceptance criteria:** parity tests pass; drill artifacts captured; rollback path verified.
   - **Verification:** Postgres-backed `cargo test`/drill scripts; evidence manifest.
   - **Dependencies:** D, external Postgres env. **Files:** `crates/store/*`, `scripts/*`, `e2e/*`, docs. **Scope:** L.
-- [ ] T14 Redis streams/shared state/HA/degraded-mode
-  - **Description:** Implement/validate shared approvals/audit/events and HA/degraded-mode behavior with Redis streams.
-  - **Acceptance criteria:** multi-node/shared-state tests or drills pass; degraded-mode fail-closed/observable.
+- [x] T14a Shared-store cross-node rate-limit merge + approval eviction (no Redis)
+  - **Description:** Snapshot merge-on-load/persist over shared Postgres store (sequential-exact, concurrent bounded undercount accepted risk); rehydration evicts stale local pending approvals resolved in store.
+  - **Acceptance criteria:** two-node/one-store tests pass (cross-node visibility at limit, stale persist cannot regress); fail-closed preserved.
+  - **Verification:** `cargo test -p core -p gateway`; docs caveats in runbook/RELEASE_READINESS.
+  - **Dependencies:** T13. **Files:** `crates/core/src/rate_limit.rs`, `crates/gateway/src/state.rs`, docs. **Scope:** M.
+- [ ] T14b Redis pub/sub SSE fan-out (observability only)
+  - **Description:** Optional Redis-backed event fan-out so dashboards on other nodes see SSE events; opt-in env, local fallback when Redis down/unset. Not enforcement sharing.
+  - **Acceptance criteria:** env-gated two-bus test (emit A → receive B, no echo); kill-Redis local SSE continues.
+  - **Verification:** `cargo test -p gateway` env-gated; docker redis locally.
+  - **Dependencies:** T14a, external Redis env. **Files:** `crates/gateway/*`, `docker/compose.yml`. **Scope:** M.
+- [ ] T14c Atomic counters / HA / degraded-mode design
+  - **Description:** Needs design: atomic cross-node rate counters, approval-eviction protocol, concurrent audit-tail contention, HA failover, designed degraded mode (today: fail-closed startup/503 only).
+  - **Acceptance criteria:** design doc + drills; degraded mode fail-closed/observable.
   - **Verification:** env-gated integration/drill artifacts.
-  - **Dependencies:** T13, external Redis env. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** XL (break up when started).
+  - **Dependencies:** T14a/T14b. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** L/XL.
 - [ ] T15 Load/failure drills and operational evidence
   - **Description:** Run load/failure/restart drills; capture SLO/latency/error/audit continuity evidence.
   - **Acceptance criteria:** drill manifests with pass/fail criteria and outcomes.

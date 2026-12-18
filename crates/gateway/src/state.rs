@@ -780,6 +780,13 @@ impl AppState {
             })
             .await
             .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
+        // Terminal records (for evicting stale local pending entries below);
+        // ApprovalQueue has no remove/delete API, so eviction uses `resolve`
+        // to a terminal status, which drops the entry from `pending()`.
+        let all = store
+            .list_approvals(ApprovalQuery::default())
+            .await
+            .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
         let mut restored = 0usize;
         let mut approvals = self.approvals.lock().expect("approvals lock");
         for rec in pending {
@@ -805,6 +812,31 @@ impl AppState {
                     ));
                 }
             }
+        }
+        // Evict stale local pending entries the store no longer has as Pending.
+        for rec in &all {
+            if rec.status == StoreApprovalStatus::Pending {
+                continue;
+            }
+            let is_local_pending = approvals
+                .get(&rec.id)
+                .is_some_and(|r| r.status == broker::ApprovalStatus::Pending);
+            if !is_local_pending {
+                continue;
+            }
+            let local_status = match rec.status {
+                StoreApprovalStatus::Approved => broker::ApprovalStatus::Approved,
+                StoreApprovalStatus::Denied | StoreApprovalStatus::Expired => {
+                    broker::ApprovalStatus::Denied
+                }
+                StoreApprovalStatus::Pending => continue,
+            };
+            approvals.resolve(&rec.id, local_status, 0).map_err(|e| {
+                format!(
+                    "approval rehydration eviction failed for {} (fail-closed): {e:?}",
+                    rec.id
+                )
+            })?;
         }
         Ok(restored)
     }
@@ -850,7 +882,11 @@ impl AppState {
         let Some(tracker) = rt.as_mut() else {
             return Ok(false);
         };
-        tracker.restore_snapshot(snapshot);
+        // Merge (not replace) so two nodes sharing one store keep each other's
+        // increments; on first load the tracker is empty and merge == replace.
+        // Sequential sharing is exact; truly concurrent increments from a stale
+        // base can undercount by at most the concurrent delta (accepted risk).
+        tracker.merge_snapshot(snapshot);
         self.rate_limit_snapshot_dirty
             .store(false, Ordering::Relaxed);
         Ok(true)
@@ -862,6 +898,10 @@ impl AppState {
     /// Accepted risk: each dirty persist upserts one full global snapshot row (no per-token delta,
     /// checkpoint, or batching) and is not integrity-signed. Batching would defer a durable write
     /// past the fail-closed response, so overhead is bounded to one row write per dirty request.
+    /// The stored row is loaded and max-merged with the local snapshot before writing, so
+    /// sequential cross-node sharing is exact and a stale node cannot regress stored counts;
+    /// truly concurrent increments from a stale base can undercount by at most the concurrent
+    /// delta (accepted risk, errs toward max).
     pub async fn persist_rate_limit_snapshot_to_store(&self) -> Result<bool, String> {
         if !self.config.runtime_hooks.enable_rate_limit_state
             || !self.config.runtime_hooks.persist_rate_limit_state
@@ -873,14 +913,45 @@ impl AppState {
         let Some(store) = self.store.clone() else {
             return Ok(false);
         };
-        let snapshot_json = {
+        let local_snapshot = {
             let rt = self.rate_tracker.lock().expect("rate tracker lock");
             let Some(tracker) = rt.as_ref() else {
                 return Ok(false);
             };
-            serde_json::to_string(&tracker.snapshot())
-                .map_err(|e| format!("rate limit snapshot serialize failed (fail-closed): {e}"))?
+            tracker.snapshot()
         };
+        // Merge local into the stored snapshot (stored base + local max-merge)
+        // instead of blindly overwriting, so a stale node cannot regress
+        // counts another node already persisted. Load/deserialize/version
+        // failures fail closed like the load path; never overwrite blindly.
+        // Sequential sharing is exact via merge; truly concurrent increments
+        // from a stale base can undercount by at most the concurrent delta.
+        let merged_snapshot = match store
+            .load_rate_limit_snapshot()
+            .await
+            .map_err(|e| format!("rate limit snapshot load failed (fail-closed): {e}"))?
+        {
+            Some(rec) => {
+                let stored: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+                    serde_json::from_str(&rec.snapshot_json).map_err(|e| {
+                        format!("rate limit snapshot deserialize failed (fail-closed): {e}")
+                    })?;
+                let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+                if stored.version > supported {
+                    return Err(format!(
+                        "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                        stored.version
+                    ));
+                }
+                let mut base = InMemoryRateLimitTracker::default();
+                base.restore_snapshot(stored);
+                base.merge_snapshot(local_snapshot);
+                base.snapshot()
+            }
+            None => local_snapshot,
+        };
+        let snapshot_json = serde_json::to_string(&merged_snapshot)
+            .map_err(|e| format!("rate limit snapshot serialize failed (fail-closed): {e}"))?;
         let updated_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis().to_string())
@@ -1793,6 +1864,152 @@ for line in sys.stdin:
             out3.error,
             Some(crate::lifecycle::GatewayError::BudgetOrRateLimited(_))
         ));
+    }
+
+    fn rate_limited_state(store: Arc<dyn Store>) -> AppState {
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config = state.config.clone().with_rules(vec![Rule::exact(
+            "agent",
+            "tool.invoke",
+            "tool",
+            PolicyDecision::Permit,
+        )]);
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = true;
+        state.config.rate_limits.per_token_call_limit = Some(2);
+        state
+    }
+
+    #[tokio::test]
+    async fn rate_limit_cross_node_visibility_via_merge() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let node_a = rate_limited_state(store.clone());
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let (out_a1, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(out_a1.allowed, "node A first call: {:?}", out_a1.error);
+
+        let node_b = rate_limited_state(store.clone());
+        node_b.prepare_runtime_hooks().await.unwrap();
+        let (out_b1, _) = node_b.handle_and_persist_audit(&base_req()).await;
+        assert!(out_b1.allowed, "node B call: {:?}", out_b1.error);
+
+        // A re-prepares: merge must surface B's increment (count 2), so the
+        // next A call is denied at per_token_call_limit=2.
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let count = {
+            let g = node_a.rate_tracker.lock().expect("rate tracker lock");
+            g.as_ref()
+                .expect("tracker present")
+                .token_total_calls(&base_req().token.revocation_id.0)
+        };
+        assert_eq!(count, 2, "node A must see node B's consumed call");
+        let (out_a2, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(!out_a2.allowed, "third cross-node call must be denied");
+        assert!(matches!(
+            out_a2.error,
+            Some(crate::lifecycle::GatewayError::BudgetOrRateLimited(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn rate_limit_stale_persist_does_not_regress_stored_counts() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let node_a = rate_limited_state(store.clone());
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let (out_a1, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(out_a1.allowed);
+
+        let node_b = rate_limited_state(store.clone());
+        node_b.prepare_runtime_hooks().await.unwrap();
+        let (out_b1, _) = node_b.handle_and_persist_audit(&base_req()).await;
+        assert!(out_b1.allowed, "node B call advances stored count to 2");
+
+        // Stale node A (local count still 1) persists without re-loading;
+        // merge-on-persist must not regress the stored count from 2 to 1.
+        assert!(node_a.persist_rate_limit_snapshot_to_store().await.unwrap());
+        let rec = store
+            .load_rate_limit_snapshot()
+            .await
+            .unwrap()
+            .expect("snapshot persisted");
+        let stored: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+            serde_json::from_str(&rec.snapshot_json).unwrap();
+        assert_eq!(
+            stored.tokens[&base_req().token.revocation_id.0].total_calls,
+            2,
+            "stale persist must not decrease stored count"
+        );
+    }
+
+    #[tokio::test]
+    async fn rehydrate_evicts_local_pending_resolved_in_store() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-evict".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-evict",
+                store::ApprovalStatus::Approved,
+                Some("resolver".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-evict".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-evict")
+                .map(|r| r.status),
+            Some(ApprovalStatus::Pending)
+        );
+
+        let restored = state
+            .rehydrate_pending_approvals_from_store()
+            .await
+            .unwrap();
+        assert_eq!(restored, 0);
+        assert_eq!(
+            state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-evict")
+                .map(|r| r.status),
+            Some(ApprovalStatus::Approved),
+            "store-terminal approval must evict the stale local pending entry"
+        );
     }
 
     #[tokio::test]
