@@ -93,7 +93,7 @@
 - [x] No fake full-rmcp/broker/Biscuit/Cedar completion claims (doc honesty sweeps in T11/T12)
 
 ### Phase 3C: S2 / HA / drills (external-gated)
-- [ ] T13 Postgres parity + migration/backup/restore/rollback drills
+- [x] T13 Postgres parity + migration/backup/restore/rollback drills
   - **Description:** Validate Postgres store parity, migration up/down/backup/restore/rollback with captured evidence.
   - **Acceptance criteria:** parity tests pass; drill artifacts captured; rollback path verified.
   - **Verification:** Postgres-backed `cargo test`/drill scripts; evidence manifest.

@@ -222,7 +222,7 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 
 - **Policy rollback:** redeploy previous artifact and/or roll back active policy version (when implemented).
 - **S1 backups:** consistent snapshot/copy of SQLite DB + WAL; verify restore and audit-chain verification on restored data.
-- **S2 backups:** Postgres backups/PITR per platform policy; include schema/version compatibility checks.
+- **S2 backups:** Postgres backups/PITR per platform policy; include schema/version compatibility checks. The backup/restore/rollback drill is scripted in `scripts/postgres_backup_restore_drill.sh`; executed proof is pending a captured run.
 - **Restore verification:** health/readiness, audit verify, and minimal policy/approval smoke flow before reopening traffic.
 
 ## 8. Release operations / CI notes
@@ -236,7 +236,7 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 ## 9. Known gaps (operational)
 
 - Gateway HTTP/admin/MCP-dispatch routes exist with wired enforcement on key paths (Biscuit verify, Cedar, taint, approvals, broker injection), but full `rmcp` front/pool upstream execution, production secret adapters (auth/secret rotation; vault `https://` is supported), and durability/append-before-return guarantees across all paths remain unproven. Single-node Postgres is validated; multi-node S2 is not.
-- S1 validation is partial (evidence artifacts exist; no sign-off bundle); S2 backup/restore drills are documented scaffolds in `crates/store/migrations/README.md`, not executed drills. No alerting or on-call/escalation process finalized.
+- S1 validation is partial (evidence artifacts exist; no sign-off bundle); S2 backup/restore drill is scripted in `scripts/postgres_backup_restore_drill.sh` (see also `crates/store/migrations/README.md`); executed proof pending a captured run. No alerting or on-call/escalation process finalized.
 - Config/policy schemas and runtime loaders are not finalized/validated; observability/rate-limit/taint controls need hardening and evidence.
 - **Accepted risk — mutation/audit non-atomic:** task revoke / approval resolve / policy upsert commit the mutation before the audit append; an append failure with `fail_closed=true` returns 503 without rolling back the mutation, while `fail_closed=false` falls through to success. Detect with `GET /v1/audit/verify`.
 

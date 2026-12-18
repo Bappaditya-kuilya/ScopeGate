@@ -1,0 +1,137 @@
+[postgres_backup_restore_drill] no SCOPEGATE_PG_URL set; starting container scopegate-pg-drill (postgres:15-alpine) on 54334:5432.
+[postgres_backup_restore_drill] container Postgres ready.
+NOTICE:  database "scopegate_drill_src" does not exist, skipping
+[postgres_backup_restore_drill] source DB scopegate_drill_src at 127.0.0.1:54334 (SCOPEGATE_PG_URL db retargeted, password not printed).
+[postgres_backup_restore_drill] Running: cargo test -p store --all-features --test postgres_live
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running tests/postgres_live.rs (target/debug/build/store/93830ea496ab281d/out/postgres_live-93830ea496ab281d)
+
+running 10 tests
+test pg_live_connect_migrate_remigrate_audit_and_restart_continuity ... ok
+test pg_live_audit_query_filters_pagination ... ok
+test pg_live_approvals_create_get_list_resolve_and_duplicate_conflict ... ok
+test pg_live_audit_tamper_fails_verify ... ok
+test pg_live_policies_upsert_get_active_deactivates_prior ... ok
+test pg_live_rate_limit_snapshot_save_load_roundtrip ... ok
+test pg_live_revocations_record_list ... ok
+test pg_live_taint_snapshots_record_list ... ok
+test pg_live_tasks_upsert_get_list ... ok
+test pg_live_tool_pins_upsert_get ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.95s
+
+[postgres_backup_restore_drill] reseeding source DB via audit-continuity test alone.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running tests/postgres_live.rs (target/debug/build/store/93830ea496ab281d/out/postgres_live-93830ea496ab281d)
+
+running 1 test
+test pg_live_connect_migrate_remigrate_audit_and_restart_continuity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.67s
+
+[postgres_backup_restore_drill] [source] audit_events=2 _schema_migrations=3 versions=1,2,3 chain=PASS
+[postgres_backup_restore_drill] dumping scopegate_drill_src -> /tmp/opencode/scopegate_pg_backup_20261218T143014Z_45151.sql
+[postgres_backup_restore_drill] restoring dump into scratch DB scopegate_restore_check
+NOTICE:  database "scopegate_restore_check" does not exist, skipping
+SET
+SET
+SET
+SET
+SET
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+SET
+SET
+SET
+SET
+SET
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+COPY 3
+COPY 0
+COPY 2
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+[postgres_backup_restore_drill] [restored] audit_events=2 _schema_migrations=3 versions=1,2,3 chain=PASS
+[postgres_backup_restore_drill] rollback demo: dropping scopegate_restore_check and restoring same dump into scopegate_rollback_check
+SET
+SET
+SET
+SET
+SET
+ set_config 
+------------
+ 
+(1 row)
+
+SET
+SET
+SET
+SET
+SET
+SET
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+COPY 3
+COPY 0
+COPY 2
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+COPY 0
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+[postgres_backup_restore_drill] [rollback-restored] audit_events=2 _schema_migrations=3 versions=1,2,3 chain=PASS
+[postgres_backup_restore_drill] === Postgres backup/restore/rollback drill summary ===
+[postgres_backup_restore_drill] commit: 417d336
+[postgres_backup_restore_drill] timestamp_utc: 2026-12-18T14:30:16Z
+[postgres_backup_restore_drill] image: postgres:15-alpine
+[postgres_backup_restore_drill] container: scopegate-pg-drill (exec_mode=exec started_by_us=true)
+[postgres_backup_restore_drill] source_db: scopegate_drill_src restored_db: scopegate_restore_check rollback_db: scopegate_rollback_check
+[postgres_backup_restore_drill] dump_file: /tmp/opencode/scopegate_pg_backup_20261218T143014Z_45151.sql
+[postgres_backup_restore_drill] dump_sha256: 0bb64dd5c7c0d39fad12eae3abb9da1c7a2f88326ce7f30aa624e3b1ec4033aa
+[postgres_backup_restore_drill] audit_events: source=2 restored=2 rollback=2
+[postgres_backup_restore_drill] _schema_migrations: source=3 restored=3 rollback=3 versions=1,2,3
+[postgres_backup_restore_drill] audit_chain: source=PASS restored=PASS rollback=PASS
+[postgres_backup_restore_drill] result: PASS
+[postgres_backup_restore_drill] stopping container scopegate-pg-drill.

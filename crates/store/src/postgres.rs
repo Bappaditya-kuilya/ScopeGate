@@ -1261,8 +1261,8 @@ mod tests {
     async fn postgres_unconnected_ops_fail_unavailable() {
         use crate::{
             ApprovalQuery, ApprovalRecord, ApprovalStatus, AuditEvent, AuditQuery, PolicyRecord,
-            RevocationQuery, RevocationRecord, Store, TaintSnapshotQuery, TaintSnapshotRecord,
-            TaskQuery, TaskRecord,
+            RateLimitSnapshotRecord, RevocationQuery, RevocationRecord, Store, TaintSnapshotQuery,
+            TaintSnapshotRecord, TaskQuery, TaskRecord, ToolPinRecord,
         };
 
         let store = PostgresStore::new(StoreConfig {
@@ -1393,6 +1393,36 @@ mod tests {
             store
                 .list_taint_snapshots(TaintSnapshotQuery::default())
                 .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.get_tool_pin("u1", "tool").await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store
+                .upsert_tool_pin(ToolPinRecord {
+                    upstream_id: "u1".into(),
+                    tool_name: "tool".into(),
+                    descriptor_hash: "h".into(),
+                    descriptor_json: "{}".into(),
+                    first_seen_at: "now".into(),
+                    approved: false,
+                })
+                .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store
+                .save_rate_limit_snapshot(RateLimitSnapshotRecord {
+                    snapshot_json: "{}".into(),
+                    updated_at: "now".into(),
+                })
+                .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.load_rate_limit_snapshot().await,
             Err(StoreError::Unavailable(_))
         ));
     }
