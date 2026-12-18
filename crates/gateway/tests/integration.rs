@@ -277,7 +277,7 @@ async fn mcp_concurrent_requests_are_isolated_through_router() {
     let mk = |id: i64, task_id: &str, approval_id: &str| {
         let payload = json!({
             "jsonrpc":"2.0","id":id,"method":"tools/call",
-            "params":{"name":"gateway.health","task_id":task_id,"approval_id":approval_id,"principal":"anonymous"}
+            "params":{"name":"gateway.health","task_id":task_id,"approval_id":approval_id,"args_hash":"h","principal":"anonymous"}
         });
         Request::builder()
             .method("POST")

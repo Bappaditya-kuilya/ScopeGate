@@ -81,7 +81,7 @@
   - **Acceptance criteria:** scoped paths have tests/evidence; unsupported claims removed from docs.
   - **Verification:** targeted cargo tests; evidence doc.
   - **Dependencies:** T7. **Files:** `crates/core/src/audit.rs`, `crates/store/src/lib.rs`, gateway audit paths. **Scope:** M/L.
-- [~] T12 MCP/front/runtime enforcement hardening (upstream response shape fail-closed, tools/list no-fallback on upstream anomaly, error taxonomy split, mcp-pool missing-result/error fail-closed). Gaps: approval args-hash binding not enforced in MCP dispatch, no full rmcp/Biscuit/Cedar/secret-broker, limited deep result schema validation.
+- [x] T12 MCP/front/runtime enforcement hardening (upstream response shape fail-closed, tools/list no-fallback on upstream anomaly, error taxonomy split, mcp-pool missing-result/error fail-closed). Closed: approval args-hash binding enforced in MCP dispatch; tools/list unknown explicit upstream fails closed; minimal method result-shape check; pool null-result + error-first; front empty envelope fail-closed. Remaining (out of scope, documented): full rmcp/Biscuit/Cedar/secret-broker, deep schema validation.
   - **Description:** Close remaining real enforcement gaps on MCP/front path (not full rmcp rewrite): tool exposure, approval binding, error taxonomy, fail-closed on upstream anomalies where practical.
   - **Acceptance criteria:** new tests for each closed gap; no overclaim of full rmcp/Biscuit/Cedar completion.
   - **Verification:** `cargo test -p gateway -p mcp-front -p mcp-pool`.

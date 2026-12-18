@@ -3,9 +3,9 @@
 ## Overview
 Close remaining S1 evidence/durability gaps, then S2/HA, then security/release sign-off. Every claim backed by tests/artifacts; no sign-off language without evidence.
 
-## Current baseline (2026-11-21, `30bdcfc`)
+## Current baseline (2026-12-18, `develop`)
 - Green: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, dashboard build, SDK `py_compile`/`tsc --noEmit`.
-- Bench: **38p/7x** unconfigured; configured clean-gateway sqlite+stdio capture **44p/1x** (evidence-only, stale before confused-deputy live wiring). 4 capability cases now live-gated/pass-when-configured; 3 live-gateway integration tests env-gated.
+- Tests: `cargo test --all --all-features` **546 passed / 0 failed** (latest verified green snapshot on `develop`, 2026-12-18; before T12, which adds more). 3 live-gateway integration tests env-gated.
 - Proven: concurrent router isolation (20 mixed requests), MCP taint/rug-pull/secret-redaction, tool pin/drift fail-closed, rate/budget snapshot persistence with caveats, key MCP/API audit fail-closed paths.
 - Gaps: fresh configured enforce-mode/release evidence bundle; audit-failure injection/append-before-return/crypto proof across all runtime paths; durability caveats; S2 Postgres+Redis/HA/load/drills; Biscuit/Cedar/full rmcp/secret broker hardening; security sign-off; v0.1.0 artifacts/checksums.
 

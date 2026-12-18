@@ -1416,9 +1416,15 @@ impl ResponseShaper {
     }
 
     pub fn shape_upstream(mut resp: McpResponseEnvelope) -> McpResponseEnvelope {
-        // Normalize protocol-facing success envelopes for JSON-RPC/rmcp bridges.
+        // Fail closed: a completely empty upstream envelope is a dispatcher anomaly,
+        // not a JSON-RPC success with a null result.
         if resp.error.is_none() && resp.json_result.is_none() && resp.result.is_none() {
-            resp.json_result = Some(serde_json::Value::Null);
+            let err = FrontError::Dispatch("dispatch returned empty response (fail-closed)".into());
+            resp.error = Some(McpErrorBody {
+                code: err.code(),
+                message: "dispatch returned empty response (fail-closed)".into(),
+                data: None,
+            });
         }
         resp
     }
@@ -3672,14 +3678,53 @@ mod tests {
     }
 
     #[test]
-    fn shape_upstream_normalizes_empty_success_to_null_result() {
+    fn shape_upstream_fails_closed_on_empty_response() {
         let shaped = ResponseShaper::shape_upstream(McpResponseEnvelope {
             id: "n".into(),
             result: None,
             json_result: None,
             error: None,
         });
-        assert_eq!(shaped.to_json_rpc().result, Some(serde_json::Value::Null));
+        let rpc = shaped.to_json_rpc();
+        assert!(rpc.result.is_none());
+        let err = rpc.error.expect("fail-closed error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(
+            err.message,
+            "dispatch returned empty response (fail-closed)"
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    struct EmptyEnvelopeDispatcher;
+    impl UpstreamDispatcher for EmptyEnvelopeDispatcher {
+        fn dispatch(&self, _request: &DispatchRequest) -> Result<McpResponseEnvelope, FrontError> {
+            Ok(McpResponseEnvelope::default())
+        }
+    }
+
+    #[test]
+    fn empty_dispatcher_envelope_maps_to_fail_closed_error() {
+        let front = McpFront::new(
+            SkeletonParser,
+            BasicRequestValidator,
+            DefaultToolCallExtractor,
+            HeaderTokenContextProvider,
+            PlaceholderAuthenticator,
+            AllowAllPolicy,
+            CleanTaintTracker,
+            NoApprovalGate,
+            PlaceholderRouter,
+            EmptyEnvelopeDispatcher,
+        );
+        let rpc = front.accept_mapped("1|tools/call|echo|x=1").to_json_rpc();
+        assert!(rpc.result.is_none());
+        let err = rpc.error.expect("fail-closed error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(
+            err.message,
+            "dispatch returned empty response (fail-closed)"
+        );
     }
 
     #[test]

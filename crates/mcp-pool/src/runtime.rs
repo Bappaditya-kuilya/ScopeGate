@@ -278,15 +278,10 @@ mod imp {
                 }),
             };
             let resp = self.transport.lock().await.send(req).await?;
-            let payload = if let Some(r) = resp.get("result") {
+            let payload = if let Some(e) = resp.get("error").filter(|e| !e.is_null()) {
+                return Err(PoolError::DispatchFailed(e.to_string()));
+            } else if let Some(r) = resp.get("result").filter(|r| !r.is_null()) {
                 serde_json::to_string(r).unwrap_or_else(|_| r.to_string())
-            } else if let Some(e) = resp.get("error") {
-                if !e.is_null() {
-                    return Err(PoolError::DispatchFailed(e.to_string()));
-                }
-                return Err(PoolError::DispatchFailed(
-                    "upstream response missing result/error".into(),
-                ));
             } else {
                 return Err(PoolError::DispatchFailed(
                     "upstream response missing result/error".into(),
