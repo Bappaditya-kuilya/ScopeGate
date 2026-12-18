@@ -88,9 +88,9 @@
   - **Dependencies:** T7, T8. **Files:** `crates/mcp-front/*`, `crates/mcp-pool/*`, `crates/gateway/src/mcp.rs`. **Scope:** L.
 
 ### Checkpoint E — Runtime hardening
-- [ ] Snapshot/audit/crypto caveats reduced or explicitly risk-accepted with evidence
-- [ ] MCP/front enforcement gaps closed or precisely documented
-- [ ] No fake full-rmcp/broker/Biscuit/Cedar completion claims
+- [x] Snapshot/audit/crypto caveats reduced or explicitly risk-accepted with evidence (T10 version guard + accepted-risk docs; T11 scoped append-before-return injection tests + non-atomic accepted risk)
+- [x] MCP/front enforcement gaps closed or precisely documented (T12: args-hash binding, result shapes, fail-closed edges; full-rmcp/deep-schema explicitly out of scope)
+- [x] No fake full-rmcp/broker/Biscuit/Cedar completion claims (doc honesty sweeps in T11/T12)
 
 ### Phase 3C: S2 / HA / drills (external-gated)
 - [ ] T13 Postgres parity + migration/backup/restore/rollback drills
