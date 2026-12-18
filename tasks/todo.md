@@ -71,7 +71,7 @@
 - [ ] fmt/clippy/test-all, bench, dashboard build, SDK checks green
 
 ### Phase 3B: Runtime hardening (in-repo, selective)
-- [ ] T10 Rate/budget snapshot caveat reduction
+- [x] T10 Rate/budget snapshot caveat reduction
   - **Description:** Reduce highest-risk caveats: batch/debounce dirty persist or document accepted overhead; add integrity/version guard if cheap; keep config-drift behavior explicit.
   - **Acceptance criteria:** measurable reduction or explicit accepted-risk doc; no regression in fail-closed behavior; tests for restore/version/config-drift.
   - **Verification:** `cargo test -p gateway -p store`; targeted perf/smoke note.

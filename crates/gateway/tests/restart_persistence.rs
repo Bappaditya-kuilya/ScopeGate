@@ -297,9 +297,10 @@ async fn restart_caveat_config_drift_is_applied_as_is_and_enforced_by_current_li
 
 #[tokio::test]
 async fn restart_caveat_full_snapshot_global_no_integrity_signature_is_documented_behavior() {
-    // Caveat (documented, not fixed here): persistence writes a full global rate-limit snapshot on
-    // each dirty persist; there is no per-token delta/checkpoint and no integrity signature.
-    // This test proves the observable contract: snapshot is global and restores all token counters.
+    // Caveat (accepted, documented): persistence writes a full global rate-limit snapshot on each
+    // dirty persist; no per-token delta/checkpoint and no integrity signature. A version guard
+    // rejects snapshots from newer schema versions. This test proves the observable contract:
+    // the snapshot is global and restores all token counters.
     let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
 
     let mut state = AppState::fail_closed().with_store(store.clone());
@@ -346,4 +347,53 @@ async fn restart_caveat_full_snapshot_global_no_integrity_signature_is_documente
         !a2.allowed && !b2.allowed,
         "global snapshot restores all token counters"
     );
+}
+
+#[tokio::test]
+async fn restart_rejects_snapshot_from_newer_schema_version_fail_closed() {
+    let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+    store
+        .save_rate_limit_snapshot(RateLimitSnapshotRecord {
+            snapshot_json: r#"{"version":999,"tokens":{}}"#.to_string(),
+            updated_at: "0".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let mut state = AppState::fail_closed().with_store(store);
+    state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+        "agent",
+        "tool.invoke",
+        "tool",
+        PolicyDecision::Permit,
+    )]);
+    state.config.runtime_hooks.enable_rate_limit_state = true;
+    state.config.runtime_hooks.persist_rate_limit_state = true;
+
+    let err = state.prepare_runtime_hooks().await.unwrap_err();
+    assert!(err.contains("version"), "{err}");
+}
+
+#[tokio::test]
+async fn restart_accepts_legacy_snapshot_without_version() {
+    let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+    store
+        .save_rate_limit_snapshot(RateLimitSnapshotRecord {
+            snapshot_json: r#"{"tokens":{}}"#.to_string(),
+            updated_at: "0".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let mut state = AppState::fail_closed().with_store(store);
+    state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+        "agent",
+        "tool.invoke",
+        "tool",
+        PolicyDecision::Permit,
+    )]);
+    state.config.runtime_hooks.enable_rate_limit_state = true;
+    state.config.runtime_hooks.persist_rate_limit_state = true;
+
+    state.prepare_runtime_hooks().await.unwrap();
 }

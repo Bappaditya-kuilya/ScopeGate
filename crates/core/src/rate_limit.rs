@@ -46,9 +46,15 @@ pub struct RateLimitTokenSnapshot {
     pub tool_calls: HashMap<String, u32>,
 }
 
+/// Schema version for serialized tracker snapshots. Bump on breaking changes to the JSON shape.
+pub const RATE_LIMIT_SNAPSHOT_VERSION: u32 = 1;
+
 /// Serializable tracker snapshot for restart-safe persistence.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RateLimitTrackerSnapshot {
+    /// Schema version; absent on legacy snapshots and treated as 0 (accepted).
+    #[serde(default)]
+    pub version: u32,
     pub tokens: HashMap<String, RateLimitTokenSnapshot>,
 }
 
@@ -184,7 +190,10 @@ impl InMemoryRateLimitTracker {
                 },
             );
         }
-        RateLimitTrackerSnapshot { tokens }
+        RateLimitTrackerSnapshot {
+            version: RATE_LIMIT_SNAPSHOT_VERSION,
+            tokens,
+        }
     }
 
     /// Restore counter state from a persisted snapshot. Replaces existing token counters.

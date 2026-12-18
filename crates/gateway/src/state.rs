@@ -810,7 +810,10 @@ impl AppState {
     }
 
     /// Load persisted rate/budget counters into the in-memory tracker.
-    /// Fail-closed on store read/deserialize errors when persistence is enabled with a store.
+    /// Fail-closed on store read/deserialize/unsupported-version errors when persistence is enabled.
+    ///
+    /// Version guard: snapshots from a newer schema version are rejected; legacy snapshots with no
+    /// version field are accepted as version 0.
     ///
     /// Config-drift semantics: restored counters are applied as-is; current configured limits are
     /// enforced on subsequent checks. If limits changed across restart, restored counts may be
@@ -835,6 +838,13 @@ impl AppState {
             serde_json::from_str(&rec.snapshot_json).map_err(|e| {
                 format!("rate limit snapshot deserialize failed (fail-closed): {e}")
             })?;
+        let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+        if snapshot.version > supported {
+            return Err(format!(
+                "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                snapshot.version
+            ));
+        }
         self.configure_rate_limit_state();
         let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
         let Some(tracker) = rt.as_mut() else {
@@ -848,8 +858,10 @@ impl AppState {
 
     /// Persist current rate/budget counters for restart-safe recovery.
     /// Fail-closed on serialize/store errors when persistence is enabled with a store.
-    /// shortcut: writes a full global snapshot (no batching/checkpoint); callers that need lower
-    /// overhead should batch at a higher layer while preserving fail-closed semantics.
+    ///
+    /// Accepted risk: each dirty persist upserts one full global snapshot row (no per-token delta,
+    /// checkpoint, or batching) and is not integrity-signed. Batching would defer a durable write
+    /// past the fail-closed response, so overhead is bounded to one row write per dirty request.
     pub async fn persist_rate_limit_snapshot_to_store(&self) -> Result<bool, String> {
         if !self.config.runtime_hooks.enable_rate_limit_state
             || !self.config.runtime_hooks.persist_rate_limit_state
