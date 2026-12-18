@@ -31,7 +31,7 @@
 - [x] T1 Live evidence bundle: configured clean gateway bench 44p/1x, targeted 3 capability tests 3p; stateful contamination caveat captured; docs updated. Evidence: e2e/logs/phase2c-live-bench-20261121T160243Z/.
 - [x] T2 Rate/budget snapshot hardening: persist_rate_limit_state knob, dirty persist, sync API/MCP persist coverage, config-drift tests/docs.
 - [x] T3 Concurrent cross-task isolation: global AppState mutex removed; per-subsystem locks; concurrent router integration test (20 mixed requests) passes. Confused-deputy live concurrent HTTP bench test wired/env-gated (passes configured). (owner: T3/gateway+mcp crates)
-- [~] T4 Audit fail-closed/crypto proof across paths. Hardened: MCP parse-error/tools/call scrub-before-audit, tools/list allow+task-context-deny, initialize, initialized-deny, task-create/revoke, approval-resolve, policy-upsert audit append fail-closed with injection tests. Gaps: not all MCP deny branches individually injection-tested, approval-create/other API mutations have no audit append by design/ambiguity, no audit-failure e2e, crypto audit/signing unproven.
+- [~] T4 Audit fail-closed/crypto proof across paths. Hardened: MCP parse-error/tools/call scrub-before-audit, tools/list allow+task-context-deny, initialize, initialized-deny, task-create/revoke, approval-resolve, policy-upsert audit append fail-closed; injection tests now cover revoke, approval resolve, and policy upsert. Gaps: not all MCP deny branches individually injection-tested, approval-create/other API mutations have no audit append by design/ambiguity, no audit-failure e2e, crypto audit/signing unproven.
 - [x] T5 Docs/release readiness sync for checkpoint C/D snapshot. STATUS/RELEASE_READINESS/FINAL_S1_EVIDENCE/README/runbook/MIGRATION_MAP/threat-model/architecture/e2e README synced to 45p/0x configured capture; stale harness-not-wired refs removed.
 
 ## Checkpoint C status (factual snapshot, 2026-11-21, updated)
@@ -48,7 +48,7 @@
   - **Acceptance criteria:** clean-gateway/data-dir full `pytest bench -q` captured; confused-deputy passes configured; 3 live-gateway integration cases pass or precisely env-gated with reason; manifest includes commit, UTC, store backend, command, exit codes, contamination caveat.
   - **Verification:** `./scripts/run_sqlite_demo.sh` or equivalent clean data dir; `SCOPEGATE_GATEWAY_URL=... python3 -m pytest bench -q`; artifact in `e2e/logs/<ts>/`.
   - **Dependencies:** T4b committed (done). **Files:** `e2e/*`, `scripts/*`, `docs/STATUS.md`, `docs/RELEASE_READINESS.md`, `e2e/FINAL_S1_EVIDENCE.md`. **Scope:** M.
-- [x] T7 Audit-failure injection proof across runtime paths (MCP tools/list allow+task-context-deny, initialize, initialized-deny; task-create; plus T11 added revoke/approval-resolve/policy-upsert). Remaining uncovered paths listed in docs/todo.
+- [x] T7 Audit-failure injection proof across runtime paths (MCP tools/list allow+task-context-deny, initialize, initialized-deny; task-create; plus T11 revoke, approval resolve, and policy upsert). Remaining uncovered paths listed in docs/todo.
   - **Description:** Add smallest test seams/mocks to prove audit append failure fails closed on remaining important MCP deny/allow and API mutation paths; add e2e script only if feasible without invasive hooks.
   - **Acceptance criteria:** targeted injection tests cover selected uncovered paths; each tested path asserts fail-closed response + no partial side effect where applicable; uncovered paths listed in docs.
   - **Verification:** `cargo test -p gateway -p core -p store`; new tests named by path.
@@ -76,7 +76,7 @@
   - **Acceptance criteria:** measurable reduction or explicit accepted-risk doc; no regression in fail-closed behavior; tests for restore/version/config-drift.
   - **Verification:** `cargo test -p gateway -p store`; targeted perf/smoke note.
   - **Dependencies:** T8. **Files:** `crates/store/*`, `crates/gateway/src/state.rs`, migrations/docs. **Scope:** M.
-- [~] T11 Scoped append-before-return hardening (task revoke, approval resolve, policy upsert audit fail-closed; hash-chain verify test). Gaps: mutation+audit non-atomic tradeoff, no crypto signing, approval-create/other API mutations ambiguous.
+- [x] T11 Scoped append-before-return hardening (task revoke, approval resolve, policy upsert audit fail-closed; hash-chain verify test). Gaps: mutation+audit non-atomic tradeoff, no crypto signing, approval-create/other API mutations ambiguous.
   - **Description:** Prove or implement missing append-before-return/crypto audit guarantees on scoped paths; do not claim full crypto audit.
   - **Acceptance criteria:** scoped paths have tests/evidence; unsupported claims removed from docs.
   - **Verification:** targeted cargo tests; evidence doc.

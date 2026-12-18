@@ -66,3 +66,4 @@ Configuration: new repo-root `deny.toml` (explicit license allowlist, bans warn 
 - Dashboard npm dependencies were out of scope for `cargo audit`; run `npm audit` separately before any hosted demo.
 - Production vault/KMS adapters (auth, secret rotation) are not implemented; the vault resolver supports `http://` and `https://` with rustls certificate verification, redirects disabled, and fails closed on request failure, invalid URL, or untrusted certificate.
 - S2 (Postgres + Redis multi-node, HA/degraded mode) is scaffold-only and was not validated against live infrastructure here.
+- **Accepted risk — mutation/audit non-atomic:** On task revoke, approval resolve, and policy upsert, the mutation commits before the audit event is appended; the two are not atomic. With `fail_closed=true`, an append failure returns 503 but the mutation is not rolled back; with `fail_closed=false`, the request falls through to success. Detect with `GET /v1/audit/verify`.

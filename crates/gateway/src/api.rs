@@ -1491,6 +1491,7 @@ pub async fn handle_v1_policies(
         };
         match store.upsert_policy(record).await {
             Ok(p) => {
+                let hasher = audit_hasher(&state.config);
                 let audit = AuditEvent {
                     seq: 0,
                     ts: p.created_at.clone(),
@@ -1498,14 +1499,14 @@ pub async fn handle_v1_policies(
                     tool: Some("policy.upsert".to_string()),
                     decision: "upserted".to_string(),
                     reason: Some(format!("version={};active={}", p.version, p.active)),
-                    args_digest: Some(scopegate_core::audit::digest(&format!(
-                        "policy_id={};version={}",
-                        p.id, p.version
-                    ))),
-                    result_digest: Some(scopegate_core::audit::digest(&format!(
-                        "active={};id={}",
-                        p.active, p.id
-                    ))),
+                    args_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!("policy_id={};version={}", p.id, p.version),
+                    )),
+                    result_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!("active={};id={}", p.active, p.id),
+                    )),
                     prev_hash: None,
                     hash: None,
                 };

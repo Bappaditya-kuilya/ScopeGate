@@ -55,8 +55,8 @@
 | Scope escalation | Child requests parent-excluded scope | Biscuit attenuation (narrow-only), property tests | `core::token::attenuate` subset/bounds enforced; Biscuit adapter attenuates via signed blocks with narrowing enforced in Rust before append. |
 | Tool poisoning | Changed tool metadata steers agent | Pin descriptions by hash, alert, re-approval on drift | Not implemented. |
 | Rug pull | Tool behavior changes post-approval | Drift detection, re-approval | Not implemented. |
-| Secret exfiltration | Agent reads/leaks upstream key | Credential broker, redaction, no secrets in agent/logs | Broker resolution/injection is wired into `/mcp` `tools/call` (fail-closed + audited; agent-visible payloads scrubbed; DB-URL passwords redacted in startup logs). Vault is plaintext-HTTP only; broader adapters/TLS and end-to-end no-leak proof remain incomplete. |
-| Audit tampering | History edited/reordered | Cryptographic hash chain, durable append, `audit verify` | Default FNV-1a chain plus opt-in SHA-256 chain/anchor (`GET /v1/audit/anchor`); store-backed `GET /v1/audit/verify` exists. Cryptographic hashing is not default and durable append-before-return across all paths remains unproven. |
+| Secret exfiltration | Agent reads/leaks upstream key | Credential broker, redaction, no secrets in agent/logs | Broker resolution/injection is wired into `/mcp` `tools/call` (fail-closed + audited; agent-visible payloads scrubbed; DB-URL passwords redacted in startup logs). Vault supports `http://`/`https://` with rustls cert verification; broader adapters/rotation and end-to-end no-leak proof remain incomplete. |
+| Audit tampering | History edited/reordered | Cryptographic hash chain, durable append, `audit verify` | SHA-256 hash chain/anchor is the default (`GET /v1/audit/anchor`), FNV-1a opt-in legacy; store-backed `GET /v1/audit/verify` exists. Hashing is unkeyed/unsigned and durable append-before-return across all paths remains unproven. |
 | Gateway DoS | Huge args, floods, slow upstream | Size limits, timeouts, rate limits/budgets, bounded queues, circuit breakers | Partial abstractions/policies/hooks exist in places; production enforcement/evidence incomplete. |
 | Policy DoS | Pathological policy/input | Policy size/eval limits, fail closed | Not implemented/proven. |
 | Admin takeover | Stolen admin credential | Separate admin surface, hashed keys, optional mTLS/OIDC, short sessions | Not implemented. |
@@ -72,7 +72,7 @@
 | Secrets | Env/file/vault adapters; never logged; zeroize where practical | Partial: env/file/HTTP(S)-vault resolution + injection/redaction wired into `/mcp` dispatch; production adapters (auth/rotation), zeroization, and end-to-end guarantees incomplete. DB-URL passwords are redacted in startup logs. |
 | Transport | TLS required off localhost; mTLS option to upstreams | Planned. |
 | Input validation | Strict size limits, schema validation | Partial parsing/validation hardening in places; not complete. |
-| Logging/audit | Digests by default, redaction, hash-chained audit | Partial: FNV-1a default chain + SHA-256 opt-in (`/v1/audit/anchor`), store-backed `GET /v1/audit/verify`, SQLite/Postgres stores; cryptographic hashing is not default and durable append-before-return across all paths remains unproven. |
+| Logging/audit | Digests by default, redaction, hash-chained audit | Partial: SHA-256 default chain + anchor (`/v1/audit/anchor`), FNV-1a opt-in, store-backed `GET /v1/audit/verify`, SQLite/Postgres stores; hashing is unkeyed/unsigned and durable append-before-return across all paths remains unproven. |
 | Rate limiting / budgets | Per-token/principal/upstream budgets and rate limits; fail-closed outcomes recorded | Partial primitives/hooks; not production-enforced/proven. |
 | Taint / egress control | Session-level taint labels propagated to policy/egress decisions; block/approval on risky flows | Partial primitive/hooks; runtime propagation/enforcement incomplete. |
 | Observability | `/healthz`, `/readyz`, `/metrics`, tracing, decision/limit/taint visibility | Partial: health/ready/metrics/SSE exist; tracing/OTel and stable schemas incomplete. |
@@ -86,9 +86,9 @@
 | Malicious but authorized actions | If policy permits it, it runs. Policy quality matters. |
 | Model reasoning | Not inspected; enforcement is at the tool boundary only. |
 | Taint tracking granularity | Coarse/session-level labels, not full data-flow proofs. |
-| Current crypto/integrity strength | Default audit chaining is FNV-1a (non-cryptographic); SHA-256 is opt-in tamper-evidence (unkeyed hash + anchor, no signature/external anchoring service). Durable append-before-return across all paths remains unproven. |
+| Current crypto/integrity strength | Default audit chaining is SHA-256 (unkeyed tamper-evidence + anchor; no signature/external anchoring service), FNV-1a opt-in; durable append-before-return across all paths remains unproven. |
 | Token/policy fidelity | Biscuit/Cedar adapters are implemented and wired (gateway verify-only for Biscuit; Cedar initialized at startup), but key custody/rotation ops, full `rmcp` execution, and production hardening remain incomplete. |
-| Evidence/sign-off | No external security sign-off, no live enforce-mode proof, no multi-node S2 validation, and no release sign-off are claimed. Dependency advisories (5 remaining) are tracked in `docs/SECURITY_AUDIT.md`. |
+| Evidence/sign-off | No external security sign-off, no live enforce-mode proof, no multi-node S2 validation, and no release sign-off are claimed. Dependency advisories: 0 vulnerabilities, 1 allowed unmaintained `chrono` warning (tracked in `docs/SECURITY_AUDIT.md`). |
 
 ## 7. Attack benchmark mapping (M4 scaffold)
 
@@ -127,10 +127,10 @@
 
 ## 9. Residual risks and follow-ups
 
-- [ ] Make SHA-256 (or signed) audit the default, add external anchoring, and prove durable append-before-return behavior across runtime paths.
+- [ ] Add signed audit and external anchoring, and prove durable append-before-return behavior across runtime paths (SHA-256 is already the default).
 - [ ] Harden Biscuit/Cedar operations (key custody/rotation, policy reload) and validate attenuation/policy invariants with fuzz/runtime tests.
 - [ ] Complete production secret adapters (auth/secret rotation; vault `https://` is supported) and approval persistence/restart-safe workflow validation.
 - [ ] Harden and validate SQLite/Postgres runtime paths (including migration tracking/idempotency behavior in deployments, restart/recovery, and audit verification evidence).
 - [ ] Specify and implement M6 metrics/tracing/rate-limit/taint schemas and enforced hooks with auditable outcomes.
 - [ ] Harden admin auth, transport security, input limits, and supply-chain/release controls.
-- [ ] Validate S1/S2 failure semantics with live evidence (including enforce-mode benchmark artifacts) and record hardening/release sign-off when actually complete. Keep claims factual: no crypto audit, live enforce-mode proof, S1/S2 validation, or release sign-off yet.
+- [ ] Validate S1/S2 failure semantics with live evidence (including enforce-mode benchmark artifacts) and record hardening/release sign-off when actually complete. Keep claims factual: no cryptographic audit sign-off (SHA-256 default is unkeyed/unsigned), live enforce-mode proof, S1/S2 validation, or release sign-off yet.

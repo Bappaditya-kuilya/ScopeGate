@@ -8,7 +8,7 @@
 
 - **Service:** ScopeGate (least-privilege MCP gateway for AI agents)
 - **Primary interfaces (planned):** MCP endpoint (`/mcp`), Admin API (`/v1/*`), Ops (`/healthz`, `/readyz`, `/metrics`)
-- **Current runtime reality:** Rust gateway with wired lifecycle enforcement on key paths: encoded-Biscuit verification (verify-only), Cedar engine + decision cache initialized at startup (local-rule fallback), taint/rate hooks, approvals, broker secret injection into upstream `tools/call`, redaction, and audit append/verify. Stores: SQLite WAL (Docker default) and single-node Postgres validated; in-memory fallback for bare binaries. Still preview-grade: `/mcp` is minimal JSON-RPC dispatch (not a full `rmcp` front), vault is plaintext-HTTP only, durable append-before-return is not proven across all paths. Do not treat as production-operable.
+- **Current runtime reality:** Rust gateway with wired lifecycle enforcement on key paths: encoded-Biscuit verification (verify-only), Cedar engine + decision cache initialized at startup (local-rule fallback), taint/rate hooks, approvals, broker secret injection into upstream `tools/call`, redaction, and audit append/verify. Stores: SQLite WAL (Docker default) and single-node Postgres validated; in-memory fallback for bare binaries. Still preview-grade: `/mcp` is minimal JSON-RPC dispatch (not a full `rmcp` front), vault supports `http://`/`https://` with rustls cert verification, durable append-before-return is not proven across all paths. Do not treat as production-operable.
 - **Key dependencies (target):** store, events, upstream MCP servers, secret sources
   - **S1:** SQLite WAL + in-process events (single node)
   - **S2:** Postgres + Redis streams (N stateless nodes, HA)
@@ -238,6 +238,7 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 - Gateway HTTP/admin/MCP-dispatch routes exist with wired enforcement on key paths (Biscuit verify, Cedar, taint, approvals, broker injection), but full `rmcp` front/pool upstream execution, production secret adapters (auth/secret rotation; vault `https://` is supported), and durability/append-before-return guarantees across all paths remain unproven. Single-node Postgres is validated; multi-node S2 is not.
 - S1 validation is partial (evidence artifacts exist; no sign-off bundle); S2 backup/restore drills are documented scaffolds in `crates/store/migrations/README.md`, not executed drills. No alerting or on-call/escalation process finalized.
 - Config/policy schemas and runtime loaders are not finalized/validated; observability/rate-limit/taint controls need hardening and evidence.
+- **Accepted risk — mutation/audit non-atomic:** task revoke / approval resolve / policy upsert commit the mutation before the audit append; an append failure with `fail_closed=true` returns 503 without rolling back the mutation, while `fail_closed=false` falls through to success. Detect with `GET /v1/audit/verify`.
 
 ## 10. References
 
