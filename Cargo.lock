@@ -402,6 +402,7 @@ dependencies = [
  "async-trait",
  "store",
  "tokio",
+ "ureq",
 ]
 
 [[package]]
@@ -3454,6 +3455,7 @@ version = "0.23.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -4844,10 +4846,13 @@ dependencies = [
  "cookie_store",
  "log",
  "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "ureq-proto",
  "utf8-zero",
+ "webpki-roots",
 ]
 
 [[package]]

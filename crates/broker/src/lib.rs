@@ -8,8 +8,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,10 +173,12 @@ impl SecretResolver for SchemeResolvingSecretResolver {
     }
 }
 
-/// Minimal HTTP vault resolver: one `GET`, one JSON string field, plain `http://` only.
+/// HTTP vault resolver: one `GET`, one JSON string field, `http://` or
+/// `https://` (rustls, certificates verified; redirects disabled).
 ///
-/// No TLS, auth, or rotation. `https://` is rejected (fail-closed). Production
-/// vault/KMS adapters (auth, TLS, rotation) remain a gap.
+/// No auth header or rotation yet: send the vault token via the URL-configured
+/// endpoint's own auth (e.g. mTLS/reverse proxy) or env/file refs until a
+/// token-header option lands. Invalid URLs and non-2xx responses fail closed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpVaultSecretResolver {
     url_source: VaultUrlSource,
@@ -247,8 +247,8 @@ impl SecretResolver for HttpVaultSecretResolver {
                 std::env::var(name).map_err(|_| BrokerError::SecretNotFound(secret.clone()))?
             }
         };
-        let (host, port, path) = parse_http_url(&url)?;
-        let body = http_get(&host, port, &path, self.timeout_ms)?;
+        validate_vault_url(&url)?;
+        let body = vault_get(&url, self.timeout_ms)?;
         let value = extract_json_string_field(&body, &self.field)
             .ok_or_else(|| BrokerError::SecretNotFound(secret.clone()))?;
         if value.is_empty() {
@@ -263,10 +263,13 @@ impl SecretResolver for HttpVaultSecretResolver {
     }
 }
 
-fn parse_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        BrokerError::ResolutionFailed("vault URL must use http:// (https unsupported)".into())
-    })?;
+fn validate_vault_url(url: &str) -> Result<(), BrokerError> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| {
+            BrokerError::ResolutionFailed("vault URL must use http:// or https://".into())
+        })?;
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -286,83 +289,45 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
             "vault URL path contains control characters".into(),
         ));
     }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
-            h,
+    let host = match authority.rsplit_once(':') {
+        Some((h, p)) => {
             p.parse::<u16>()
-                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?,
-        ),
-        None => (authority, 80),
+                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?;
+            h
+        }
+        None => authority,
     };
     if host.is_empty() {
         return Err(BrokerError::ResolutionFailed(
             "vault URL host is missing".into(),
         ));
     }
-    Ok((host.to_string(), port, path.to_string()))
+    Ok(())
 }
 
-fn http_get(host: &str, port: u16, path: &str, timeout_ms: u64) -> Result<String, BrokerError> {
-    let timeout = Duration::from_millis(timeout_ms);
-    let addr = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?
-        .next()
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|_| BrokerError::ResolutionFailed("vault connection failed".into()))?;
-    stream.set_read_timeout(Some(timeout)).ok();
-    stream.set_write_timeout(Some(timeout)).ok();
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+fn vault_get(url: &str, timeout_ms: u64) -> Result<String, BrokerError> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(Duration::from_millis(timeout_ms)))
+            .max_redirects(0)
+            .build(),
     );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|_| BrokerError::ResolutionFailed("vault request failed".into()))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
-    parse_http_body(&raw)
-}
-
-fn parse_http_body(raw: &[u8]) -> Result<String, BrokerError> {
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| {
-            BrokerError::ResolutionFailed("vault response has no header boundary".into())
-        })?;
-    let head = std::str::from_utf8(&raw[..sep])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response header is invalid".into()))?;
-    let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap_or("");
-    let code = status
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault response status is invalid".into()))?;
-    if !(200..300).contains(&code) {
-        return Err(BrokerError::ResolutionFailed(
-            "vault returned a non-success status".into(),
-        ));
-    }
-    for line in lines {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("transfer-encoding:") && lower.contains("chunked") {
-            return Err(BrokerError::ResolutionFailed(
-                "vault chunked response is unsupported".into(),
-            ));
+    let mut response = agent.get(url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(_) => {
+            BrokerError::ResolutionFailed("vault returned a non-success status".into())
         }
-    }
-    let body = std::str::from_utf8(&raw[sep + 4..])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response body is not utf8".into()))?;
+        _ => BrokerError::ResolutionFailed("vault request failed".into()),
+    })?;
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
     if body.trim().is_empty() {
         return Err(BrokerError::ResolutionFailed(
             "vault response body is empty".into(),
         ));
     }
-    Ok(body.to_string())
+    Ok(body)
 }
 
 fn extract_json_string_field(body: &str, field: &str) -> Option<String> {
@@ -3815,6 +3780,7 @@ mod tests {
         status: &'static str,
         body: &'static str,
     ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/secrets", listener.local_addr().unwrap());
@@ -3859,14 +3825,18 @@ mod tests {
     }
 
     #[test]
-    fn vault_url_and_response_validation_fail_closed() {
+    fn vault_url_validation_accepts_http_and_https_and_fails_closed() {
+        assert!(validate_vault_url("http://localhost/v1").is_ok());
+        assert!(validate_vault_url("https://vault.example.com:8200/v1").is_ok());
+
         let ctx = vault_ctx();
         for url in [
-            "https://localhost/v1",
             "ftp://localhost/v1",
             "http:///v1",
+            "https:///v1",
             "http://host:notaport/v1",
             "http://user:pass@host/v1",
+            "https://user:pass@host/v1",
             "http://host/v1\r\nX: y",
         ] {
             let r = HttpVaultSecretResolver::new(url, "value");
@@ -3878,16 +3848,6 @@ mod tests {
                 "url: {url}"
             );
         }
-        assert_eq!(
-            parse_http_body(b"HTTP/1.1 200 OK\r\n\r\n{\"value\":\"x\"}").unwrap(),
-            "{\"value\":\"x\"}"
-        );
-        assert!(parse_http_body(b"HTTP/1.1 500 Server Error\r\n\r\n{\"value\":\"x\"}").is_err());
-        assert!(parse_http_body(b"garbage").is_err());
-        assert!(
-            parse_http_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
-                .is_err()
-        );
     }
 
     #[test]

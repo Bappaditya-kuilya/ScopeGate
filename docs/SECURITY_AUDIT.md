@@ -64,5 +64,5 @@ Configuration: new repo-root `deny.toml` (explicit license allowlist, bans warn 
 
 - No penetration test, fuzzing run, or external security review was performed.
 - Dashboard npm dependencies were out of scope for `cargo audit`; run `npm audit` separately before any hosted demo.
-- Production vault/KMS adapters (TLS, auth, rotation) are not implemented; the vault resolver is plaintext HTTP only and fails closed on `https://`.
+- Production vault/KMS adapters (auth, secret rotation) are not implemented; the vault resolver supports `http://` and `https://` with rustls certificate verification, redirects disabled, and fails closed on request failure, invalid URL, or untrusted certificate.
 - S2 (Postgres + Redis multi-node, HA/degraded mode) is scaffold-only and was not validated against live infrastructure here.

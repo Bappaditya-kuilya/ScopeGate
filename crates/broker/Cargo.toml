@@ -12,6 +12,7 @@ path = "src/lib.rs"
 async-trait.workspace = true
 store = { path = "../store" }
 tokio = { workspace = true, features = ["sync"] }
+ureq.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

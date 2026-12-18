@@ -4,7 +4,7 @@
 >
 > **Evidence index:** [`e2e/FINAL_S1_EVIDENCE.md`](../e2e/FINAL_S1_EVIDENCE.md).
 >
-> **2026-12-17 update (supersedes parts of the table below):** PR #3 merged to `main` with green CI (rust/bench/dashboard/sdk); distroless + dashboard images built; default Compose and `--profile s2` (Postgres) stacks verified healthy; single-node Postgres validation passes; `cargo audit` retains 5 advisories (see [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md)). Release plan/tag strategy now lives in [`RELEASE.md`](./RELEASE.md). This file is retained as the November snapshot; S2 multi-node, hosted demo, and sign-off remain open.
+> **2026-12-17 update (supersedes parts of the table below):** PR #3 merged to `main` with green CI (rust/bench/dashboard/sdk); distroless + dashboard images built; default Compose and `--profile s2` (Postgres) stacks verified healthy; single-node Postgres validation passes; `cargo audit` reports 0 vulnerabilities and 1 unmaintained `chrono` warning (see [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md)). Release plan/tag strategy now lives in [`RELEASE.md`](./RELEASE.md). This file is retained as the November snapshot; S2 multi-node, hosted demo, and sign-off remain open.
 
 ## S1 / S2 / M8 gate status (concise)
 

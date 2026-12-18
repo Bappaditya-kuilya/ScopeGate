@@ -41,3 +41,4 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 biscuit-auth = "7"
 cedar-policy = "4"
 rmcp = { version = "3", features = ["client", "server", "transport-io"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

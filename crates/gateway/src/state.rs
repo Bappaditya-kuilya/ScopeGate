@@ -71,7 +71,7 @@ impl SecretResolver for GatewaySecretResolver {
     fn resolve(
         &self,
         secret: &SecretRef,
-        _ctx: &SecretResolutionContext,
+        ctx: &SecretResolutionContext,
     ) -> Result<broker::ResolvedSecret, Self::Error> {
         let s = secret.0.trim();
         if let Some(name) = s.strip_prefix("env:") {
@@ -125,200 +125,14 @@ impl SecretResolver for GatewaySecretResolver {
                 .vault_url
                 .as_ref()
                 .ok_or_else(|| BrokerError::ResolutionFailed("vault URL not configured".into()))?;
-            let (host, port, path) = parse_vault_http_url(url)?;
-            let body = http_get_vault(&host, port, &path, self.vault_timeout_ms)?;
-            let value = extract_json_string_field_vault(&body, &self.vault_field)
-                .ok_or_else(|| BrokerError::SecretNotFound(secret.clone()))?;
-            if value.is_empty() {
-                return Err(BrokerError::ResolutionFailed(
-                    "vault secret field is empty".into(),
-                ));
-            }
-            Ok(broker::ResolvedSecret {
-                reference: secret.clone(),
-                value,
-            })
+            broker::HttpVaultSecretResolver::new(url.clone(), self.vault_field.clone())
+                .with_timeout_ms(self.vault_timeout_ms)
+                .resolve(secret, ctx)
         } else {
             // Unknown scheme: fail-closed
             Err(BrokerError::SecretNotFound(secret.clone()))
         }
     }
-}
-
-fn parse_vault_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        BrokerError::ResolutionFailed("vault URL must use http:// (https unsupported)".into())
-    })?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    if authority.is_empty() || authority.starts_with('[') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL host is missing or unsupported".into(),
-        ));
-    }
-    if authority.contains('@') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL userinfo is unsupported".into(),
-        ));
-    }
-    if path.contains('\r') || path.contains('\n') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL path contains control characters".into(),
-        ));
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
-            h,
-            p.parse::<u16>()
-                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?,
-        ),
-        None => (authority, 80),
-    };
-    if host.is_empty() {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL host is missing".into(),
-        ));
-    }
-    Ok((host.to_string(), port, path.to_string()))
-}
-
-fn http_get_vault(
-    host: &str,
-    port: u16,
-    path: &str,
-    timeout_ms: u64,
-) -> Result<String, BrokerError> {
-    use std::io::{Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-
-    let timeout = Duration::from_millis(timeout_ms);
-    let addr = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?
-        .next()
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|_| BrokerError::ResolutionFailed("vault connection failed".into()))?;
-    stream.set_read_timeout(Some(timeout)).ok();
-    stream.set_write_timeout(Some(timeout)).ok();
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|_| BrokerError::ResolutionFailed("vault request failed".into()))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
-    parse_vault_http_body(&raw)
-}
-
-fn parse_vault_http_body(raw: &[u8]) -> Result<String, BrokerError> {
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| {
-            BrokerError::ResolutionFailed("vault response has no header boundary".into())
-        })?;
-    let head = std::str::from_utf8(&raw[..sep])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response header is invalid".into()))?;
-    let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap_or("");
-    let code = status
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault response status is invalid".into()))?;
-    if !(200..300).contains(&code) {
-        return Err(BrokerError::ResolutionFailed(
-            "vault returned a non-success status".into(),
-        ));
-    }
-    for line in lines {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("transfer-encoding:") && lower.contains("chunked") {
-            return Err(BrokerError::ResolutionFailed(
-                "vault chunked response is unsupported".into(),
-            ));
-        }
-    }
-    let body = std::str::from_utf8(&raw[sep + 4..])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response body is not utf8".into()))?;
-    if body.trim().is_empty() {
-        return Err(BrokerError::ResolutionFailed(
-            "vault response body is empty".into(),
-        ));
-    }
-    Ok(body.to_string())
-}
-
-fn extract_json_string_field_vault(body: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{}\"", field.replace('\\', "\\\\").replace('"', "\\\""));
-    let mut from = 0;
-    loop {
-        let rel = body.get(from..)?.find(&needle)?;
-        let key_end = from + rel + needle.len();
-        let after = body.get(key_end..)?.trim_start();
-        if let Some(value) = after.strip_prefix(':') {
-            let value = value.trim_start().strip_prefix('"')?;
-            let parsed = parse_json_string_vault(value)?;
-            return if parsed.is_empty() {
-                None
-            } else {
-                Some(parsed)
-            };
-        }
-        from = key_end;
-    }
-}
-
-fn parse_json_string_vault(s: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'b' => out.push('\u{0008}'),
-                'f' => out.push('\u{000C}'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let high = hex4_vault(&mut chars)?;
-                    let ch = if (0xD800..=0xDBFF).contains(&high) {
-                        if chars.next()? != '\\' || chars.next()? != 'u' {
-                            return None;
-                        }
-                        let low = hex4_vault(&mut chars)?;
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return None;
-                        }
-                        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
-                    } else {
-                        char::from_u32(high)?
-                    };
-                    out.push(ch);
-                }
-                _ => return None,
-            },
-            c if c.is_control() => return None,
-            c => out.push(c),
-        }
-    }
-    None
-}
-
-fn hex4_vault(chars: &mut std::str::Chars<'_>) -> Option<u32> {
-    let raw: String = (0..4).map(|_| chars.next()).collect::<Option<_>>()?;
-    u32::from_str_radix(&raw, 16).ok()
 }
 
 #[derive(Debug, Default)]

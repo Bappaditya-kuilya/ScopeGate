@@ -76,7 +76,7 @@ pub struct BrokerConfig {
     /// Base directory for resolving `file:` refs. Relative paths are joined with this directory.
     /// Example: `file_dir = "/etc/secrets"` makes `file:api_key` resolve from `/etc/secrets/api_key`.
     pub file_dir: Option<String>,
-    /// HTTP vault URL for resolving `vault:` refs (plaintext HTTP only; https is rejected).
+    /// HTTP vault URL for resolving `vault:` refs (http or https; https certificates are verified via rustls).
     /// Example: `vault_url = "http://vault:8200/v1/secret/data/myapp"`.
     pub vault_url: Option<String>,
     /// JSON field to extract from the vault HTTP response body.
