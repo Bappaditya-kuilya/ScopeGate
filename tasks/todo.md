@@ -129,7 +129,7 @@
   - **Acceptance criteria:** threat model updated; findings triaged; sign-off artifact recorded.
   - **Verification:** review report/checklist in docs/evidence (no secrets).
   - **Dependencies:** E, security reviewer. **Files:** `crates/authz/*`, `crates/broker/*`, policy/docs. **Scope:** XL (break up).
-- [ ] T17 Enforce-mode release bundle + reproducible CI
+- [x] T17 Enforce-mode release bundle + reproducible CI
   - **Description:** Produce reproducible CI green and enforce-mode/live benchmark bundle against wired gateway.
   - **Acceptance criteria:** CI workflow green on clean commit; enforce-mode bundle captured with manifest; xfails/gates explained.
   - **Verification:** CI run URL/artifact, `e2e` manifest, bench logs.

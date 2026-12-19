@@ -17,6 +17,13 @@
 - **Runtime wiring now live (supersedes 2026-12-02 \"still not done\" where noted):** Cedar engine initialized at startup + decision cache; encoded-Biscuit verification in `/mcp`; credential-broker injection into upstream `tools/call`; dry-run gating across lifecycle/MCP denial paths; SHA-256 audit anchor available by default (`sha256` is now the default algorithm). Still incomplete: full `rmcp` server front (gateway dispatch is minimal JSON-RPC), production vault/TLS, multi-node S2/HA, OTel export, hosted demo, signed release artifacts.
 - **Dashboard:** Hiregram Dark Prestige redesign with glass components and SVG icons; Playwright axe WCAG 2.1 AA + keyboard tests pass locally (not yet in CI).
 
+## Branch update — 2026-12-19 (`develop`, T10–T17 loop)
+
+- **Merged to `main`: no** (PR #3 state above is still the `main` baseline; `develop` carries the T10–T17 slices).
+- **CI green on `develop` @ `4fcd809`:** Rust CI [50490721630](https://github.com/Bappaditya-kuilya/ScopeGate/actions/runs/50490721630) success; Scaffold checks [50490721585](https://github.com/Bappaditya-kuilya/ScopeGate/actions/runs/50490721585) success including new `enforce` job (artifact `bench-enforce-artifacts`).
+- **Done this loop:** T10 rate-snapshot version guard; T11 scoped audit fail-closed injections; T12 MCP args-hash binding + shape/fail-closed edges; T13 Postgres parity (10 live tests) + backup/restore/rollback drill; T14a shared-store rate merge + approval eviction; T14b Redis SSE fan-out (live-proven); T15 load/failure/restart drills (5/5 PASS, `e2e/logs/20261219T125052Z-t15/`); T17 per-mode enforce matrix (baseline/enforce 45/45, dryrun 44+1 precise xfail) + CI enforce job. T14c design doc: `docs/design/t14c-ha-degraded.md` (proposed, not implemented). T16 review packet prepared: `docs/security-review-packet.md` (no sign-off). T18 artifact script: `scripts/build_release.sh` (nothing published).
+- **Still open for v1:** T14c implementation (CAS counters, degraded-observable mode, HA drills), T16 independent sign-off (external), T18 hosted demo + published artifacts (external), PR `develop`→`main` + tag. Full `rmcp` front, OTel export, native gateway TLS remain incomplete (TLS = reverse proxy).
+
 ## Branch update — 2026-12-02 (`feat/prd-m0-m4`)
 
 - **Toolchain:** Rust 1.100.0 locally; `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings` pass.
