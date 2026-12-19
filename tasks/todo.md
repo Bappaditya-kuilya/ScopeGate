@@ -103,7 +103,7 @@
   - **Acceptance criteria:** two-node/one-store tests pass (cross-node visibility at limit, stale persist cannot regress); fail-closed preserved.
   - **Verification:** `cargo test -p core -p gateway`; docs caveats in runbook/RELEASE_READINESS.
   - **Dependencies:** T13. **Files:** `crates/core/src/rate_limit.rs`, `crates/gateway/src/state.rs`, docs. **Scope:** M.
-- [ ] T14b Redis pub/sub SSE fan-out (observability only)
+- [x] T14b Redis pub/sub SSE fan-out (observability only)
   - **Description:** Optional Redis-backed event fan-out so dashboards on other nodes see SSE events; opt-in env, local fallback when Redis down/unset. Not enforcement sharing.
   - **Acceptance criteria:** env-gated two-bus test (emit A → receive B, no echo); kill-Redis local SSE continues.
   - **Verification:** `cargo test -p gateway` env-gated; docker redis locally.

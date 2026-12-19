@@ -26,7 +26,7 @@ use store::{
     ApprovalQuery, ApprovalRecord, ApprovalStatus as StoreApprovalStatus, AuditEvent,
     RateLimitSnapshotRecord, RevocationQuery, Store,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::config::{BrokerConfig, GatewayConfig};
 use crate::lifecycle::{
@@ -38,6 +38,10 @@ use crate::lifecycle::{
 #[path = "metrics.rs"]
 mod metrics;
 use metrics::Histogram;
+
+// Redis pub/sub fan-out (observability only); declared here for the same reason.
+#[path = "event_bus.rs"]
+pub mod event_bus;
 
 /// Composite secret resolver that routes based on secret ref scheme:
 /// - `env:NAME` or raw name -> EnvSecretResolver (with optional prefix)
@@ -528,6 +532,9 @@ pub struct AppState {
     pub store: Option<Arc<dyn Store>>,
     pub metrics: Arc<Metrics>,
     pub events_tx: broadcast::Sender<String>,
+    /// Outbound queue feeding the optional Redis publish task; `None` until
+    /// `enable_redis_event_bus` succeeds. Fed (non-blocking) by `emit_event`.
+    pub(crate) event_publish_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>,
     pub mcp: tokio::sync::Mutex<Option<McpRuntime>>,
     /// Tracks whether in-memory rate/budget counters changed since last durable snapshot persist.
     pub(crate) rate_limit_snapshot_dirty: AtomicBool,
@@ -558,6 +565,7 @@ impl AppState {
             store: None,
             metrics: Arc::new(Metrics::default()),
             events_tx,
+            event_publish_tx: std::sync::Mutex::new(None),
             mcp: tokio::sync::Mutex::new(None),
             rate_limit_snapshot_dirty: AtomicBool::new(false),
             cedar_engine: std::sync::Mutex::new(None),
@@ -1000,8 +1008,52 @@ impl AppState {
 
     pub fn emit_event(&self, event: StreamEvent) {
         if let Ok(json) = serde_json::to_string(&event) {
+            // Optional Redis fan-out (observability only): non-blocking
+            // send on an unbounded channel never blocks; dropped when the
+            // publish task is gone. Never blocks
+            // or fails the local broadcast below.
+            if let Ok(queue) = self.event_publish_tx.lock() {
+                if let Some(tx) = queue.as_ref() {
+                    let _ = tx.send(json.clone());
+                }
+            }
             let _ = self.events_tx.send(json);
         }
+    }
+
+    /// Enable opt-in Redis pub/sub fan-out for SSE events (observability
+    /// only). Called from `main` startup only. Probes Redis first: on any
+    /// failure it logs a warning, stays local-only, and returns `false`.
+    /// On success spawns the publish task (fed by `emit_event`) and the
+    /// subscribe task (forwards other processes' events into `events_tx`).
+    /// Idempotent: a second call after success returns `true` immediately.
+    pub async fn enable_redis_event_bus(&self, url: &str) -> bool {
+        {
+            let queue = self.event_publish_tx.lock().expect("event publish lock");
+            if queue.is_some() {
+                return true;
+            }
+        }
+        let bus = match event_bus::RedisEventBus::new(url) {
+            Ok(bus) => Arc::new(bus),
+            Err(e) => {
+                tracing::warn!(error = %e, "redis event bus disabled: invalid redis url");
+                return false;
+            }
+        };
+        if let Err(e) = bus.probe().await {
+            tracing::warn!(error = %e, "redis event bus disabled: initial connect failed, continuing local-only");
+            return false;
+        }
+        let (publish_tx, publish_rx) = mpsc::unbounded_channel();
+        *self.event_publish_tx.lock().expect("event publish lock") = Some(publish_tx);
+        tokio::spawn(event_bus::publish_loop(bus.clone(), publish_rx));
+        let events_tx = self.events_tx.clone();
+        tokio::spawn(async move {
+            bus.subscribe_loop(events_tx).await;
+        });
+        tracing::info!(channel = event_bus::CHANNEL, "redis event bus enabled");
+        true
     }
 
     pub async fn store_healthy(&self) -> bool {

@@ -131,6 +131,10 @@ pub struct GatewayConfig {
     pub store_selection: StoreSelection,
     /// Store/database URL for durable backends (e.g. sqlite/postgres URL).
     pub store_database_url: Option<String>,
+    /// Optional Redis URL (`redis://host:6379`) for opt-in pub/sub fan-out of
+    /// gateway SSE events across processes (observability only, never
+    /// enforcement). `None` (default) disables fan-out entirely.
+    pub redis_url: Option<String>,
     /// Runtime integration hooks for store/audit/approval/revocation/rate-limit state.
     pub runtime_hooks: RuntimeIntegrationHooks,
     /// Optional rate/budget limits for in-memory tracker state initialization.
@@ -176,6 +180,7 @@ impl Default for GatewayConfig {
             store_backend: StoreBackend::InMemory,
             store_selection: StoreSelection::InMemory,
             store_database_url: None,
+            redis_url: None,
             runtime_hooks: RuntimeIntegrationHooks::default(),
             rate_limits: Limits::default(),
             dry_run: false,
@@ -259,6 +264,7 @@ struct GatewaySection {
     store_backend: Option<String>,
     database_url: Option<String>,
     store_database_url: Option<String>,
+    redis_url: Option<String>,
     persist_audit_events: Option<bool>,
     sync_revocations_from_store: Option<bool>,
     use_approval_store: Option<bool>,
@@ -476,6 +482,13 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
     if let Ok(v) = std::env::var("GATEWAY_ADDR") {
         if !v.trim().is_empty() {
             cfg.listen_addr = Some(v);
+        }
+    }
+    if let Ok(v) =
+        std::env::var("GATEWAY_REDIS_URL").or_else(|_| std::env::var("SCOPEGATE_REDIS_URL"))
+    {
+        if !v.trim().is_empty() {
+            cfg.redis_url = Some(v);
         }
     }
     if let Ok(v) = std::env::var("GATEWAY_MCP_MODE") {
@@ -710,6 +723,11 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
             if !backend_specified && matches!(cfg.store_selection, StoreSelection::InMemory) {
                 cfg.set_store_selection(infer_store_selection_from_url(&v), Some(v));
             }
+        }
+    }
+    if let Some(v) = parsed.gateway.redis_url {
+        if !v.trim().is_empty() {
+            cfg.redis_url = Some(v);
         }
     }
     if let Some(v) = parsed.gateway.persist_audit_events {
@@ -1064,6 +1082,13 @@ database_url = "sqlite://./.scopegate/s1.db"
         assert!(cfg.runtime_hooks.enable_rate_limit_state);
         assert!(cfg.runtime_hooks.persist_rate_limit_state);
         assert!(cfg.runtime_hooks.enable_broker_injection);
+    }
+
+    #[test]
+    fn redis_url_defaults_none_and_parses_from_toml() {
+        assert!(GatewayConfig::default().redis_url.is_none());
+        let cfg = parse_gateway_config("[gateway]\nredis_url = \"redis://127.0.0.1:6379\"\n");
+        assert_eq!(cfg.redis_url.as_deref(), Some("redis://127.0.0.1:6379"));
     }
 
     #[test]

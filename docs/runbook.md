@@ -11,7 +11,7 @@
 - **Current runtime reality:** Rust gateway with wired lifecycle enforcement on key paths: encoded-Biscuit verification (verify-only), Cedar engine + decision cache initialized at startup (local-rule fallback), taint/rate hooks, approvals, broker secret injection into upstream `tools/call`, redaction, and audit append/verify. Stores: SQLite WAL (Docker default) and single-node Postgres validated; in-memory fallback for bare binaries. Still preview-grade: `/mcp` is minimal JSON-RPC dispatch (not a full `rmcp` front), vault supports `http://`/`https://` with rustls cert verification, durable append-before-return is not proven across all paths. Do not treat as production-operable.
 - **Key dependencies (target):** store, events, upstream MCP servers, secret sources
   - **S1:** SQLite WAL + in-process events (single node)
-  - **S2 (target, not implemented as HA):** shared Postgres store across nodes; Redis streams/HA/degraded-mode not implemented (see §2.2; T14a/T14b/T14c). Single-node Postgres is validated, incl. T13 parity + backup/restore drill (see §7).
+  - **S2 (target, not implemented as HA):** shared Postgres store across nodes; T14b SSE fan-out is an implemented opt-in via `GATEWAY_REDIS_URL` (Redis pub/sub, live-proven ``e2e/logs/20261218T150211Z-redis-sse-fanout/``; unset/down ⇒ node-local events); Redis streams/HA/degraded-mode and T14c atomic counters still not implemented / need design (see §2.2; T14a/T14b/T14c). Single-node Postgres is validated, incl. T13 parity + backup/restore drill (see §7).
 
 ## 2. Deployment modes and ops notes
 
@@ -27,15 +27,15 @@
 ### 2.2 S2 — stateless nodes behind load balancer (HA, target)
 
 - **Store:** Postgres for upstreams/policies/tasks/approvals/audit. Single-node Postgres validated incl. T13 parity + backup/restore drill (evidence `e2e/logs/20261218T143004Z-postgres-drill/`).
-- **Events:** SSE/dashboard events are node-local in-process broadcast until T14b (future, optional: Redis pub/sub fan-out for SSE events only — observability, not enforcement). Approvals/revocations propagate via Postgres poll at `prepare_runtime_hooks`.
+- **Events:** SSE/dashboard events are node-local in-process broadcast by default. T14b adds opt-in fan-out via `GATEWAY_REDIS_URL` (Redis pub/sub, origin-deduped; implemented, live-proven ``e2e/logs/20261218T150211Z-redis-sse-fanout/``) for SSE events only — observability, not enforcement. When `GATEWAY_REDIS_URL` is unset, the gateway uses in-process events only; if Redis is set but unreachable/down, it warns and local SSE continues. No replay/durability: events published while a node/Redis is down are not redelivered. Approvals/revocations propagate via Postgres poll at `prepare_runtime_hooks` (not via Redis).
 - **Topology:** N nodes behind LB is target only; no HA failover designed or validated (T14c, needs design).
-- **State:** rate/budget snapshots merge-on-load/persist over the shared Postgres store (T14a, in progress): sequential cross-node visibility is exact; concurrent increments are bounded-loss (max-merge, bounded undercount — accepted risk).
-- **Current state:** Postgres adapter + migrations validated single-node live (`scripts/validate_postgres.sh` passes; Compose `--profile s2` gateway boots against Postgres healthy). Redis remains compose scaffold only (no gateway wiring); Redis/multi-node HA semantics are **not implemented**. There is no designed degraded mode: a store outage is fail-closed startup bail + 503s (`fail_closed` knob). Atomic cross-node counters, approval-eviction protocol, concurrent audit-tail contention, and HA failover are T14c (needs design).
+- **State:** rate/budget snapshots merge-on-load/persist over the shared Postgres store (T14a, done): sequential cross-node visibility is exact; concurrent increments are bounded-loss (max-merge, bounded undercount — accepted risk).
+- **Current state:** Postgres adapter + migrations validated single-node live (`scripts/validate_postgres.sh` passes; Compose `--profile s2` gateway boots against Postgres healthy). Redis SSE fan-out (T14b) is opt-in via `GATEWAY_REDIS_URL` (implemented, live-proven; unset/down ⇒ node-local events with a warning logged, observability only); multi-node HA semantics are **not implemented**. There is no designed degraded mode for store outages: a store outage is fail-closed startup bail + 503s (`fail_closed` knob). Atomic cross-node counters, approval-eviction protocol, concurrent audit-tail contention, and HA failover are T14c (needs design).
 
 ### 2.3 Docker / compose (skeleton/prep)
 
 - **Files:** `docker/compose.yml`, `docker/Dockerfile.gateway` (distroless), `docker/Dockerfile.dashboard` (nginx-unprivileged), `docker/scopegate.toml` (secure-by-default template)
-- **Compose behavior (current):** gateway image builds the real release binary (`cargo build --locked --release -p gateway`, build fails if the binary is missing — no placeholder) and runs non-root on distroless with a built-in `--healthcheck`; dashboard serves the static Vite build via nginx. Postgres/Redis run only under `--profile s2` (Redis is compose scaffold only — no gateway wiring). Verified healthy 2026-12-17 (default + S2 stacks).
+- **Compose behavior (current):** gateway image builds the real release binary (`cargo build --locked --release -p gateway`, build fails if the binary is missing — no placeholder) and runs non-root on distroless with a built-in `--healthcheck`; dashboard serves the static Vite build via nginx. Postgres/Redis run only under `--profile s2` (Redis is used for optional SSE fan-out only when `GATEWAY_REDIS_URL` is set, e.g. `redis://redis:6379`; unset by default, gateway does not require it). Verified healthy 2026-12-17 (default + S2 stacks).
 - **Config/secrets:** mount config read-only; inject secrets via env/file/vault adapter refs when implemented (never commit raw secrets).
 - **Ports:** gateway exposed on `8080`, dashboard on `3000`.
 - **Bring-up:** `docker compose -f docker/compose.yml up --build`
@@ -119,7 +119,7 @@ docker compose -f docker/compose.yml up --build
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules/Cedar are configured) and persists SQLite state in the `gateway-data` volume. Postgres + Redis run only under `--profile s2`; Redis is compose scaffold only (no gateway wiring) and SSE remains node-local.
+Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules/Cedar are configured) and persists SQLite state in the `gateway-data` volume. Postgres + Redis run only under `--profile s2`; Redis is used for optional SSE fan-out only when `GATEWAY_REDIS_URL` is set (e.g. `redis://redis:6379`), otherwise SSE is node-local in-process. If Redis is set but down, the gateway warns and local SSE continues (observability only; no replay/durability).
 
 **Stop safety:** the gateway is single-node by default (S1); stop before any config/store change, restart after. No graceful-drain or multi-node shutdown is implemented yet.
 
@@ -174,7 +174,7 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 - Monitor pending approval queue (age/volume). Timeout behavior = **deny**.
 - Resolve approvals idempotently via Admin API/UI.
 - **S1 target:** node-local/in-process unless persisted; restart may error in-flight calls.
-- **S2 current:** approvals/revocations propagate via Postgres poll at `prepare_runtime_hooks`; SSE/dashboard events are node-local in-process broadcast until T14b (future Redis pub/sub fan-out for SSE only).
+- **S2 current:** approvals/revocations propagate via Postgres poll at `prepare_runtime_hooks`; SSE/dashboard events are node-local in-process broadcast by default, with T14b opt-in Redis pub/sub fan-out for SSE only when `GATEWAY_REDIS_URL` is set (origin-deduped, observability only, live-proven; unset/down ⇒ node-local events, warning logged; no replay/durability).
 - **Current primitive:** broker approval status models timeout-as-deny; no approval service/persistence.
 
 ### 4.4 Audit (planned/current)
@@ -211,7 +211,7 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 ### 6.3 Audit store unavailable
 - **Target:** reject calls (fail closed). Restore store durability before resuming traffic.
 - **S1 checks (future):** filesystem/volume, WAL/locks, disk-full.
-- **S2 checks (future):** Postgres availability/migrations/lag/pool saturation. No designed degraded mode exists: a store outage is fail-closed startup bail + 503s. Redis has no gateway wiring, so there are no Redis approval/event symptoms to check.
+- **S2 checks (future):** Postgres availability/migrations/lag/pool saturation. No designed degraded mode exists: a store outage is fail-closed startup bail + 503s. Redis is used only for optional SSE fan-out when `GATEWAY_REDIS_URL` is set (approvals/revocations still propagate via Postgres, not Redis); if Redis is down the gateway warns and local SSE continues, so check Redis/`GATEWAY_REDIS_URL` only for missing cross-node dashboard events, not for enforcement symptoms.
 
 ### 6.4 Node crash / restart during in-flight calls
 - In-flight calls may error on reconnect.
@@ -235,8 +235,8 @@ Agents connect here with a task token in the `Authorization` header. Implemented
 
 ## 9. Known gaps (operational)
 
-- Gateway HTTP/admin/MCP-dispatch routes exist with wired enforcement on key paths (Biscuit verify, Cedar, taint, approvals, broker injection), but full `rmcp` front/pool upstream execution, production secret adapters (auth/secret rotation; vault `https://` is supported), and durability/append-before-return guarantees across all paths remain unproven. Single-node Postgres is validated incl. T13 parity + backup/restore drill (`e2e/logs/20261218T143004Z-postgres-drill/`); multi-node S2 is not — SSE/dashboard events are node-local until T14b, Redis is compose scaffold only (no gateway wiring), and there is no designed degraded mode (store outage = fail-closed startup bail + 503s).
-- S1 validation is partial (evidence artifacts exist; no sign-off bundle); single-node Postgres backup/restore drill is executed with evidence in `e2e/logs/20261218T143004Z-postgres-drill/` (script `scripts/postgres_backup_restore_drill.sh`; see also `crates/store/migrations/README.md`), but multi-node S2/shared-state HA is not validated. T14 is split: T14a rate/budget snapshot merge over the shared Postgres store (in progress; sequential-exact, concurrent bounded undercount — accepted risk), T14b Redis pub/sub SSE fan-out (future/optional, observability only), T14c atomic cross-node counters/approval-eviction/audit-tail contention/HA failover/degraded-mode (needs design; no designed degraded mode today). No alerting or on-call/escalation process finalized.
+- Gateway HTTP/admin/MCP-dispatch routes exist with wired enforcement on key paths (Biscuit verify, Cedar, taint, approvals, broker injection), but full `rmcp` front/pool upstream execution, production secret adapters (auth/secret rotation; vault `https://` is supported), and durability/append-before-return guarantees across all paths remain unproven. Single-node Postgres is validated incl. T13 parity + backup/restore drill (`e2e/logs/20261218T143004Z-postgres-drill/`); multi-node S2 is not — SSE/dashboard events are node-local by default; T14b Redis pub/sub fan-out is opt-in via `GATEWAY_REDIS_URL` (origin-deduped, observability only, live-proven; unset/down ⇒ node-local events with a warning, no replay/durability), and there is no designed degraded mode (store outage = fail-closed startup bail + 503s).
+- S1 validation is partial (evidence artifacts exist; no sign-off bundle); single-node Postgres backup/restore drill is executed with evidence in `e2e/logs/20261218T143004Z-postgres-drill/` (script `scripts/postgres_backup_restore_drill.sh`; see also `crates/store/migrations/README.md`), but multi-node S2/shared-state HA is not validated. T14 is split: T14a rate/budget snapshot merge over the shared Postgres store (done; sequential-exact, concurrent bounded undercount — accepted risk), T14b Redis pub/sub SSE fan-out via `GATEWAY_REDIS_URL` (implemented opt-in, live-proven ``e2e/logs/20261218T150211Z-redis-sse-fanout/``; origin-deduped, observability only, never enforcement; unset/down ⇒ node-local events, warning logged; no replay/durability), T14c atomic cross-node counters/approval-eviction/audit-tail contention/HA failover/degraded-mode (needs design; no designed degraded mode today). No alerting or on-call/escalation process finalized.
 - Config/policy schemas and runtime loaders are not finalized/validated; observability/rate-limit/taint controls need hardening and evidence.
 - **Accepted risk — mutation/audit non-atomic:** task revoke / approval resolve / policy upsert commit the mutation before the audit append; an append failure with `fail_closed=true` returns 503 without rolling back the mutation, while `fail_closed=false` falls through to success. Detect with `GET /v1/audit/verify`.
 
