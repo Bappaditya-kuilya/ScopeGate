@@ -70,7 +70,7 @@ This is an end-to-end loopback HTTP measurement whose cost is dominated by the P
 
 ## Gaps before publishing enforced numbers
 
-- Matrix must start separate gateway processes per mode with `GATEWAY_DRY_RUN` toggled (`false` baseline/enforce, `true` dryrun) and re-run.
-- The injection-exfil seed needs a policy/task setup that is permitted to seed, so the attack assertion itself (not setup) is what passes/fails.
-- CI does not run the live matrix yet (no gateway service in `scaffold-checks.yml`); numbers above are local evidence artifacts tracked in the repo.
+- Done (T17): matrix starts a separate gateway per mode with `GATEWAY_DRY_RUN` toggled (`false` baseline/enforce, `true` dryrun) and a fresh data dir per mode; two consecutive local runs identical (baseline 45/45, enforce 45/45, dryrun 44 + 1 precise xfail). Evidence: `e2e/logs/20261219T130315Z-t17-enforce/manifest.json`.
+- Done (T17): injection-exfil seed contamination fixed by fresh gateway+data-dir per mode; dryrun xfail is precise (would-deny is audit-only under dry-run, not in the response).
+- CI: `enforce` job added to `scaffold-checks.yml` (managed matrix + artifact upload); first green GitHub run recorded in `docs/STATUS.md` after push. Numbers above remain the 2026-12-02 local snapshot until the CI bundle supersedes them.
 - Latency: bench latency stats are harness timings, not the PRD G3 hot-path (policy+token) measurement. Use `scripts/run_load_test.sh` for an end-to-end HTTP baseline and do not conflate the two.
