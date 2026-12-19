@@ -1,0 +1,26 @@
+[run_load_test] Starting gateway: cargo run -p gateway --release (url=http://127.0.0.1:18089)
+[run_load_test] gateway is up (/healthz answered).
+[run_load_test] Running load test: duration=10s concurrency=10 healthz_share=0.7 mcp_share=0.3
+{
+  "artifact": "bench/artifacts/load_test_20261219T125830Z.json",
+  "count": 7088,
+  "error_rate": 0.0,
+  "p50_ms": 3.544,
+  "p99_ms": 61.327,
+  "target_met": false,
+  "by_endpoint": {
+    "healthz": {
+      "count": 4963,
+      "error_rate": 0.0,
+      "p50_ms": 2.408,
+      "p99_ms": 11.982
+    },
+    "mcp": {
+      "count": 2125,
+      "error_rate": 0.0,
+      "p50_ms": 32.72,
+      "p99_ms": 75.852
+    }
+  }
+}
+[run_load_test] stopping gateway (pid 36811).

@@ -113,7 +113,7 @@
   - **Acceptance criteria:** design doc + drills; degraded mode fail-closed/observable.
   - **Verification:** env-gated integration/drill artifacts.
   - **Dependencies:** T14a/T14b. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** L/XL.
-- [ ] T15 Load/failure drills and operational evidence
+- [x] T15 Load/failure drills and operational evidence (single-node scope: PG restart/SIGKILL continuity, PG outage fail-closed + recovery, Redis kill fallback, PG-backed load, backup/restore rerun — evidence `e2e/logs/20261219T125052Z-t15/manifest.json`; G3 hot-path not measured, HA/degraded remain T14c)
   - **Description:** Run load/failure/restart drills; capture SLO/latency/error/audit continuity evidence.
   - **Acceptance criteria:** drill manifests with pass/fail criteria and outcomes.
   - **Verification:** `scripts/*`, `e2e/*` drill outputs.

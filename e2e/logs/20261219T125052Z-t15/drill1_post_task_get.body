@@ -1,0 +1,1 @@
+{"status":"Ok","body":{"id":"t15-t1-29404-1797685079","parent_id":null,"token_id":"t15-r1-29404-1797685079","scopes":"[\"tool.invoke\"]","budget":10,"expires_at":"1797688680","revoked":false,"revocation_reason":null,"taint_snapshot_id":null},"fail_closed":false}
