@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Arc,
 };
 
@@ -139,6 +139,39 @@ impl SecretResolver for GatewaySecretResolver {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeMode {
+    Starting,
+    Healthy,
+    Degraded,
+}
+
+impl NodeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeMode::Starting => "starting",
+            NodeMode::Healthy => "healthy",
+            NodeMode::Degraded => "degraded",
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => NodeMode::Healthy,
+            2 => NodeMode::Degraded,
+            _ => NodeMode::Starting,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            NodeMode::Starting => 0,
+            NodeMode::Healthy => 1,
+            NodeMode::Degraded => 2,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Metrics {
     pub requests_total: AtomicU64,
@@ -156,6 +189,10 @@ pub struct Metrics {
     pub audit_lag: AtomicU64,
     /// Histogram of decision latency (ms).
     pub decision_latency_ms: Histogram,
+    /// Gauge: current node mode (0=starting, 1=healthy, 2=degraded).
+    pub node_mode: AtomicU64,
+    /// Counter: node mode transitions.
+    pub mode_transitions_total: AtomicU64,
 }
 
 impl Metrics {
@@ -201,6 +238,18 @@ impl Metrics {
         out.push_str(&self.decision_latency_ms.render_prometheus(
             "scopegate_decision_latency_ms",
             "Decision latency in milliseconds",
+        ));
+        let node_mode = self.node_mode.load(Ordering::Relaxed);
+        let mode_transitions = self.mode_transitions_total.load(Ordering::Relaxed);
+        out.push_str(
+            "# HELP scopegate_node_mode Current node mode (0=starting, 1=healthy, 2=degraded)\n# TYPE scopegate_node_mode gauge\n",
+        );
+        out.push_str(&format!("scopegate_node_mode {node_mode}\n"));
+        out.push_str(
+            "# HELP scopegate_node_mode_transitions_total Node mode transitions\n# TYPE scopegate_node_mode_transitions_total counter\n",
+        );
+        out.push_str(&format!(
+            "scopegate_node_mode_transitions_total {mode_transitions}\n"
         ));
         out
     }
@@ -545,6 +594,7 @@ pub struct AppState {
     /// Credential broker for secret resolution and injection (fail-closed when disabled/missing).
     pub credential_broker:
         std::sync::Mutex<Option<Box<dyn CredentialBroker<Error = BrokerError> + Send + Sync>>>,
+    pub(crate) node_mode: AtomicU8,
 }
 
 impl Default for AppState {
@@ -571,6 +621,36 @@ impl AppState {
             cedar_engine: std::sync::Mutex::new(None),
             decision_cache: std::sync::Mutex::new(DecisionCache::new(1024)),
             credential_broker: std::sync::Mutex::new(None),
+            node_mode: AtomicU8::new(0),
+        }
+    }
+
+    pub fn node_mode(&self) -> NodeMode {
+        NodeMode::from_u8(self.node_mode.load(Ordering::Relaxed))
+    }
+
+    pub fn set_node_mode(&self, mode: NodeMode) {
+        let new = mode.to_u8();
+        let mut cur = self.node_mode.load(Ordering::Relaxed);
+        loop {
+            if cur == new {
+                return;
+            }
+            match self.node_mode.compare_exchange_weak(
+                cur,
+                new,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    self.metrics.node_mode.store(new as u64, Ordering::Relaxed);
+                    self.metrics
+                        .mode_transitions_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Err(actual) => cur = actual,
+            }
         }
     }
 
@@ -865,6 +945,9 @@ impl AppState {
             return Ok(false);
         }
         let Some(store) = &self.store else {
+            tracing::warn!(
+                "rate_limit snapshot load skipped: store unavailable (no store configured); node may be degraded_audit_unavailable"
+            );
             return Ok(false);
         };
         let rec = store
@@ -888,6 +971,11 @@ impl AppState {
         self.configure_rate_limit_state();
         let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
         let Some(tracker) = rt.as_mut() else {
+            if self.config.runtime_hooks.enable_rate_limit_state {
+                tracing::warn!(
+                    "rate_limit snapshot load skipped: no tracker configured; node may be degraded_audit_unavailable"
+                );
+            }
             return Ok(false);
         };
         // Merge (not replace) so two nodes sharing one store keep each other's
@@ -919,11 +1007,19 @@ impl AppState {
             return Ok(false);
         }
         let Some(store) = self.store.clone() else {
+            tracing::warn!(
+                "rate_limit snapshot persist skipped: store unavailable (no store configured); node may be degraded_audit_unavailable"
+            );
             return Ok(false);
         };
         let local_snapshot = {
             let rt = self.rate_tracker.lock().expect("rate tracker lock");
             let Some(tracker) = rt.as_ref() else {
+                if self.config.runtime_hooks.enable_rate_limit_state {
+                    tracing::warn!(
+                        "rate_limit snapshot persist skipped: no tracker configured; node may be degraded_audit_unavailable"
+                    );
+                }
                 return Ok(false);
             };
             tracker.snapshot()
@@ -989,6 +1085,32 @@ impl AppState {
     /// Apply configured durable hooks before handling (sync-revocations/rate-limit/approval state).
     /// Fail-closed on store sync/rehydration errors when hooks require durable state.
     pub async fn prepare_runtime_hooks(&self) -> Result<(), String> {
+        if self.node_mode() == NodeMode::Degraded {
+            return Err("degraded_audit_unavailable".into());
+        }
+        self.prepare_runtime_hooks_inner().await
+    }
+
+    async fn prepare_runtime_hooks_inner(&self) -> Result<(), String> {
+        match self.prepare_runtime_hooks_inner_impl().await {
+            Ok(()) => {
+                if self.store.is_some() && !self.store_healthy().await {
+                    self.set_node_mode(NodeMode::Degraded);
+                    return Err("degraded_audit_unavailable".into());
+                }
+                self.set_node_mode(NodeMode::Healthy);
+                Ok(())
+            }
+            Err(e) => {
+                if self.store.is_some() {
+                    self.set_node_mode(NodeMode::Degraded);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn prepare_runtime_hooks_inner_impl(&self) -> Result<(), String> {
         self.configure_rate_limit_state();
         self.configure_credential_broker();
         self.initialize_cedar_engine()?;
@@ -1004,6 +1126,44 @@ impl AppState {
             self.rehydrate_pending_approvals_from_store().await?;
         }
         Ok(())
+    }
+
+    pub fn spawn_health_poller(self: &Arc<Self>) {
+        let secs = self.config.health_poll_interval_secs;
+        if secs == 0 {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(secs));
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                this.poll_health_once().await;
+            }
+        });
+    }
+
+    pub async fn poll_health_once(self: &Arc<Self>) -> NodeMode {
+        let healthy = self.store_healthy().await;
+        if !healthy {
+            self.set_node_mode(NodeMode::Degraded);
+        } else {
+            match self.node_mode() {
+                NodeMode::Degraded => {
+                    if self.prepare_runtime_hooks_inner().await.is_err() {
+                        self.set_node_mode(NodeMode::Degraded);
+                    }
+                }
+                NodeMode::Starting => {
+                    if self.prepare_runtime_hooks_inner().await.is_err() {
+                        self.set_node_mode(NodeMode::Degraded);
+                    }
+                }
+                NodeMode::Healthy => {}
+            }
+        }
+        self.node_mode()
     }
 
     pub fn emit_event(&self, event: StreamEvent) {
@@ -1058,7 +1218,14 @@ impl AppState {
 
     pub async fn store_healthy(&self) -> bool {
         match &self.store {
-            Some(s) => s.health_check().await.is_ok(),
+            // Bounded: an unbounded health_check against a dead Postgres
+            // blocks on sqlx pool acquire (~30s), which would stall the
+            // degraded poller (and Starting readyz probes) past any
+            // reasonable cadence. Timeout = unhealthy.
+            Some(s) => matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), s.health_check()).await,
+                Ok(Ok(()))
+            ),
             None => false,
         }
     }

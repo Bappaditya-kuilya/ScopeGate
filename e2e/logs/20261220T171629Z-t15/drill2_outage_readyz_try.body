@@ -1,0 +1,1 @@
+{"status":"ServiceUnavailable","body":{"ready":false,"reason":"degraded_audit_unavailable","mode":"degraded"},"fail_closed":true,"error":"degraded_audit_unavailable"}

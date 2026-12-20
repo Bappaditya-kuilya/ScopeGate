@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::config::{audit_hasher, GatewayConfig};
 use crate::lifecycle::{InboundRequest, RequestHints, Stage};
-use crate::state::AppState;
+use crate::state::{AppState, NodeMode};
 use broker::{ApprovalRequest, ApprovalStatus};
 use scopegate_core::audit::digest_with;
 use scopegate_core::policy::{BudgetHint, CallCountHint, RateLimitHint};
@@ -124,6 +124,8 @@ pub struct ReadyzResponse {
     pub ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +377,16 @@ fn parse_op(op: Option<&str>) -> OperationTarget {
     }
 }
 
+fn degraded_unavailable<T>(state: &AppState) -> Option<ApiResponse<T>> {
+    if state.node_mode() == NodeMode::Degraded {
+        Some(ApiResponse::unavailable(
+            "runtime hook preparation failed (fail-closed): degraded_audit_unavailable",
+        ))
+    } else {
+        None
+    }
+}
+
 fn approval_status_from_str(s: &str) -> Option<ApprovalStatus> {
     match s.to_ascii_lowercase().as_str() {
         "approved" | "approve" | "allow" => Some(ApprovalStatus::Approved),
@@ -474,7 +486,23 @@ pub fn handle_healthz(_config: &GatewayConfig) -> ApiResponse<HealthzResponse> {
 }
 
 pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
-    let store_ok = state.has_store() && state.store_healthy().await;
+    let mode = state.node_mode();
+    if mode == NodeMode::Degraded {
+        return ApiResponse {
+            status: HttpStatus::ServiceUnavailable,
+            body: Some(ReadyzResponse {
+                ready: false,
+                reason: Some("degraded_audit_unavailable".into()),
+                mode: Some(mode.as_str().into()),
+            }),
+            fail_closed: true,
+            error: Some("degraded_audit_unavailable".into()),
+        };
+    }
+    let store_ok = match mode {
+        NodeMode::Healthy => state.has_store(),
+        _ => state.has_store() && state.store_healthy().await,
+    };
     // Broker is only required when injection is enabled.
     let broker_required = state.config.runtime_hooks.enable_broker_injection;
     let broker_ok = !broker_required || state.has_broker();
@@ -482,6 +510,7 @@ pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
         ApiResponse::ok(ReadyzResponse {
             ready: true,
             reason: None,
+            mode: Some(mode.as_str().into()),
         })
     } else {
         let reason = if !store_ok {
@@ -494,6 +523,7 @@ pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
             body: Some(ReadyzResponse {
                 ready: false,
                 reason: Some(reason.into()),
+                mode: Some(mode.as_str().into()),
             }),
             fail_closed: true,
             error: Some(reason.into()),
@@ -691,6 +721,9 @@ pub async fn handle_v1_task_revoke(
     id: &str,
     req: TaskRevokeRequest,
 ) -> ApiResponse<TaskRecord> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -848,6 +881,9 @@ pub async fn handle_v1_task_attenuate(
     id: &str,
     req: TaskAttenuateRequest,
 ) -> ApiResponse<TaskAttenuateResponse> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -1118,6 +1154,9 @@ pub async fn handle_v1_approvals(
     state: &AppState,
     req: ApprovalDecisionRequest,
 ) -> ApiResponse<ApprovalView> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = state.store.clone() else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -1435,6 +1474,9 @@ pub async fn handle_v1_approval_resolve(
     id: &str,
     req: ApprovalPathResolveRequest,
 ) -> ApiResponse<ApprovalView> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     if id.trim().is_empty() {
         return ApiResponse::bad_request("approval id required");
     }
@@ -1472,6 +1514,9 @@ pub async fn handle_v1_policies(
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
     if let Some(req) = req {
+        if let Some(resp) = degraded_unavailable(state) {
+            return resp;
+        }
         if req.id.trim().is_empty() {
             return ApiResponse::bad_request("id required");
         }

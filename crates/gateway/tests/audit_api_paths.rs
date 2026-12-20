@@ -7,6 +7,7 @@ use gateway::api::{
     TaskCreateRequest, TaskRevokeRequest, TaskTokenDto,
 };
 use gateway::state::AppState;
+#[allow(unused_imports)]
 use scopegate_core::audit::{sha256_chain_anchor, verify_sha256_chain_anchor, Sha256Hasher};
 use scopegate_core::policy::{PolicyDecision, Rule};
 use store::{AuditEvent, AuditQuery, InMemoryStore, Store, StoreError};
@@ -22,6 +23,7 @@ fn state_with_store() -> AppState {
     st
 }
 
+#[allow(dead_code)]
 fn state_with_store_sha256() -> AppState {
     let mut st = AppState::fail_closed().with_store(Arc::new(InMemoryStore::default()));
     st.config = st.config.clone().with_rules(vec![Rule::exact(

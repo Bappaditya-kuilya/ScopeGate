@@ -286,6 +286,7 @@ async fn async_main() -> anyhow::Result<()> {
 
         let mode = app.config.mcp_mode;
         let state = Arc::new(app);
+        state.spawn_health_poller();
         let addr_str = std::env::var("GATEWAY_ADDR")
             .ok()
             .or_else(|| listen_addr.clone())

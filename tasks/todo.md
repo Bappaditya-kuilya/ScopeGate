@@ -108,8 +108,8 @@
   - **Acceptance criteria:** env-gated two-bus test (emit A → receive B, no echo); kill-Redis local SSE continues.
   - **Verification:** `cargo test -p gateway` env-gated; docker redis locally.
   - **Dependencies:** T14a, external Redis env. **Files:** `crates/gateway/*`, `docker/compose.yml`. **Scope:** M.
-- [ ] T14c Atomic counters / HA / degraded-mode design
-  - **Description:** Needs design: atomic cross-node rate counters, approval-eviction protocol, concurrent audit-tail contention, HA failover, designed degraded mode (today: fail-closed startup/503 only).
+- [~] T14c Atomic counters / HA / degraded-mode design
+  - **Description:** Needs design: atomic cross-node rate counters, approval-eviction protocol, concurrent audit-tail contention, HA failover, designed degraded mode (today: fail-closed startup/503 only). Step 1 (§6A degraded-observable: node-mode poller, cached-mode `/readyz` with `degraded_audit_unavailable`, degraded mutation gates, bounded store health) implemented + live-proven 2026-12-20 (`e2e/logs/20261220T171629Z-t15/manifest.json` drill2: PG kill → degraded 503 + non-persist, PG restore → healthy same PID/starttime, no restart). Steps 2-5 remain: poll-before-dispatch approval eviction, audit batch/lock, rate CAS, HA contract/drill.
   - **Acceptance criteria:** design doc + drills; degraded mode fail-closed/observable.
   - **Verification:** env-gated integration/drill artifacts.
   - **Dependencies:** T14a/T14b. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** L/XL.

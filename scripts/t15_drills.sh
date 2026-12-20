@@ -2,7 +2,7 @@
 # T15 drills: 1 PG restart+SIGKILL continuity, 2 PG outage fail-closed,
 # 3 Redis kill SSE fallback, 4 load test (PG), 5 PG backup/restore drill.
 # No set -e: collect PASS/FAIL per drill, exit 0 iff all PASS (SKIP+0 iff no docker).
-# Knobs: T15_PG_PORT=54335 T15_REDIS_PORT=56380 T15_GW_PORT=18089
+# Knobs: T15_PG_PORT=54335 T15_REDIS_PORT=56380 T15_GW_PORT=18089 T15_HEALTH_POLL_SECS=1
 # T15_EVIDENCE_DIR (default e2e/logs/<UTC>-t15) T15_PG_IMAGE=postgres:15-alpine
 # T15_REDIS_IMAGE=redis:7-alpine SCOPEGATE_GATEWAY_BIN (optional override).
 # Env verified in crates/gateway/src/config.rs: GATEWAY_STORE_BACKEND,
@@ -11,7 +11,7 @@
 # GATEWAY_ADDR. DB password is fixed test-only local value "test".
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"
-T15_PG_PORT="${T15_PG_PORT:-54335}"; T15_REDIS_PORT="${T15_REDIS_PORT:-56380}"; T15_GW_PORT="${T15_GW_PORT:-18089}"
+T15_PG_PORT="${T15_PG_PORT:-54335}"; T15_REDIS_PORT="${T15_REDIS_PORT:-56380}"; T15_GW_PORT="${T15_GW_PORT:-18089}"; T15_HEALTH_POLL_SECS="${T15_HEALTH_POLL_SECS:-1}"
 PG_IMAGE="${T15_PG_IMAGE:-postgres:15-alpine}"; REDIS_IMAGE="${T15_REDIS_IMAGE:-redis:7-alpine}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 EVIDENCE_DIR="${T15_EVIDENCE_DIR:-$ROOT/e2e/logs/${STAMP}-t15}"; mkdir -p "$EVIDENCE_DIR"
@@ -26,7 +26,7 @@ unset SCOPEGATE_STORE_BACKEND SCOPEGATE_REDIS_URL GATEWAY_REDIS_URL
 unset GATEWAY_MCP_UPSTREAM_URL GATEWAY_MCP_UPSTREAM_CMD GATEWAY_MCP_UPSTREAM_ARGS
 D1=FAIL; D2=FAIL; D3=FAIL; D4=FAIL; D5=FAIL; D2_RESTART_NEEDED="unknown"; DRILL4_P50=""; DRILL4_P99=""
 CRIT1="readyz200 pre+post; task create200 pre-kill; after kill -9 + restart on same PG: task GET200, audit verify ok, audit count post >= pre"
-CRIT2="PG stopped: /readyz NOT 200 and task-create NOT 2xx (503/error envelope recorded); PG restarted: readyz200 + audit verify ok (restart-needed noted honestly)"
+CRIT2="PG stopped: /readyz 503 reason=degraded_audit_unavailable within poll+margin, /healthz 200, task-create 503 exactly; PG restarted: /readyz 200 within poll+margin WITHOUT gateway restart (same PID), audit verify ok"
 CRIT3="SSE receives pre-Redis-kill event; Redis stopped: /healthz200 + task POST 2xx; post-restart task POST 2xx; Redis-down event loss accepted (no replay)"
 CRIT4="run_load_test.sh exit0, overall error_rate==0, p50/p99 recorded, gateway healthz+readyz after; G3 hot-path NOT measured by this drill"
 CRIT5="postgres_backup_restore_drill.sh output contains 'result: PASS' and exit0"
@@ -100,9 +100,9 @@ start_gateway() { # <phase> <redis_url_or_empty>; binary per run_gateway.sh disc
   local redis="${2:-}" gw_log="$EVIDENCE_DIR/${1}_gateway.log"
   log "[$1] starting gateway bind=${GW_ADDR} pg=postgres://postgres:REDACTED@127.0.0.1:${T15_PG_PORT}/${PG_DB} redis=${redis:-<unset>} bin=${BIN:-?}"
   if [[ -n "$redis" ]]; then
-    GATEWAY_STORE_BACKEND=postgres GATEWAY_DATABASE_URL="$PG_URL" GATEWAY_REDIS_URL="$redis" GATEWAY_ADDR="$GW_ADDR" GATEWAY_CONFIG="$CFG" SCOPEGATE_CONFIG="$CFG" RUST_LOG="${RUST_LOG:-info}" "$BIN" >"$gw_log" 2>&1 &
+    GATEWAY_STORE_BACKEND=postgres GATEWAY_DATABASE_URL="$PG_URL" GATEWAY_REDIS_URL="$redis" GATEWAY_HEALTH_POLL_INTERVAL_SECS="$T15_HEALTH_POLL_SECS" SCOPEGATE_HEALTH_POLL_INTERVAL_SECS="$T15_HEALTH_POLL_SECS" GATEWAY_ADDR="$GW_ADDR" GATEWAY_CONFIG="$CFG" SCOPEGATE_CONFIG="$CFG" RUST_LOG="${RUST_LOG:-info}" "$BIN" >"$gw_log" 2>&1 &
   else
-    env -u GATEWAY_REDIS_URL GATEWAY_STORE_BACKEND=postgres GATEWAY_DATABASE_URL="$PG_URL" GATEWAY_ADDR="$GW_ADDR" GATEWAY_CONFIG="$CFG" SCOPEGATE_CONFIG="$CFG" RUST_LOG="${RUST_LOG:-info}" "$BIN" >"$gw_log" 2>&1 &
+    env -u GATEWAY_REDIS_URL GATEWAY_STORE_BACKEND=postgres GATEWAY_DATABASE_URL="$PG_URL" GATEWAY_HEALTH_POLL_INTERVAL_SECS="$T15_HEALTH_POLL_SECS" SCOPEGATE_HEALTH_POLL_INTERVAL_SECS="$T15_HEALTH_POLL_SECS" GATEWAY_ADDR="$GW_ADDR" GATEWAY_CONFIG="$CFG" SCOPEGATE_CONFIG="$CFG" RUST_LOG="${RUST_LOG:-info}" "$BIN" >"$gw_log" 2>&1 &
   fi
   GW_PID=$!; printf '%s\n' "$GW_PID" > "$EVIDENCE_DIR/${1}_gateway.pid"
 }
@@ -120,7 +120,7 @@ import glob,json,os,sys
 ev=lambda p: sorted(os.path.basename(x) for x in glob.glob(os.path.join(edir,p+"*")))
 num=lambda v: float(v) if str(v).replace(".","",1).replace("-","",1).isdigit() else None
 meta=[("pg_process_restart_sigkill_continuity",c1,d1,"drill1_"),("pg_outage_fail_closed",c2+"; gateway_restart_needed="+rs,d2,"drill2_"),("redis_kill_sse_fallback",c3,d3,"drill3_"),("load_test_pg",c4,d4,"drill4_"),("postgres_backup_restore",c5,d5,"drill5_")]
-doc={"task":"T15","captured_utc":cap,"commit":commit,"environment":{"pg_image":pgimg,"redis_image":rimg,"ports":{"pg":int(pp),"redis":int(rp),"gateway":int(gp)},"gateway_url":gw},"drills":[{"name":n,"criteria":c,"result":r,"evidence_files":ev(p)} for n,c,r,p in meta],"load_test_p50_ms":num(p50),"load_test_p99_ms":num(p99),"notes":["G3 hot-path NOT measured by this drill (load drill is end-to-end HTTP over loopback)","HA/degraded-mode T14c not covered","rollback = restore pre-change pg_dump only (no down-migrations exist)","Redis-down SSE event loss accepted: no replay (local-only fallback)","DB password is fixed test-only local value; containers are throwaway t15 containers"]}
+doc={"task":"T15","captured_utc":cap,"commit":commit,"environment":{"pg_image":pgimg,"redis_image":rimg,"ports":{"pg":int(pp),"redis":int(rp),"gateway":int(gp)},"gateway_url":gw},"drills":[{"name":n,"criteria":c,"result":r,"evidence_files":ev(p)} for n,c,r,p in meta],"load_test_p50_ms":num(p50),"load_test_p99_ms":num(p99),"notes":["G3 hot-path NOT measured by this drill (load drill is end-to-end HTTP over loopback)","drill2 covers T14c §6 a/b degraded-observable single-node only (PG outage -> degraded -> auto-recovery same PID); HA/multi-node failover NOT covered","rollback = restore pre-change pg_dump only (no down-migrations exist)","Redis-down SSE event loss accepted: no replay (local-only fallback)","DB password is fixed test-only local value; containers are throwaway t15 containers"]}
 open(out,"w").write(json.dumps(doc,indent=2)+"\n")
 PY
 }
@@ -175,25 +175,58 @@ else
   [[ "$(jget "$EVIDENCE_DIR/drill1_post_audit_verify.body" audit_ok)" == "1" ]] || d_ok=0
 fi
 [[ "$d_ok" == "1" ]] && D1=PASS || D1=FAIL; log "DRILL1 pg_process_restart_sigkill_continuity: $D1"
-# DRILL 2: PG outage fail-closed, then recover
+# DRILL 2: PG outage fail-closed (degraded), then recover WITHOUT gateway restart
 d_ok=1
 if [[ -z "$BIN" || "$PG_UP" != "1" ]]; then d_ok=0; log "[drill2] FAIL: no binary or PG not up."
 else
+  GW_PID_BEFORE="${GW_PID:-}"
+  if [[ -z "$GW_PID_BEFORE" ]] || ! kill -0 "$GW_PID_BEFORE" 2>/dev/null; then d_ok=0; log "[drill2] FAIL: no live gateway PID before PG stop (GW_PID_BEFORE=${GW_PID_BEFORE:-<empty>})."; fi
+  log "[drill2] GW_PID_BEFORE=$GW_PID_BEFORE health_poll_secs=$T15_HEALTH_POLL_SECS"
+  GW_STARTTIME="$(awk '{print $22}' "/proc/${GW_PID_BEFORE}/stat" 2>/dev/null || ps -o lstart= -p "$GW_PID_BEFORE" 2>/dev/null | tr -d ' ')"
   docker stop "$PG_CTR" >"$EVIDENCE_DIR/drill2_docker_stop_pg.log" 2>&1 || true
-  OUTAGE_CODE=""; for i in 1 2 3 4 5; do OUTAGE_CODE="$(probe "drill2_outage_readyz_try${i}" GET /readyz)"; [[ "$OUTAGE_CODE" != "200" ]] && break; sleep 2; done
-  log "[drill2] outage /readyz code=${OUTAGE_CODE:-?}"; [[ -n "$OUTAGE_CODE" && "$OUTAGE_CODE" != "200" ]] || d_ok=0
-  OUTAGE_TASK_CODE="$(create_task drill2_outage_task_create "t15-t2-$$-$TS" "t15-r2-$$-$TS")"
-  log "[drill2] outage task-create code=${OUTAGE_TASK_CODE:-?} (expect 503/error envelope, not 2xx)"
-  case "$OUTAGE_TASK_CODE" in 2*|"") d_ok=0 ;; esac
+  OUTAGE_CODE=""; OUTAGE_SEEN=0; tries=$((T15_HEALTH_POLL_SECS + 10))
+  while (( tries > 0 )); do
+    OUTAGE_CODE="$(probe drill2_outage_readyz_try GET /readyz)"
+    if [[ "$OUTAGE_CODE" == "503" ]] && grep -q "degraded_audit_unavailable" "$EVIDENCE_DIR/drill2_outage_readyz_try.body" 2>/dev/null \
+      && grep -q '"mode":"degraded"' "$EVIDENCE_DIR/drill2_outage_readyz_try.body" 2>/dev/null \
+      && grep -q '"ready":false' "$EVIDENCE_DIR/drill2_outage_readyz_try.body" 2>/dev/null; then OUTAGE_SEEN=1; break; fi
+    sleep 1; tries=$((tries - 1))
+  done
+  log "[drill2] outage /readyz code=${OUTAGE_CODE:-?} degraded_seen=$OUTAGE_SEEN (poll+10s budget)"
+  [[ "$OUTAGE_SEEN" == "1" ]] || d_ok=0
+  if [[ "$OUTAGE_SEEN" == "1" ]]; then
+    grep -q '"fail_closed":true' "$EVIDENCE_DIR/drill2_outage_readyz_try.body" 2>/dev/null || d_ok=0
+  fi
+  code="$(probe drill2_outage_healthz GET /healthz)"; log "[drill2] outage /healthz code=${code:-?}"; [[ "$code" == "200" ]] || d_ok=0
+  OUTAGE_TASK_ID="drill2-outage-task-$TS"
+  OUTAGE_TASK_CODE="$(create_task drill2_outage_task_create "$OUTAGE_TASK_ID" "drill2-outage-rev-$TS")"
+  log "[drill2] outage task-create code=${OUTAGE_TASK_CODE:-?} (expect 503 exactly)"
+  [[ "$OUTAGE_TASK_CODE" == "503" ]] || d_ok=0
+  grep -q '"fail_closed":true' "$EVIDENCE_DIR/drill2_outage_task_create.body" 2>/dev/null || d_ok=0
+  grep -q "degraded_audit_unavailable" "$EVIDENCE_DIR/drill2_outage_task_create.body" 2>/dev/null || d_ok=0
   docker start "$PG_CTR" >"$EVIDENCE_DIR/drill2_docker_start_pg.log" 2>&1 || true; wait_pg 60 || d_ok=0
-  RECOVERED=0; for i in $(seq 1 30); do code="$(probe drill2_recovery_readyz_probe GET /readyz)"; [[ "$code" == "200" ]] && { RECOVERED=1; break; }; sleep 1; done
-  if [[ "$RECOVERED" == "1" ]]; then D2_RESTART_NEEDED="false (recovered without gateway restart)"
-  else D2_RESTART_NEEDED="true (gateway restarted for recovery)"; stop_gateway TERM; start_gateway drill2_recovered ""; wait_ready drill2_recovered 60 && RECOVERED=1; fi
+  RECOVERED=0; tries=$((T15_HEALTH_POLL_SECS + 15))
+  while (( tries > 0 )); do
+    code="$(probe drill2_recovery_readyz_probe GET /readyz)"
+    if [[ "$code" == "200" ]] && grep -q '"mode":"healthy"' "$EVIDENCE_DIR/drill2_recovery_readyz_probe.body" 2>/dev/null; then RECOVERED=1; break; fi
+    sleep 1; tries=$((tries - 1))
+  done
+  log "[drill2] recovery /readyz200_healthy_seen=$RECOVERED (poll+15s budget, no gateway restart)"
   [[ "$RECOVERED" == "1" ]] || d_ok=0
+  GW_STARTTIME_AFTER="$(awk '{print $22}' "/proc/${GW_PID_BEFORE}/stat" 2>/dev/null || ps -o lstart= -p "$GW_PID_BEFORE" 2>/dev/null | tr -d ' ')"
+  if [[ -n "${GW_STARTTIME:-}" && -n "$GW_STARTTIME_AFTER" && "$GW_STARTTIME" == "$GW_STARTTIME_AFTER" && -n "$GW_PID_BEFORE" && "$GW_PID" == "$GW_PID_BEFORE" ]] && kill -0 "$GW_PID_BEFORE" 2>/dev/null; then
+    D2_RESTART_NEEDED="false (recovered without gateway restart)"
+  else
+    D2_RESTART_NEEDED="true (gateway pid changed/dead after PG restart)"; d_ok=0
+  fi
+  log "[drill2] GW_PID_BEFORE=$GW_PID_BEFORE GW_PID=${GW_PID:-<empty>} GW_STARTTIME=${GW_STARTTIME:-<empty>} GW_STARTTIME_AFTER=${GW_STARTTIME_AFTER:-<empty>} restart_needed=$D2_RESTART_NEEDED"
   code="$(probe drill2_recovered_readyz GET /readyz)"; [[ "$code" == "200" ]] || d_ok=0
+  grep -q '"mode":"healthy"' "$EVIDENCE_DIR/drill2_recovered_readyz.body" 2>/dev/null || d_ok=0
   probe drill2_recovered_audit GET "/v1/audit?limit=100" >/dev/null
   probe drill2_recovered_audit_verify GET /v1/audit/verify >/dev/null
   [[ "$(jget "$EVIDENCE_DIR/drill2_recovered_audit_verify.body" audit_ok)" == "1" ]] || d_ok=0
+  code="$(probe drill2_recovered_outage_task_get GET "/v1/tasks/${OUTAGE_TASK_ID}")"; log "[drill2] post-recovery GET outage task code=${code:-?} (expect 404, outage create must not persist)"
+  [[ "$code" == "404" ]] || d_ok=0
 fi
 [[ "$d_ok" == "1" ]] && D2=PASS || D2=FAIL; log "DRILL2 pg_outage_fail_closed: $D2"
 # DRILL 3: Redis kill -> local SSE fallback, enforcement unaffected

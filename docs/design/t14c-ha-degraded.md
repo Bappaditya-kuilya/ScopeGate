@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed; implementation not started. Scope: `tasks/todo.md` T14c (`tasks/todo.md:111-115`): "Atomic counters / HA / degraded-mode
+Proposed; §6A degraded-observable (ship step 1) implemented 2026-12-20, live-proven in `e2e/logs/20261220T171629Z-t15/manifest.json` drill2; steps 2–5 not implemented. Scope: `tasks/todo.md` T14c (`tasks/todo.md:111-115`): "Atomic counters / HA / degraded-mode
 design … design doc + drills; degraded mode fail-closed/observable."
 
 No code, migration, drill, or two-node load evidence in this document is complete. Where this text says "recommended", that is a

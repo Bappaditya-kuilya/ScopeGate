@@ -99,41 +99,7 @@ async fn healthz(State(state): State<SharedState>) -> Response {
 }
 
 async fn readyz(State(state): State<SharedState>) -> Response {
-    let has_store = state.has_store();
-    let ready_store = if has_store {
-        match &state.store {
-            Some(s) => s.health_check().await.is_ok(),
-            None => false,
-        }
-    } else {
-        false
-    };
-    // Broker is only required when injection is enabled.
-    let broker_required = state.config.runtime_hooks.enable_broker_injection;
-    let has_broker = !broker_required || state.has_broker();
-    let resp = if ready_store && has_broker {
-        ApiResponse::ok(api::ReadyzResponse {
-            ready: true,
-            reason: None,
-        })
-    } else {
-        let reason = if !ready_store {
-            "store_unavailable"
-        } else {
-            "broker_unavailable"
-        }
-        .to_string();
-        ApiResponse {
-            status: HttpStatus::ServiceUnavailable,
-            body: Some(api::ReadyzResponse {
-                ready: false,
-                reason: Some(reason.clone()),
-            }),
-            fail_closed: true,
-            error: Some(reason),
-        }
-    };
-    json_response(resp)
+    json_response(api::handle_readyz(&state).await)
 }
 
 async fn metrics(State(state): State<SharedState>) -> Response {
@@ -718,6 +684,40 @@ mod tests {
         assert_eq!(body["error"]["code"], -32003);
         assert_eq!(body["fail_closed"], true);
         assert!(body.get("payload_json").is_none());
+    }
+
+    #[tokio::test]
+    async fn readyz_degraded_is_503_and_healthz_still_200() {
+        let state = app_state();
+        state.set_node_mode(crate::state::NodeMode::Degraded);
+        let app = router(state);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+        assert_eq!(body["body"]["ready"], false);
+        assert_eq!(body["body"]["reason"], "degraded_audit_unavailable");
+        assert_eq!(body["body"]["mode"], "degraded");
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]
