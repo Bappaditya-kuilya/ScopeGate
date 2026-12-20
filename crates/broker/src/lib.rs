@@ -1540,6 +1540,44 @@ impl ApprovalQueue {
         self.resolve(id, status, now)
     }
 
+    /// Apply a terminal status replayed from the durable store, storing the
+    /// raw status as given (no effective-fold, no persistence hook). Store
+    /// wins: a differing local terminal status is overwritten (a). A
+    /// replayed `TimedOut` emits `Resolved{status: TimedOut,
+    /// effective: Denied}` (b), distinct from the native `TimedOut` event
+    /// emitted only for local expiry in `try_expire_timeouts`. `Pending` is
+    /// rejected with `InvalidResolution`, mirroring `resolve` (c): replay is
+    /// terminal-only. Replaying the status already stored is a silent no-op
+    /// (`Ok(effective)`, no event, no `notify_resume`); a differing status
+    /// emits once. Missing id is a no-op returning `status.effective()`;
+    /// otherwise returns the effective stored status, matching `resolve`'s
+    /// return convention.
+    pub fn apply_replayed_status(
+        &mut self,
+        id: &str,
+        status: ApprovalStatus,
+    ) -> Result<ApprovalStatus, BrokerError> {
+        if matches!(status, ApprovalStatus::Pending) {
+            return Err(BrokerError::InvalidResolution);
+        }
+        let Some(rec) = self.records.get_mut(id) else {
+            return Ok(status.effective());
+        };
+        if rec.status == status {
+            return Ok(status.effective());
+        }
+        rec.status = status;
+        let effective = status.effective();
+        self.emit(ApprovalEvent::Resolved {
+            id: id.to_string(),
+            status,
+            effective,
+            idempotent: false,
+        });
+        self.notify_resume(id);
+        Ok(effective)
+    }
+
     fn args_hash_binding_ok(bound: Option<&str>, provided: Option<&str>) -> bool {
         match (bound, provided) {
             (None, _) => true,
@@ -2898,6 +2936,135 @@ mod tests {
         let loaded = q2.rehydrate("p1").unwrap().unwrap();
         assert_eq!(loaded.request.id, "p1");
         assert!(q2.get("p1").is_some());
+    }
+
+    fn replay_queue(p: Arc<RecordingPersistence>, id: &str) -> ApprovalQueue {
+        let mut q = ApprovalQueue::new().with_persistence(p);
+        q.create(
+            ApprovalRequest {
+                id: id.into(),
+                principal: "u".into(),
+                action: "a".into(),
+                resource: "r".into(),
+                reason: None,
+            },
+            None,
+        )
+        .unwrap();
+        q
+    }
+
+    #[test]
+    fn apply_replayed_timed_out_stores_raw_without_persistence_hook() {
+        let p = Arc::new(RecordingPersistence::default());
+        let mut q = replay_queue(p.clone(), "r-to");
+        let (resolves_before, timeouts_before) = (
+            p.resolves.lock().unwrap().len(),
+            p.timeouts.lock().unwrap().len(),
+        );
+        let out = q
+            .apply_replayed_status("r-to", ApprovalStatus::TimedOut)
+            .unwrap();
+        assert_eq!(out, ApprovalStatus::Denied);
+        let rec = q.get("r-to").unwrap();
+        assert_eq!(rec.status, ApprovalStatus::TimedOut);
+        assert_eq!(rec.status.effective(), ApprovalStatus::Denied);
+        assert_eq!(p.resolves.lock().unwrap().len(), resolves_before);
+        assert_eq!(p.timeouts.lock().unwrap().len(), timeouts_before);
+    }
+
+    #[test]
+    fn apply_replayed_approved_from_pending() {
+        let p = Arc::new(RecordingPersistence::default());
+        let mut q = replay_queue(p.clone(), "r-app");
+        let out = q
+            .apply_replayed_status("r-app", ApprovalStatus::Approved)
+            .unwrap();
+        assert_eq!(out, ApprovalStatus::Approved);
+        assert_eq!(q.get("r-app").unwrap().status, ApprovalStatus::Approved);
+        assert!(p.resolves.lock().unwrap().is_empty());
+        assert!(p.timeouts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_replayed_overwrites_differing_local_terminal_and_is_idempotent() {
+        let p = Arc::new(RecordingPersistence::default());
+        let mut q = replay_queue(p.clone(), "r-over");
+        q.resolve("r-over", ApprovalStatus::Denied, 0).unwrap();
+        assert_eq!(q.get("r-over").unwrap().status, ApprovalStatus::Denied);
+        let notifier = Arc::new(RecordingNotifier::default());
+        q.set_notifier(notifier.clone());
+        let (resolves_before, timeouts_before) = (
+            p.resolves.lock().unwrap().len(),
+            p.timeouts.lock().unwrap().len(),
+        );
+        // Store wins: local Denied overwritten by raw TimedOut replay.
+        let out = q
+            .apply_replayed_status("r-over", ApprovalStatus::TimedOut)
+            .unwrap();
+        assert_eq!(out, ApprovalStatus::Denied);
+        assert_eq!(q.get("r-over").unwrap().status, ApprovalStatus::TimedOut);
+        let resolved_replays = |notifier: &RecordingNotifier| {
+            notifier
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| {
+                    matches!(e, ApprovalEvent::Resolved { id, status: ApprovalStatus::TimedOut, effective: ApprovalStatus::Denied, idempotent: false } if id == "r-over")
+                })
+                .count()
+        };
+        assert_eq!(resolved_replays(&notifier), 1);
+        // Same-status replay is a silent no-op: no second Resolved emission.
+        let out = q
+            .apply_replayed_status("r-over", ApprovalStatus::TimedOut)
+            .unwrap();
+        assert_eq!(out, ApprovalStatus::Denied);
+        assert_eq!(q.get("r-over").unwrap().status, ApprovalStatus::TimedOut);
+        assert_eq!(resolved_replays(&notifier), 1);
+        assert_eq!(p.resolves.lock().unwrap().len(), resolves_before);
+        assert_eq!(p.timeouts.lock().unwrap().len(), timeouts_before);
+    }
+
+    #[test]
+    fn apply_replayed_pending_is_rejected_and_leaves_local_unchanged() {
+        // Terminal local + replay Pending => Err, local unchanged.
+        let p = Arc::new(RecordingPersistence::default());
+        let mut q = replay_queue(p.clone(), "r-pend-term");
+        q.resolve("r-pend-term", ApprovalStatus::Denied, 0).unwrap();
+        assert_eq!(
+            q.apply_replayed_status("r-pend-term", ApprovalStatus::Pending),
+            Err(BrokerError::InvalidResolution)
+        );
+        assert_eq!(q.get("r-pend-term").unwrap().status, ApprovalStatus::Denied);
+        // Pending local + replay Pending => Err, local unchanged.
+        let mut q2 = replay_queue(p.clone(), "r-pend-pend");
+        assert_eq!(
+            q2.apply_replayed_status("r-pend-pend", ApprovalStatus::Pending),
+            Err(BrokerError::InvalidResolution)
+        );
+        assert_eq!(
+            q2.get("r-pend-pend").unwrap().status,
+            ApprovalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn apply_replayed_missing_id_is_noop_ok() {
+        let mut q = ApprovalQueue::new();
+        // Missing id returns the effective status (TimedOut folds to Denied).
+        assert_eq!(
+            q.apply_replayed_status("missing", ApprovalStatus::TimedOut)
+                .unwrap(),
+            ApprovalStatus::Denied
+        );
+        assert_eq!(
+            q.apply_replayed_status("missing", ApprovalStatus::Approved)
+                .unwrap(),
+            ApprovalStatus::Approved
+        );
+        assert!(q.get("missing").is_none());
     }
 
     #[test]

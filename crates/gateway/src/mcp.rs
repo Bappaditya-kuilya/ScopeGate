@@ -369,6 +369,7 @@ async fn validate_approval_context(
         Ok(None) => return Err("approval_not_found"),
         Err(_) => return Err("approval_context_unavailable"),
     };
+    state.replay_store_approval_locally(&approval);
     if !matches!(approval.status, StoreApprovalStatus::Approved) {
         return Err("approval_not_granted");
     }
@@ -2325,6 +2326,141 @@ mod tests {
         assert!(resp.ok, "{}", resp.payload_json);
         let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
         assert_eq!(v["result"]["structuredContent"]["ok"], true);
+    }
+
+    async fn two_node_state_with_pending_approval() -> (AppState, Arc<dyn Store>) {
+        let store: Arc<dyn Store> = Arc::new(InMemoryStore::default());
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config = permit_all_config();
+        store
+            .upsert_task(TaskRecord {
+                id: "t-hash".into(),
+                token_id: "tok".into(),
+                scopes: "[]".into(),
+                budget: 1,
+                expires_at: "later".into(),
+                revoked: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .create_approval(ApprovalRecord {
+                id: "a-hash".into(),
+                task_id: "t-hash".into(),
+                tool: "gateway.health".into(),
+                args_hash: "expected-hash".into(),
+                status: ApprovalStatus::Pending,
+                created_at: "now".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Node A local queue holds the same approval as Pending.
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                broker::ApprovalRequest {
+                    id: "a-hash".into(),
+                    principal: "agent".into(),
+                    action: "gateway.health".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                Some("expected-hash".into()),
+            )
+            .unwrap();
+        (state, store)
+    }
+
+    fn local_approval_status(state: &AppState) -> Option<broker::ApprovalStatus> {
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("a-hash")
+            .map(|r| r.status)
+    }
+
+    #[tokio::test]
+    async fn cross_node_denied_replays_before_dispatch_and_denies() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Pending)
+        );
+        // Node B resolves directly against the shared store.
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Denied,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Approval not granted"));
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Denied)
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_node_expired_replays_as_raw_timed_out_before_dispatch() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Expired,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let local = state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("a-hash")
+            .cloned()
+            .expect("local record retained");
+        assert_eq!(local.status, broker::ApprovalStatus::TimedOut);
+        assert_eq!(local.status.effective(), broker::ApprovalStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn cross_node_approved_replays_before_dispatch_and_allows() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Approved,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Approved)
+        );
     }
 
     #[tokio::test]

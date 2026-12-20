@@ -851,6 +851,23 @@ impl AppState {
             .map_err(|e| format!("approval query failed: {e}"))
     }
 
+    /// Replay one durable store approval record into the local in-memory queue
+    /// (poll-before-dispatch eviction). Store Pending is a no-op; terminal
+    /// store statuses store the raw broker status (Expired -> TimedOut).
+    /// Only applies when the id exists locally; never creates entries.
+    pub fn replay_store_approval_locally(&self, rec: &ApprovalRecord) {
+        let local_status = match rec.status {
+            StoreApprovalStatus::Approved => broker::ApprovalStatus::Approved,
+            StoreApprovalStatus::Denied => broker::ApprovalStatus::Denied,
+            StoreApprovalStatus::Expired => broker::ApprovalStatus::TimedOut,
+            StoreApprovalStatus::Pending => return,
+        };
+        let mut approvals = self.approvals.lock().expect("approvals lock");
+        if approvals.get(&rec.id).is_some() {
+            let _ = approvals.apply_replayed_status(&rec.id, local_status);
+        }
+    }
+
     /// Rehydrate pending approvals from durable store into in-memory approval queue.
     /// Restart-safe helper; idempotent for already-present approvals.
     /// Fail-closed when approval-store hook is enabled but store is unavailable.
@@ -869,8 +886,9 @@ impl AppState {
             .await
             .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
         // Terminal records (for evicting stale local pending entries below);
-        // ApprovalQueue has no remove/delete API, so eviction uses `resolve`
-        // to a terminal status, which drops the entry from `pending()`.
+        // ApprovalQueue has no remove/delete API, so eviction replays the raw
+        // store status via `apply_replayed_status`, dropping the entry from
+        // `pending()` without a persistence-hook call.
         let all = store
             .list_approvals(ApprovalQuery::default())
             .await
@@ -914,17 +932,18 @@ impl AppState {
             }
             let local_status = match rec.status {
                 StoreApprovalStatus::Approved => broker::ApprovalStatus::Approved,
-                StoreApprovalStatus::Denied | StoreApprovalStatus::Expired => {
-                    broker::ApprovalStatus::Denied
-                }
+                StoreApprovalStatus::Denied => broker::ApprovalStatus::Denied,
+                StoreApprovalStatus::Expired => broker::ApprovalStatus::TimedOut,
                 StoreApprovalStatus::Pending => continue,
             };
-            approvals.resolve(&rec.id, local_status, 0).map_err(|e| {
-                format!(
-                    "approval rehydration eviction failed for {} (fail-closed): {e:?}",
-                    rec.id
-                )
-            })?;
+            approvals
+                .apply_replayed_status(&rec.id, local_status)
+                .map_err(|e| {
+                    format!(
+                        "approval rehydration eviction failed for {} (fail-closed): {e:?}",
+                        rec.id
+                    )
+                })?;
         }
         Ok(restored)
     }
@@ -1140,6 +1159,42 @@ impl AppState {
             loop {
                 iv.tick().await;
                 this.poll_health_once().await;
+            }
+        });
+    }
+
+    pub fn spawn_approval_poller(self: &Arc<Self>) {
+        let secs = self.config.approval_poll_interval_secs;
+        if secs == 0 {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(secs));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                if this.config.runtime_hooks.use_approval_store {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        this.rehydrate_pending_approvals_from_store(),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            tracing::warn!(
+                                "approval poll rehydrate timed out (5s); will retry next tick"
+                            )
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                "approval poll rehydrate failed: {e}; will retry next tick"
+                            )
+                        }
+                        Ok(Ok(_)) => {}
+                    }
+                }
             }
         });
     }
@@ -2228,6 +2283,135 @@ for line in sys.stdin:
                 .map(|r| r.status),
             Some(ApprovalStatus::Approved),
             "store-terminal approval must evict the stale local pending entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn rehydrate_evicts_local_pending_with_expired_store_status_as_raw_timed_out() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-evict-exp".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-evict-exp",
+                store::ApprovalStatus::Expired,
+                Some("resolver".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-evict-exp".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+
+        let restored = state
+            .rehydrate_pending_approvals_from_store()
+            .await
+            .unwrap();
+        assert_eq!(restored, 0);
+        let rec = state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("ap-evict-exp")
+            .cloned()
+            .expect("local record retained");
+        assert_eq!(rec.status, ApprovalStatus::TimedOut, "raw broker status");
+        assert_eq!(rec.status.effective(), ApprovalStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn approval_poller_evicts_local_pending_without_manual_rehydrate() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-poll".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-poll",
+                store::ApprovalStatus::Denied,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state.config.approval_poll_interval_secs = 1;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-poll".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let state = Arc::new(state);
+        state.spawn_approval_poller();
+
+        let mut local_status = None;
+        for _ in 0..50 {
+            local_status = state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-poll")
+                .map(|r| r.status);
+            if local_status == Some(ApprovalStatus::Denied) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            local_status,
+            Some(ApprovalStatus::Denied),
+            "poller must evict local pending to Denied within 5s"
         );
     }
 

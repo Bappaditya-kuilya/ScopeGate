@@ -144,6 +144,8 @@ pub struct GatewayConfig {
     pub dry_run: bool,
     /// Store health poll interval (secs) for degraded-mode detection; 0 disables the poller.
     pub health_poll_interval_secs: u64,
+    /// Approval store poll interval (secs) for cross-node eviction replay; 0 disables the poller.
+    pub approval_poll_interval_secs: u64,
     /// Trusted Biscuit root public key (hex or base64) for encoded-token verification.
     /// Gateway never holds the private key; encoded issuance/attenuation is verification-only.
     pub biscuit_root_public_key: Option<String>,
@@ -187,6 +189,7 @@ impl Default for GatewayConfig {
             rate_limits: Limits::default(),
             dry_run: false,
             health_poll_interval_secs: 5,
+            approval_poll_interval_secs: 10,
             biscuit_root_public_key: None,
             biscuit_root_public_key_kid: None,
             cedar_policy: None,
@@ -278,6 +281,7 @@ struct GatewaySection {
     rate_limit_per_token_budget: Option<u64>,
     dry_run: Option<bool>,
     health_poll_interval_secs: Option<u64>,
+    approval_poll_interval_secs: Option<u64>,
     biscuit_root_public_key: Option<String>,
     biscuit_root_public_key_kid: Option<String>,
     cedar_policy: Option<String>,
@@ -588,6 +592,13 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             cfg.health_poll_interval_secs = n.min(3600);
         }
     }
+    if let Ok(v) = std::env::var("GATEWAY_APPROVAL_POLL_INTERVAL_SECS")
+        .or_else(|_| std::env::var("SCOPEGATE_APPROVAL_POLL_INTERVAL_SECS"))
+    {
+        if let Ok(n) = v.trim().parse::<u64>() {
+            cfg.approval_poll_interval_secs = n.min(3600);
+        }
+    }
     if let Ok(v) = std::env::var("GATEWAY_BISCUIT_ROOT_PUBLIC_KEY") {
         if !v.trim().is_empty() {
             cfg.biscuit_root_public_key = Some(v);
@@ -770,6 +781,9 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
     }
     if let Some(v) = parsed.gateway.health_poll_interval_secs {
         cfg.health_poll_interval_secs = v.min(3600);
+    }
+    if let Some(v) = parsed.gateway.approval_poll_interval_secs {
+        cfg.approval_poll_interval_secs = v.min(3600);
     }
     if let Some(v) = parsed.gateway.biscuit_root_public_key {
         if !v.trim().is_empty() {
@@ -1123,6 +1137,17 @@ database_url = "sqlite://./.scopegate/s1.db"
         assert_eq!(cfg.health_poll_interval_secs, 3600);
         let cfg = parse_gateway_config("[gateway]\nhealth_poll_interval_secs = 0\n");
         assert_eq!(cfg.health_poll_interval_secs, 0);
+    }
+
+    #[test]
+    fn approval_poll_interval_defaults_parses_and_clamps() {
+        assert_eq!(GatewayConfig::default().approval_poll_interval_secs, 10);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 7\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 7);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 99999\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 3600);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 0\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 0);
     }
 
     #[test]
