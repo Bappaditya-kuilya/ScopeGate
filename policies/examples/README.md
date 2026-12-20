@@ -21,4 +21,4 @@ Illustrative policy/scope definitions for ScopeGate (deny-by-default intent).
 
 ## Notes
 
-- See `scopegate.toml.example`, `docs/architecture.md`, `docs/threat-model.md`, and `docs/STATUS.md` for current limits/blockers.
+- See `scopegate.toml.example` for current limits/blockers.

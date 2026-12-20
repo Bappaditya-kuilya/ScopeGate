@@ -1,0 +1,19 @@
+# Code owners
+
+# Default owners for everything
+*       @Bappaditya-kuilya
+
+# Documentation
+docs/   @Bappaditya-kuilya
+
+# Gateway runtime
+crates/gateway/   @Bappaditya-kuilya
+
+# Core primitives
+crates/core/   @Bappaditya-kuilya
+
+# CLI
+crates/cli/   @Bappaditya-kuilya
+
+# Dashboard
+dashboard/   @Bappaditya-kuilya

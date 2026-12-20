@@ -39,4 +39,4 @@ console.log(await client.tools.call("gateway.health"));
 - Approval wait/poll/stream consumers, richer retry/backoff strategies, tracing propagation, build artifacts/publish workflow.
 - Integration tests against live gateway and S1/S2 configuration.
 
-See `docs/STATUS.md` for verified baseline and blockers.
+See `README.md` for build and run instructions.

@@ -60,4 +60,4 @@ When unset/unreachable, screens use mock data/fallback behavior and stream falls
 - Gateway responses are envelope-wrapped (`status/body/fail_closed/error`) in current axum handlers; client unwraps with error handling.
 - Runtime/enforcement remains partial (no real Biscuit/Cedar/full `rmcp` runtime, limited auth/secret handling, durability not production-proven). Treat dashboard as scaffold/integration UI, not production admin evidence.
 
-See `../docs/STATUS.md` for verified baseline and blockers.
+See `README.md` for build and run instructions.

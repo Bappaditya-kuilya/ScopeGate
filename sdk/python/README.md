@@ -64,4 +64,4 @@ except ScopeGateHTTPError as e:
 - Gateway enforcement/runtime is partial (no real Biscuit/Cedar/full `rmcp`, limited broker/secret handling, durability not production-proven).
 - MCP tool execution/proxy support is minimal; denied/fail-closed responses are expected in many cases.
 - No token attenuation/auth flows, retries/backoff, structured stream consumer, integration tests, or publish workflow.
-- Verify against `docs/STATUS.md`, `docs/architecture.md`, and the running gateway build.
+- Verify against the running gateway build.

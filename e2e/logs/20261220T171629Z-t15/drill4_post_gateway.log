@@ -1,3 +1,0 @@
-2026-12-20T17:17:35.142638Z  INFO gateway.startup: sqlx::postgres::notice: relation "_schema_migrations" already exists, skipping
-2026-12-20T17:17:35.144533Z  INFO gateway.startup: gateway: using postgres durable store database_url=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15
-2026-12-20T17:17:35.158605Z  INFO gateway.serve.http{addr=127.0.0.1:18089 store=postgres}: gateway: starting gateway HTTP server (store wired, fail-closed defaults) addr=127.0.0.1:18089 store=postgres

@@ -10,8 +10,7 @@ _TODO: Add end-to-end quick start (workspace setup, run gateway, example request
 
 ## Architecture
 
-- Architecture overview: [`docs/architecture.md`](docs/architecture.md)
-- Product requirements: [`docs/PRD.md`](docs/PRD.md)
+
 
 ## Development (Rust workspace)
 

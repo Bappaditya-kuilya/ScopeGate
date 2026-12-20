@@ -101,7 +101,4 @@ If the managed gateway is ready and `E2E_BENCH_LIVE=1`, bench modes in `E2E_BENC
 
 ## Related docs
 
-- `docs/STATUS.md` — factual status and latest verification snapshot
-- `docs/runbook.md` — operations, S1/S2, rollback/incident guidance
-- `docs/RELEASE_READINESS.md`, `scripts/RELEASE_CHECKLIST.md` — evidence/gates
 - `docker/compose.yml` — local compose scaffold

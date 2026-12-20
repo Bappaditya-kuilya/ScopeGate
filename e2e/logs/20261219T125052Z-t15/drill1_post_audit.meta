@@ -1,3 +1,0 @@
-status=200
-method=GET
-url=http://127.0.0.1:18089/v1/audit?limit=100

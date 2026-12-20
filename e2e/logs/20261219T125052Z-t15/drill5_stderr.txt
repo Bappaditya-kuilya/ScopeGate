@@ -1,6 +1,0 @@
-NOTICE:  database "scopegate_drill_src" does not exist, skipping
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.93s
-     Running tests/postgres_live.rs (target/debug/build/store/93830ea496ab281d/out/postgres_live-93830ea496ab281d)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
-     Running tests/postgres_live.rs (target/debug/build/store/93830ea496ab281d/out/postgres_live-93830ea496ab281d)
-NOTICE:  database "scopegate_restore_check" does not exist, skipping

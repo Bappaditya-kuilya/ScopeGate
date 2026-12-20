@@ -158,7 +158,7 @@ tr:last-child td { border-bottom: none; }
 .stream-list li { border-top: 1px solid var(--color-surface); padding-top: 6px; }
 .a11y-note { background: var(--color-secondary); }
 
-/* New component utilities — Hiregram Dark Prestige */
+/* New component utilities — dark prestige theme */
 .btn--primary { background: var(--color-secondary); color: var(--color-tertiary); border-radius: var(--radius-full); padding: 17px 24px; height: 48px; font-family: var(--font-sans); font-weight: 500; font-size: 15px; border: 1px solid transparent; cursor: pointer; }
 .btn--secondary { background: var(--color-tertiary); color: var(--color-secondary); border-radius: var(--radius-full); padding: 17px 24px; height: 48px; font-family: var(--font-sans); font-weight: 500; font-size: 15px; border: 1px solid transparent; cursor: pointer; }
 .btn--link { background: transparent; color: var(--color-on-surface); font-family: var(--font-sans); font-size: 15px; font-weight: 400; border-radius: var(--radius-none); padding: 0; border: none; cursor: pointer; text-decoration: none; }
@@ -179,7 +179,7 @@ tr:last-child td { border-bottom: none; }
 .body-md { font-family: var(--font-sans); font-size: 16px; font-weight: 400; color: var(--color-on-surface); }
 .body-sm { font-family: var(--font-sans); font-size: 15px; font-weight: 400; color: #B8B4A8; }
 
-/* Hiregram Dark Prestige — glass utilities */
+/* Dark prestige — glass utilities */
 .glass {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);

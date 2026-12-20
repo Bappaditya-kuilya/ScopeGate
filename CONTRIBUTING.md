@@ -4,8 +4,7 @@ ScopeGate is a preview/partial implementation: runtime integrations, enforcement
 
 ## Before you start
 
-- Read [`docs/STATUS.md`](docs/STATUS.md), [`docs/architecture.md`](docs/architecture.md), [`docs/threat-model.md`](docs/threat-model.md), and [`docs/runbook.md`](docs/runbook.md).
-- For target-vs-current drift, see [`docs/PRD.md`](docs/PRD.md) and [`README.md`](README.md).
+- Read [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - Discuss significant/security-sensitive changes first (token/policy/audit/taint semantics, approvals, store behavior, MCP dispatch).
 
 ## Scope and honesty
@@ -54,7 +53,7 @@ These may depend on local toolchain/runtime availability; artifacts/logs are evi
 1. Keep changes focused and consistent with existing patterns.
 2. Run relevant checks and include commands + outcomes (or environment limits).
 3. Describe behavior/docs impact and remaining gaps/risks.
-4. Update factual status docs when verification or blockers change.
+4. Keep docs accurate; remove anything that is no longer true.
 
 ## Security
 

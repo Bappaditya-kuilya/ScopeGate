@@ -1,6 +1,6 @@
 # Security Policy
 
-**Status (preview):** ScopeGate is an S1 preview / partial implementation. Do **not** treat this repository as production-hardened or security-audited. Many controls in docs/PRD are planned or non-production substitutes.
+**Status (preview):** ScopeGate is a preview / partial implementation. Do **not** treat this repository as production-hardened or security-audited.
 
 ## Reporting a vulnerability (factual posture)
 
@@ -15,4 +15,4 @@
 - **Partial implementations (non-production substitutes):** core token/policy/taint primitives and hash-chained audit primitives (FNV-1a core default, SHA-256 gateway/store default; unsigned); gateway axum routes (`/healthz,/readyz,/metrics,/v1/tasks* ,/v1/approvals* ,/v1/audit* ,/v1/policies,/v1/stream,/mcp`) with in-memory default and optional SQLite wiring in places; minimal MCP dispatch and store-backed audit verification paths exist but are not proven as durable/complete end-to-end enforcement.
 - **Known gaps/blockers:** real Biscuit verification/attenuation, Cedar engine/YAML compile-load, full `rmcp` front↔pool↔upstream runtime, gateway live-path credential injection/scrubbing integration and production secret broker/adapters with end-to-end guarantees, durable append-before-return audit proof and persisted verification across all paths (SHA-256 hashing is default but unsigned), restart-safe approvals/state, enforced rate-limit/budget/taint propagation/egress controls, production observability schemas, and validated fail-closed behavior across all runtime paths.
 
-For factual limits and current evidence, see [`docs/threat-model.md`](docs/threat-model.md), [`docs/STATUS.md`](docs/STATUS.md), and [`docs/architecture.md`](docs/architecture.md). For target intent vs implementation drift, see [`docs/PRD.md`](docs/PRD.md) and [`README.md`](README.md).
+For factual limits, see [`README.md`](README.md) and [`SECURITY.md`](SECURITY.md).

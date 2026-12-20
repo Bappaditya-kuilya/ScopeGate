@@ -1,6 +1,6 @@
 # ScopeGate — Release v0.1.0
 
-> S1 preview release. Preview, not production-ready; no security/release sign-off. See docs/RELEASE_READINESS.md and docs/STATUS.md for the evidence snapshot and open gaps.
+> S1 preview release. Preview, not production-ready; no security/release sign-off.
 
 ## Version
 
@@ -44,7 +44,7 @@ docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .
 
 The gateway image is a multi-stage distroless build with no placeholder fallback: the build fails if the `gateway` binary is not produced. It runs as UID 65534, stores SQLite state under `/data`, and health-checks via the binary's own `--healthcheck` mode (`GET /healthz`). Smoke-check with `docker run --rm -p 8080:8080 scopegate-gateway:v0.1.0` and `curl http://127.0.0.1:8080/healthz`.
 
-Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-dashboard:v0.1.0` build; default Compose stack reaches healthy (gateway `/healthz` OK, dashboard HTTP 200); `--profile s2` stack boots the gateway against Postgres (`store=postgres`, healthy). See `docs/SECURITY_AUDIT.md` for the dependency-audit gate (`cargo audit` clean — 0 vulnerabilities — after the `sqlx` 0.9 + `biscuit-auth` 7 + `rmcp` 3.15 upgrades; v0.1.0 is a preview, not a production sign-off).
+Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-dashboard:v0.1.0` build; default Compose stack reaches healthy (gateway `/healthz` OK, dashboard HTTP 200); `--profile s2` stack boots the gateway against Postgres (`store=postgres`, healthy). v0.1.0 is a preview, not a production sign-off.
 
 ## Run with docker compose
 
@@ -55,7 +55,7 @@ docker compose -f docker/compose.yml up --build
 - Gateway: `http://localhost:8080` (HTTP API, MCP dispatch, ops endpoints)
 - Dashboard: `http://localhost:3000`
 - State: SQLite WAL volume at `/data` (mounted `gateway-data`), config from `docker/scopegate.toml` (secure-by-default: permits nothing until rules/Cedar are configured)
-- S2 profile (`--profile s2`): Postgres + Redis for multi-node work (scaffold; see docs/SECURITY_AUDIT.md)
+- S2 profile (`--profile s2`): Postgres + Redis for multi-node work (scaffold)
 
 Single-node SQLite is the default preview topology, not production proof.
 
@@ -82,15 +82,11 @@ sha256sum -c scopegate-gateway-v0.1.0-sha256.txt
 - Config: `scopegate.toml` plus env overrides (`GATEWAY_*` / `SCOPEGATE_*`); validate with `scopegate config check` when implemented.
 - State: back up the SQLite DB (`data/scopegate.db` by default) before any upgrade; S2 (Postgres) migrations come later.
 
-## Git tag strategy — decision
+## Tag and release
 
-**`v0.1.0` is tagged on `main` after the `feat/prd-m0-m4` PR is merged.** Do not tag `v0.1.0` on the feature branch.
+`v0.1.0` is the first public tag on `main`. Do not tag `v0.1.0` on a feature branch.
 
-Rationale: `v0.1.0` is the first public/stable tag (PRD §17). The current branch `feat/prd-m0-m4` is an unmerged feature branch; tagging it `v0.1.0` would conflate a pre-release with the stable public tag.
-
-If a pre-release is needed before the merge, tag the feature branch `v0.1.0-pre.1` (or similar) and reserve `v0.1.0` for `main`.
-
-Release commands (require network/auth — do not run without it; not executed as part of this task):
+Release commands (require network/auth):
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0

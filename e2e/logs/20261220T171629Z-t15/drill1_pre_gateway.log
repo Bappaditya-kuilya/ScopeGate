@@ -1,2 +1,0 @@
-2026-12-20T17:17:09.598905Z  INFO gateway.startup: gateway: using postgres durable store database_url=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15
-2026-12-20T17:17:09.615749Z  INFO gateway.serve.http{addr=127.0.0.1:18089 store=postgres}: gateway: starting gateway HTTP server (store wired, fail-closed defaults) addr=127.0.0.1:18089 store=postgres

@@ -1,6 +1,6 @@
 # ScopeGate — 5-minute quickstart (v0.1.0 preview)
 
-> ScopeGate is a **preview**, not production-ready. There is **no security sign-off** and no release artifacts. Enforcement, Biscuit/Cedar/`rmcp` runtime, durable audit, and S2/HA are incomplete. Use for local evaluation only. See docs/STATUS.md, docs/architecture.md, docs/runbook.md.
+> ScopeGate is a **preview**, not production-ready. There is **no security sign-off** and no release artifacts. Enforcement, Biscuit/Cedar/`rmcp` runtime, durable audit, and S2/HA are incomplete. Use for local evaluation only.
 
 ## Prerequisites
 
@@ -89,4 +89,3 @@ Expect: the out-of-scope call is denied (fail-closed) and an audit entry records
 ## Honest scope
 
 - Preview only. No hosted demo URL, no signed release artifacts, no security sign-off.
-- Source of truth: docs/STATUS.md, docs/architecture.md, docs/runbook.md, docs/PRD.md.

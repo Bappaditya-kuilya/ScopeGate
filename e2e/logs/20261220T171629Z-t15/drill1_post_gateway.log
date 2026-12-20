@@ -1,5 +1,0 @@
-2026-12-20T17:17:11.733073Z  INFO gateway.startup: sqlx::postgres::notice: relation "_schema_migrations" already exists, skipping
-2026-12-20T17:17:11.737644Z  INFO gateway.startup: gateway: using postgres durable store database_url=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15
-2026-12-20T17:17:11.749152Z  INFO gateway.serve.http{addr=127.0.0.1:18089 store=postgres}: gateway: starting gateway HTTP server (store wired, fail-closed defaults) addr=127.0.0.1:18089 store=postgres
-2026-12-20T17:17:13.750603Z  INFO sqlx_core::pool::inner: ping on idle connection returned error error=error returned from database: terminating connection due to administrator command at line 3211
-2026-12-20T17:17:15.751535Z  INFO sqlx_core::pool::inner: ping on idle connection returned error error=error returned from database: terminating connection due to administrator command at line 3211

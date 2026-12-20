@@ -55,8 +55,6 @@ See docs/RELEASE.md for full release documentation.
 
 ## See also
 
-- `docs/RELEASE_READINESS.md` — readiness snapshot, evidence, blockers
-- `docs/STATUS.md` — milestone/status truth
 - `scripts/release_checklist.sh` — printable checklist helper
 - `e2e/README.md` — demo flow prep and current limitations
 
