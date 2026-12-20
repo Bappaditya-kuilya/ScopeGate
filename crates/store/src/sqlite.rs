@@ -1192,9 +1192,10 @@ impl Store for SqliteStore {
         }
     }
 
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: crate::RateLimitSnapshotRecord,
+        snapshot: &crate::RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<crate::RateLimitSnapshotRecord> {
         #[cfg(feature = "sqlite-sqlx")]
         {
@@ -1204,25 +1205,73 @@ impl Store for SqliteStore {
                 ));
             }
             let pool = self.pool()?;
-            sqlx::query(
-                "INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at) \
-                 VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   snapshot_json=excluded.snapshot_json, \
-                   updated_at=excluded.updated_at",
+            // Atomic compare-and-swap inside one immediate transaction so the
+            // read-check-write is serialized against other writers.
+            let mut conn = pool
+                .acquire()
+                .await
+                .map_err(|e| map_durable_error("sqlite acquire cas snapshot", e))?;
+            sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| map_durable_error("sqlite begin cas snapshot", e))?;
+            let new_version: Option<u32> = sqlx::query(
+                "UPDATE rate_limit_snapshots
+                 SET snapshot_json = ?2, updated_at = ?3, version = version + 1
+                 WHERE id = ?1 AND version = ?4
+                 RETURNING version",
             )
             .bind("global")
             .bind(&snapshot.snapshot_json)
             .bind(&snapshot.updated_at)
-            .execute(pool)
+            .bind(expected_version as i32)
+            .fetch_optional(&mut *conn)
             .await
-            .map_err(|e| map_durable_error("sqlite save rate limit snapshot", e))?;
-            return Ok(snapshot);
+            .ok()
+            .flatten()
+            .and_then(|r| r.try_get::<i32, _>("version").ok().map(|v| v as u32));
+            let new_version = match new_version {
+                Some(v) => v,
+                None => {
+                    // No row updated: either a version mismatch (row exists) or
+                    // first-ever write (no row). Try inserting only if absent.
+                    let inserted: Option<u32> = sqlx::query(
+                        "INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at, version)
+                         SELECT ?1, ?2, ?3, 1
+                         WHERE NOT EXISTS (SELECT 1 FROM rate_limit_snapshots WHERE id = ?1)
+                         RETURNING version",
+                    )
+                    .bind("global")
+                    .bind(&snapshot.snapshot_json)
+                    .bind(&snapshot.updated_at)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.try_get::<i32, _>("version").ok().map(|v| v as u32));
+                    match inserted {
+                        Some(v) => v,
+                        None => {
+                            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                            return Err(StoreError::Conflict(format!(
+                                "rate limit snapshot version mismatch: expected {expected_version}"
+                            )));
+                        }
+                    }
+                }
+            };
+            if let Err(e) = sqlx::query("COMMIT").execute(&mut *conn).await {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(map_durable_error("sqlite commit cas snapshot", e));
+            }
+            let mut saved = snapshot.clone();
+            saved.version = new_version;
+            Ok(saved)
         }
         #[cfg(not(feature = "sqlite-sqlx"))]
         {
-            let _ = snapshot;
-            Err(self.durable_unavailable("sqlite save_rate_limit_snapshot"))
+            let _ = (snapshot, expected_version);
+            Err(self.durable_unavailable("sqlite save_rate_limit_snapshot_cas"))
         }
     }
 
@@ -1233,7 +1282,7 @@ impl Store for SqliteStore {
         {
             let pool = self.pool()?;
             let row = sqlx::query(
-                "SELECT snapshot_json, updated_at FROM rate_limit_snapshots WHERE id = ?1",
+                "SELECT snapshot_json, updated_at, version FROM rate_limit_snapshots WHERE id = ?1",
             )
             .bind("global")
             .fetch_optional(pool)
@@ -1247,6 +1296,10 @@ impl Store for SqliteStore {
                     updated_at: r
                         .try_get("updated_at")
                         .map_err(|e| StoreError::Invalid(e.to_string()))?,
+                    version: r
+                        .try_get::<i32, _>("version")
+                        .map_err(|e| StoreError::Invalid(e.to_string()))?
+                        as u32,
                 }));
             }
             return Ok(None);
@@ -1679,7 +1732,7 @@ mod tests {
         .unwrap();
         store.connect().await.unwrap();
         let first_mig = store.migrate().await.unwrap();
-        assert_eq!(first_mig, vec![1, 2, 3]);
+        assert_eq!(first_mig, vec![1, 2, 3, 4]);
 
         store
             .upsert_policy(PolicyRecord {
@@ -2302,8 +2355,9 @@ mod tests {
         let rec = crate::RateLimitSnapshotRecord {
             snapshot_json: r#"{"tokens":{"tok":{"total_calls":3,"budget_used":9,"token_window":{"window_start":0,"count":3},"tool_windows":{},"tool_calls":{"t":3}}}}"#.into(),
             updated_at: "10".into(),
+            ..Default::default()
         };
-        store.save_rate_limit_snapshot(rec.clone()).await.unwrap();
+        store.save_rate_limit_snapshot_cas(&rec, 0).await.unwrap();
         drop(store);
 
         let mut reopened = SqliteStore::new(StoreConfig {
@@ -2314,7 +2368,9 @@ mod tests {
         .unwrap();
         reopened.connect().await.unwrap();
         let loaded = reopened.load_rate_limit_snapshot().await.unwrap().unwrap();
-        assert_eq!(loaded, rec);
+        assert_eq!(loaded.snapshot_json, rec.snapshot_json);
+        assert_eq!(loaded.updated_at, rec.updated_at);
+        assert_eq!(loaded.version, 1);
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{path}-shm"));

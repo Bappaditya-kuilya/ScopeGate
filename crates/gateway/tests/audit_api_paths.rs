@@ -163,11 +163,12 @@ impl Store for FailAudit {
     ) -> store::StoreResult<store::ToolPinRecord> {
         self.inner.upsert_tool_pin(r).await
     }
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        s: store::RateLimitSnapshotRecord,
+        s: &store::RateLimitSnapshotRecord,
+        _v: u32,
     ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-        self.inner.save_rate_limit_snapshot(s).await
+        self.inner.save_rate_limit_snapshot_cas(s, 0).await
     }
     async fn load_rate_limit_snapshot(
         &self,

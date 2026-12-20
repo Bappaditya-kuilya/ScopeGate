@@ -1039,12 +1039,14 @@ impl AppState {
         // failures fail closed like the load path; never overwrite blindly.
         // Sequential sharing is exact via merge; truly concurrent increments
         // from a stale base can undercount by at most the concurrent delta.
+        let mut expected_version: u32 = 0;
         let merged_snapshot = match store
             .load_rate_limit_snapshot()
             .await
             .map_err(|e| format!("rate limit snapshot load failed (fail-closed): {e}"))?
         {
             Some(rec) => {
+                expected_version = rec.version;
                 let stored: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
                     serde_json::from_str(&rec.snapshot_json).map_err(|e| {
                         format!("rate limit snapshot deserialize failed (fail-closed): {e}")
@@ -1058,10 +1060,10 @@ impl AppState {
                 }
                 let mut base = InMemoryRateLimitTracker::default();
                 base.restore_snapshot(stored);
-                base.merge_snapshot(local_snapshot);
+                base.merge_snapshot(local_snapshot.clone());
                 base.snapshot()
             }
-            None => local_snapshot,
+            None => local_snapshot.clone(),
         };
         let snapshot_json = serde_json::to_string(&merged_snapshot)
             .map_err(|e| format!("rate limit snapshot serialize failed (fail-closed): {e}"))?;
@@ -1069,17 +1071,77 @@ impl AppState {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis().to_string())
             .unwrap_or_else(|_| "0".to_string());
-        let rec = RateLimitSnapshotRecord {
+        let mut rec = RateLimitSnapshotRecord {
             snapshot_json,
             updated_at,
+            ..Default::default()
         };
-        store
-            .save_rate_limit_snapshot(rec)
-            .await
-            .map_err(|e| format!("rate limit snapshot save failed (fail-closed): {e}"))?;
-        self.rate_limit_snapshot_dirty
-            .store(false, Ordering::Relaxed);
-        Ok(true)
+        // Compare-and-swap with bounded retries: a concurrent node that
+        // persisted first bumps the write counter, so a stale-base merge must
+        // re-read, re-merge, and retry instead of blindly overwriting.
+        let mut retries = 0u32;
+        loop {
+            match store
+                .save_rate_limit_snapshot_cas(&rec, expected_version)
+                .await
+            {
+                Ok(_) => {
+                    self.rate_limit_snapshot_dirty
+                        .store(false, Ordering::Relaxed);
+                    return Ok(true);
+                }
+                Err(store::StoreError::Conflict(_)) => {
+                    if retries >= 3 {
+                        return Err(
+                            "rate limit snapshot CAS exhausted retries (fail-closed)".into()
+                        );
+                    }
+                    retries += 1;
+                    // Re-read the stored base and re-merge local on top.
+                    let stored = match store.load_rate_limit_snapshot().await {
+                        Ok(Some(r)) => r,
+                        Ok(None) => {
+                            // Row vanished between read and CAS: retry with 0.
+                            RateLimitSnapshotRecord {
+                                snapshot_json: String::new(),
+                                updated_at: String::new(),
+                                version: 0,
+                            }
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "rate limit snapshot reload failed (fail-closed): {e}"
+                            ))
+                        }
+                    };
+                    let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+                    let stored_snap: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+                        serde_json::from_str(&stored.snapshot_json).map_err(|e| {
+                            format!("rate limit snapshot deserialize failed (fail-closed): {e}")
+                        })?;
+                    if stored_snap.version > supported {
+                        return Err(format!(
+                            "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                            stored_snap.version
+                        ));
+                    }
+                    let mut base = InMemoryRateLimitTracker::default();
+                    base.restore_snapshot(stored_snap);
+                    base.merge_snapshot(local_snapshot.clone());
+                    let remerged = base.snapshot();
+                    let remerged_json = serde_json::to_string(&remerged).map_err(|e| {
+                        format!("rate limit snapshot serialize failed (fail-closed): {e}")
+                    })?;
+                    rec.snapshot_json.clone_from(&remerged_json);
+                    expected_version = stored.version;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "rate limit snapshot save failed (fail-closed): {e}"
+                    ));
+                }
+            }
+        }
     }
 
     /// Persist rate/budget snapshot only when in-memory counters changed since last persist.
@@ -2728,11 +2790,12 @@ sys.stdin.readline()
         ) -> store::StoreResult<store::ToolPinRecord> {
             Ok(record)
         }
-        async fn save_rate_limit_snapshot(
+        async fn save_rate_limit_snapshot_cas(
             &self,
-            snapshot: store::RateLimitSnapshotRecord,
+            snapshot: &store::RateLimitSnapshotRecord,
+            _expected_version: u32,
         ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-            Ok(snapshot)
+            Ok(snapshot.clone())
         }
         async fn load_rate_limit_snapshot(
             &self,
@@ -2892,11 +2955,12 @@ sys.stdin.readline()
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,

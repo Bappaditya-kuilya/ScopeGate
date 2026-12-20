@@ -352,13 +352,12 @@ async fn restart_caveat_full_snapshot_global_no_integrity_signature_is_documente
 #[tokio::test]
 async fn restart_rejects_snapshot_from_newer_schema_version_fail_closed() {
     let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
-    store
-        .save_rate_limit_snapshot(RateLimitSnapshotRecord {
-            snapshot_json: r#"{"version":999,"tokens":{}}"#.to_string(),
-            updated_at: "0".to_string(),
-        })
-        .await
-        .unwrap();
+    let rec = RateLimitSnapshotRecord {
+        snapshot_json: r#"{"version":999,"tokens":{}}"#.to_string(),
+        updated_at: "0".to_string(),
+        ..Default::default()
+    };
+    store.save_rate_limit_snapshot_cas(&rec, 0).await.unwrap();
 
     let mut state = AppState::fail_closed().with_store(store);
     state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
@@ -377,13 +376,12 @@ async fn restart_rejects_snapshot_from_newer_schema_version_fail_closed() {
 #[tokio::test]
 async fn restart_accepts_legacy_snapshot_without_version() {
     let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
-    store
-        .save_rate_limit_snapshot(RateLimitSnapshotRecord {
-            snapshot_json: r#"{"tokens":{}}"#.to_string(),
-            updated_at: "0".to_string(),
-        })
-        .await
-        .unwrap();
+    let rec = RateLimitSnapshotRecord {
+        snapshot_json: r#"{"tokens":{}}"#.to_string(),
+        updated_at: "0".to_string(),
+        ..Default::default()
+    };
+    store.save_rate_limit_snapshot_cas(&rec, 0).await.unwrap();
 
     let mut state = AppState::fail_closed().with_store(store);
     state.config = GatewayConfig::default().with_rules(vec![Rule::exact(

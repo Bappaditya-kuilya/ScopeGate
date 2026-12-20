@@ -3064,11 +3064,12 @@ mod tests {
         ) -> store::StoreResult<store::ToolPinRecord> {
             Ok(record)
         }
-        async fn save_rate_limit_snapshot(
+        async fn save_rate_limit_snapshot_cas(
             &self,
-            snapshot: store::RateLimitSnapshotRecord,
+            snapshot: &store::RateLimitSnapshotRecord,
+            _expected_version: u32,
         ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-            Ok(snapshot)
+            Ok(snapshot.clone())
         }
         async fn load_rate_limit_snapshot(
             &self,
@@ -3519,11 +3520,12 @@ mod tests {
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,
@@ -3782,11 +3784,12 @@ mod tests {
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,

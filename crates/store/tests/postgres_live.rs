@@ -596,19 +596,24 @@ async fn pg_live_rate_limit_snapshot_save_load_roundtrip() {
     let rec = RateLimitSnapshotRecord {
         snapshot_json: r#"{"tokens":{"tok":{"total_calls":3,"budget_used":9}}}"#.into(),
         updated_at: "10".into(),
+        ..Default::default()
     };
     let saved = store
-        .save_rate_limit_snapshot(rec.clone())
+        .save_rate_limit_snapshot_cas(&rec, 0)
         .await
         .expect("postgres save rate limit snapshot");
-    assert_eq!(saved, rec);
+    assert_eq!(saved.snapshot_json, rec.snapshot_json);
+    assert_eq!(saved.updated_at, rec.updated_at);
+    assert_eq!(saved.version, 1); // first write bumps 0 -> 1
 
     let loaded = store
         .load_rate_limit_snapshot()
         .await
         .expect("postgres load rate limit snapshot")
         .expect("rate limit snapshot exists");
-    assert_eq!(loaded, rec);
+    assert_eq!(loaded.snapshot_json, rec.snapshot_json);
+    assert_eq!(loaded.updated_at, rec.updated_at);
+    assert_eq!(loaded.version, 1);
 
     // Restart continuity: a fresh store handle loads the committed snapshot.
     let mut store2 = PostgresStore::new(StoreConfig {

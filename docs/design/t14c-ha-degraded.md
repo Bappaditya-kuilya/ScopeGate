@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed; §6A degraded-observable step 1 + §3 approval-eviction step 2 + §4 audit-tail batch/lock step 3 implemented + unit-tested 2026-12-20; rate CAS (§2) and HA drill (§5) not implemented. Scope: `tasks/todo.md` T14c (`tasks/todo.md:111-115`): "Atomic counters / HA / degraded-mode
+Proposed; §6A degraded-observable step 1 + §3 approval-eviction step 2 + §4 audit-tail batch/lock step 3 + §2 rate CAS step 4 implemented + unit-tested 2026-12-20; HA drill (§5) not implemented, deferred to Checkpoint F (multi-node). Scope: `tasks/todo.md` T14c (`tasks/todo.md:111-115`): "Atomic counters / HA / degraded-mode
 design … design doc + drills; degraded mode fail-closed/observable."
 
 No code, migration, drill, or two-node load evidence in this document is complete. Where this text says "recommended", that is a

@@ -1173,9 +1173,10 @@ impl Store for PostgresStore {
         }
     }
 
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: crate::RateLimitSnapshotRecord,
+        snapshot: &crate::RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<crate::RateLimitSnapshotRecord> {
         #[cfg(feature = "postgres-sqlx")]
         {
@@ -1185,25 +1186,56 @@ impl Store for PostgresStore {
                 ));
             }
             let pool = self.pool()?;
-            sqlx::query(
-                "INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at) \
-                 VALUES ($1, $2, $3) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   snapshot_json=EXCLUDED.snapshot_json, \
-                   updated_at=EXCLUDED.updated_at",
+            // Atomic compare-and-swap: bump the write counter only when it still
+            // equals the version the caller last read. The INSERT arm covers the
+            // first-ever write (no row yet). Zero rows returned => lost update,
+            // caller must re-read, re-merge, retry.
+            let row = sqlx::query(
+                r#"
+                WITH upd AS (
+                    UPDATE rate_limit_snapshots
+                    SET snapshot_json = $2, updated_at = $3, version = version + 1
+                    WHERE id = $1 AND version = $4
+                    RETURNING version
+                ),
+                ins AS (
+                    INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at, version)
+                    SELECT $1, $2, $3, 1
+                    WHERE NOT EXISTS (SELECT 1 FROM upd)
+                      AND NOT EXISTS (SELECT 1 FROM rate_limit_snapshots WHERE id = $1)
+                    RETURNING version
+                )
+                SELECT version FROM upd
+                UNION ALL
+                SELECT version FROM ins
+                "#,
             )
             .bind("global")
             .bind(&snapshot.snapshot_json)
             .bind(&snapshot.updated_at)
-            .execute(pool)
+            .bind(expected_version as i32)
+            .fetch_optional(pool)
             .await
-            .map_err(|e| map_durable_error("postgres save rate limit snapshot", e))?;
-            return Ok(snapshot);
+            .map_err(|e| map_durable_error("postgres cas rate limit snapshot", e))?;
+            let new_version: u32 = match row {
+                Some(r) => {
+                    r.try_get::<i32, _>("version")
+                        .map_err(|e| StoreError::Invalid(e.to_string()))? as u32
+                }
+                None => {
+                    return Err(StoreError::Conflict(format!(
+                        "rate limit snapshot version mismatch: expected {expected_version}"
+                    )));
+                }
+            };
+            let mut saved = snapshot.clone();
+            saved.version = new_version;
+            return Ok(saved);
         }
         #[cfg(not(feature = "postgres-sqlx"))]
         {
-            let _ = snapshot;
-            Err(self.durable_unavailable("postgres save_rate_limit_snapshot"))
+            let _ = (snapshot, expected_version);
+            Err(self.durable_unavailable("postgres save_rate_limit_snapshot_cas"))
         }
     }
 
@@ -1214,7 +1246,7 @@ impl Store for PostgresStore {
         {
             let pool = self.pool()?;
             let row = sqlx::query(
-                "SELECT snapshot_json, updated_at FROM rate_limit_snapshots WHERE id = $1",
+                "SELECT snapshot_json, updated_at, version FROM rate_limit_snapshots WHERE id = $1",
             )
             .bind("global")
             .fetch_optional(pool)
@@ -1228,6 +1260,10 @@ impl Store for PostgresStore {
                     updated_at: r
                         .try_get("updated_at")
                         .map_err(|e| StoreError::Invalid(e.to_string()))?,
+                    version: r
+                        .try_get::<i32, _>("version")
+                        .map_err(|e| StoreError::Invalid(e.to_string()))?
+                        as u32,
                 }));
             }
             return Ok(None);
@@ -1443,10 +1479,14 @@ mod tests {
         ));
         assert!(matches!(
             store
-                .save_rate_limit_snapshot(RateLimitSnapshotRecord {
-                    snapshot_json: "{}".into(),
-                    updated_at: "now".into(),
-                })
+                .save_rate_limit_snapshot_cas(
+                    &RateLimitSnapshotRecord {
+                        snapshot_json: "{}".into(),
+                        updated_at: "now".into(),
+                        ..Default::default()
+                    },
+                    0,
+                )
                 .await,
             Err(StoreError::Unavailable(_))
         ));

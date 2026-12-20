@@ -330,12 +330,18 @@ pub struct ToolPinRecord {
 
 /// Persisted rate/budget counter snapshot for restart-safe enforcement.
 /// Stores serialized tracker state; gateway owns validation/restore semantics.
+/// `version` is the DB write counter used for compare-and-swap persistence;
+/// it is distinct from `RateLimitTrackerSnapshot.version` (the schema version
+/// embedded in `snapshot_json`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct RateLimitSnapshotRecord {
     /// JSON-serialized `scopegate_core::rate_limit::RateLimitTrackerSnapshot`.
     pub snapshot_json: String,
     /// Opaque update timestamp for observability.
     pub updated_at: String,
+    /// Write counter for CAS persistence (DB column `version`).
+    #[serde(default)]
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -447,9 +453,14 @@ pub trait Store: Send + Sync {
     ) -> StoreResult<Option<ToolPinRecord>>;
     async fn upsert_tool_pin(&self, record: ToolPinRecord) -> StoreResult<ToolPinRecord>;
     /// Persist rate/budget counter snapshot for restart-safe enforcement.
-    async fn save_rate_limit_snapshot(
+    /// Compare-and-swap: writes only when the current DB write counter equals
+    /// `expected_version` (the version the caller last read). On mismatch the
+    /// write is rejected with `StoreError::Conflict` and the caller must
+    /// re-read, re-merge, and retry (bounded) before failing closed.
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: RateLimitSnapshotRecord,
+        snapshot: &RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord>;
     /// Load persisted rate/budget counter snapshot, if any.
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>>;
@@ -537,11 +548,12 @@ impl Store for UnimplementedStore {
     async fn upsert_tool_pin(&self, _record: ToolPinRecord) -> StoreResult<ToolPinRecord> {
         Err(StoreError::NotImplemented("upsert_tool_pin"))
     }
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        _snapshot: RateLimitSnapshotRecord,
+        _snapshot: &RateLimitSnapshotRecord,
+        _expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord> {
-        Err(StoreError::NotImplemented("save_rate_limit_snapshot"))
+        Err(StoreError::NotImplemented("save_rate_limit_snapshot_cas"))
     }
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>> {
         Err(StoreError::NotImplemented("load_rate_limit_snapshot"))
@@ -1074,9 +1086,10 @@ impl Store for InMemoryStore {
         Ok(record)
     }
 
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: RateLimitSnapshotRecord,
+        snapshot: &RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord> {
         if snapshot.snapshot_json.trim().is_empty() {
             return Err(StoreError::Invalid(
@@ -1084,8 +1097,20 @@ impl Store for InMemoryStore {
             ));
         }
         let mut st = self.lock()?;
-        st.rate_limit_snapshot = Some(snapshot.clone());
-        Ok(snapshot)
+        let stored_version = st
+            .rate_limit_snapshot
+            .as_ref()
+            .map(|r| r.version)
+            .unwrap_or(0);
+        if stored_version != expected_version {
+            return Err(StoreError::Conflict(format!(
+                "rate limit snapshot version mismatch: expected {expected_version}, found {stored_version}"
+            )));
+        }
+        let mut next = snapshot.clone();
+        next.version = stored_version.saturating_add(1);
+        st.rate_limit_snapshot = Some(next.clone());
+        Ok(next)
     }
 
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>> {
@@ -1870,17 +1895,26 @@ mod tests {
         let rec = RateLimitSnapshotRecord {
             snapshot_json: r#"{"tokens":{"tok":{"total_calls":2,"budget_used":5,"token_window":{"window_start":0,"count":2},"tool_windows":{},"tool_calls":{"tool":2}}}}"#.into(),
             updated_at: "1".into(),
+            ..Default::default()
         };
-        let saved = store.save_rate_limit_snapshot(rec.clone()).await.unwrap();
-        assert_eq!(saved, rec);
+        let saved = store.save_rate_limit_snapshot_cas(&rec, 0).await.unwrap();
+        assert_eq!(saved.snapshot_json, rec.snapshot_json);
+        assert_eq!(saved.updated_at, rec.updated_at);
+        assert_eq!(saved.version, 1); // first write bumps 0 -> 1
         let loaded = store.load_rate_limit_snapshot().await.unwrap().unwrap();
-        assert_eq!(loaded, rec);
+        assert_eq!(loaded.snapshot_json, rec.snapshot_json);
+        assert_eq!(loaded.updated_at, rec.updated_at);
+        assert_eq!(loaded.version, 1);
 
         let err = store
-            .save_rate_limit_snapshot(RateLimitSnapshotRecord {
-                snapshot_json: " ".into(),
-                updated_at: "2".into(),
-            })
+            .save_rate_limit_snapshot_cas(
+                &RateLimitSnapshotRecord {
+                    snapshot_json: " ".into(),
+                    updated_at: "2".into(),
+                    ..Default::default()
+                },
+                0,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::Invalid(_)));
