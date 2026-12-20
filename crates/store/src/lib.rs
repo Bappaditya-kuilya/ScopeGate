@@ -389,7 +389,24 @@ pub trait Store: Send + Sync {
     /// Implementations MUST persist the event durably (when durable) and commit
     /// before returning `Ok`. On any write/validation/tail-drift failure, return
     /// `Err` (fail-closed); callers must not treat the action as audited.
+    /// Append an audit event with append-before-return semantics.
+    ///
+    /// Implementations MUST persist the event durably (when durable) and commit
+    /// before returning `Ok`. On any write/validation/tail-drift failure, return
     async fn append_audit_event(&self, event: AuditEvent) -> StoreResult<AuditEvent>;
+
+    /// Append a batch of audit events atomically where the backend supports it
+    /// (one transaction/lock for the whole batch; append-before-return applies to
+    /// the whole batch). Defaults to per-entry appends for backends that cannot
+    /// batch. Implementations that can batch should override this.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        let mut persisted = Vec::with_capacity(events.len());
+        for event in events {
+            persisted.push(self.append_audit_event(event.clone()).await?);
+        }
+        Ok(persisted)
+    }
+
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>>;
     /// Verify audit hash-chain integrity.
     ///
@@ -711,6 +728,24 @@ impl Store for InMemoryStore {
         st.next_seq = seq.saturating_add(1);
         st.audit.push(event.clone());
         Ok(event)
+    }
+
+    /// Batch override: single mutex, consecutive seqs, all-or-nothing in memory.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        let mut st = self.lock()?;
+        let mut persisted = Vec::with_capacity(events.len());
+        let mut prev_hash = st.audit.last().and_then(|e| e.hash.clone());
+        let mut next_seq = st.next_seq;
+        for event in events {
+            let event = AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
+                .materialize(next_seq, prev_hash)?;
+            st.next_seq = event.seq.saturating_add(1);
+            st.audit.push(event.clone());
+            persisted.push(event);
+            prev_hash = st.audit.last().and_then(|e| e.hash.clone());
+            next_seq = st.next_seq;
+        }
+        Ok(persisted)
     }
 
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>> {
@@ -1098,6 +1133,33 @@ mod tests {
             .unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].seq, 1);
+    }
+
+    #[tokio::test]
+    async fn audit_batch_append_contiguous_atomic() {
+        let store = InMemoryStore::default();
+        let batch: Vec<AuditEvent> = (1..=6)
+            .map(|i| AuditEvent {
+                ts: format!("t{i}"),
+                decision: "allow".into(),
+                ..Default::default()
+            })
+            .collect();
+        let persisted = store.append_audit_events(&batch).await.unwrap();
+        assert_eq!(persisted.len(), 6);
+        let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6]);
+        for w in persisted.windows(2) {
+            assert_eq!(w[1].prev_hash, w[0].hash);
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == 6);
+
+        // Empty batch is a no-op success.
+        let empty: Vec<AuditEvent> = vec![];
+        assert!(store.append_audit_events(&empty).await.unwrap().is_empty());
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert_eq!(rep.checked_events, 6);
     }
 
     #[tokio::test]

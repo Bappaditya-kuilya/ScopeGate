@@ -157,9 +157,28 @@ impl Store for SqliteStore {
     async fn append_audit_event(&self, event: AuditEvent) -> StoreResult<AuditEvent> {
         #[cfg(feature = "sqlite-sqlx")]
         {
-            event.validate_for_append()?;
+            let mut persisted = self.append_audit_events(&[event]).await?;
+            Ok(persisted.remove(0))
+        }
+        #[cfg(not(feature = "sqlite-sqlx"))]
+        {
+            let _ = event;
+            Err(self.durable_unavailable("sqlite append_audit_event"))
+        }
+    }
+
+    /// Batch override: one `BEGIN IMMEDIATE` transaction around all inserts, head
+    /// read once, consecutive seqs, single commit. All-or-nothing per batch.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        #[cfg(feature = "sqlite-sqlx")]
+        {
+            if events.is_empty() {
+                return Ok(vec![]);
+            }
+            for event in events {
+                event.validate_for_append()?;
+            }
             let pool = self.pool()?;
-            // Immediate tx serializes writers so seq/head chain is stable; commit before return.
             let mut conn = pool
                 .acquire()
                 .await
@@ -168,7 +187,6 @@ impl Store for SqliteStore {
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| map_durable_error("sqlite begin audit append", e))?;
-
             let head =
                 match sqlx::query("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
                     .fetch_optional(&mut *conn)
@@ -180,7 +198,7 @@ impl Store for SqliteStore {
                         return Err(map_durable_error("sqlite read audit head", e));
                     }
                 };
-            let (next_seq, prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
+            let (mut next_seq, mut prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
                 let s: i64 = match r.try_get("seq") {
                     Ok(v) => v,
                     Err(e) => {
@@ -193,52 +211,58 @@ impl Store for SqliteStore {
             } else {
                 (1, None)
             };
-            let event = match crate::AuditAppendPlan::for_tail(event, prev_hash.clone())
-                .materialize(next_seq, prev_hash)
-            {
-                Ok(ev) => ev,
-                Err(e) => {
+            let mut persisted = Vec::with_capacity(events.len());
+            for event in events {
+                let event = match crate::AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
+                    .materialize(next_seq, prev_hash)
+                {
+                    Ok(ev) => ev,
+                    Err(e) => {
+                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                        return Err(e);
+                    }
+                };
+                let ins = sqlx::query(
+                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )
+                .bind(event.seq)
+                .bind(&event.ts)
+                .bind(&event.task_id)
+                .bind(&event.tool)
+                .bind(&event.decision)
+                .bind(&event.reason)
+                .bind(&event.args_digest)
+                .bind(&event.result_digest)
+                .bind(&event.prev_hash)
+                .bind(&event.hash)
+                .execute(&mut *conn)
+                .await;
+                if let Err(e) = ins {
                     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                    return Err(e);
+                    let msg = e.to_string();
+                    if msg.contains("UNIQUE") || msg.contains("PRIMARY KEY") {
+                        return Err(StoreError::Conflict(format!(
+                            "audit append conflict at seq {}: {msg}",
+                            event.seq
+                        )));
+                    }
+                    return Err(map_durable_error("sqlite insert audit event", e));
                 }
-            };
-            let ins = sqlx::query(
-                "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )
-            .bind(event.seq)
-            .bind(&event.ts)
-            .bind(&event.task_id)
-            .bind(&event.tool)
-            .bind(&event.decision)
-            .bind(&event.reason)
-            .bind(&event.args_digest)
-            .bind(&event.result_digest)
-            .bind(&event.prev_hash)
-            .bind(&event.hash)
-            .execute(&mut *conn)
-            .await;
-            if let Err(e) = ins {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                let msg = e.to_string();
-                if msg.contains("UNIQUE") || msg.contains("PRIMARY KEY") {
-                    return Err(StoreError::Conflict(format!(
-                        "audit append conflict at seq {}: {msg}",
-                        event.seq
-                    )));
-                }
-                return Err(map_durable_error("sqlite insert audit event", e));
+                persisted.push(event.clone());
+                next_seq = event.seq.saturating_add(1);
+                prev_hash = event.hash.clone();
             }
             if let Err(e) = sqlx::query("COMMIT").execute(&mut *conn).await {
                 let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
                 return Err(map_durable_error("sqlite commit audit append", e));
             }
-            return Ok(event);
+            Ok(persisted)
         }
         #[cfg(not(feature = "sqlite-sqlx"))]
         {
-            let _ = event;
-            Err(self.durable_unavailable("sqlite append_audit_event"))
+            let _ = events;
+            Err(self.durable_unavailable("sqlite append_audit_events"))
         }
     }
 
@@ -1319,6 +1343,43 @@ mod tests {
             .unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].task_id.as_deref(), Some("b"));
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
+    async fn sqlite_audit_batch_append_contiguous() {
+        let store = setup("audit_batch").await;
+        let batch: Vec<AuditEvent> = (1..=5)
+            .map(|i| AuditEvent {
+                ts: format!("t{i}"),
+                decision: "allow".into(),
+                task_id: Some("a".into()),
+                ..Default::default()
+            })
+            .collect();
+        let persisted = store.append_audit_events(&batch).await.unwrap();
+        assert_eq!(persisted.len(), 5);
+        let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+        for w in persisted.windows(2) {
+            assert_eq!(w[1].prev_hash, w[0].hash);
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == 5);
+
+        // A second batch continues from the head (not restarted at 1).
+        let batch2: Vec<AuditEvent> = (1..=3)
+            .map(|_| AuditEvent {
+                ts: "t2".into(),
+                decision: "deny".into(),
+                ..Default::default()
+            })
+            .collect();
+        let persisted2 = store.append_audit_events(&batch2).await.unwrap();
+        let seqs2: Vec<i64> = persisted2.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs2, vec![6, 7, 8]);
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == 8);
     }
 
     #[cfg(feature = "sqlite-sqlx")]

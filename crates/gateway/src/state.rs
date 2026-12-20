@@ -799,42 +799,32 @@ impl AppState {
     }
 
     /// Persist in-memory lifecycle audit entries to durable store (append-before-return hook).
-    /// Fail-closed: returns error on append/verification failure and records metrics.
+    /// Fail-closed: returns error on append failure and records metrics.
+    /// One persist batch is a single store transaction/lock; the whole batch commits
+    /// atomically or not at all. Per-persist full chain verify is dropped (O(chain) per
+    /// persist); chain integrity is verified on `GET /v1/audit/verify` and on a periodic
+    /// schedule instead — the appended entries' `prev_hash` equals the head hash read
+    /// under lock, which the tail-lock design already guarantees structurally.
     pub async fn persist_audit_log(&self, log: &[AuditEntry]) -> Result<Vec<AuditEvent>, String> {
         let Some(store) = &self.store else {
             return Err("audit persistence unavailable: no store configured".into());
         };
-        let mut persisted = Vec::with_capacity(log.len());
-        for entry in log {
-            match store.append_audit_event(to_store_audit_event(entry)).await {
-                Ok(ev) => {
-                    self.metrics.record_audit_append_success();
-                    persisted.push(ev);
-                }
-                Err(e) => {
-                    self.metrics.record_audit_append_failure();
-                    return Err(format!("audit append failed (fail-closed): {e}"));
-                }
-            }
+        if log.is_empty() {
+            return Ok(vec![]);
         }
-        // Extra integrity check hook for durable fail-closed behavior.
-        match store.verify_audit_chain().await {
-            Ok(report) if report.ok => {}
-            Ok(report) => {
-                self.metrics.record_audit_append_failure();
-                return Err(format!(
-                    "audit chain verification failed after persist: {}",
-                    report
-                        .message
-                        .unwrap_or_else(|| "integrity violation".into())
-                ));
+        let store_events: Vec<AuditEvent> = log.iter().map(to_store_audit_event).collect();
+        match store.append_audit_events(&store_events).await {
+            Ok(persisted) => {
+                for _ in &persisted {
+                    self.metrics.record_audit_append_success();
+                }
+                Ok(persisted)
             }
             Err(e) => {
                 self.metrics.record_audit_append_failure();
-                return Err(format!("audit chain verification unavailable: {e}"));
+                Err(format!("audit append failed (fail-closed): {e}"))
             }
         }
-        Ok(persisted)
     }
 
     /// Approval integration hook: query store-backed approval records.
@@ -1821,6 +1811,39 @@ mod tests {
         let state = AppState::fail_closed();
         let err = state.persist_audit_log(&[]).await.unwrap_err();
         assert!(err.contains("no store configured"));
+    }
+
+    #[tokio::test]
+    async fn persist_audit_log_batch_contiguous() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config.runtime_hooks.persist_audit_events = true;
+
+        let req = base_req();
+        let (_, log) = state.handle_with_audit_log(&req);
+        assert!(!log.is_empty());
+        let persisted = state.persist_audit_log(&log).await.unwrap();
+        assert_eq!(persisted.len(), log.len());
+        let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (1..=log.len() as i64).collect::<Vec<_>>());
+        for w in persisted.windows(2) {
+            assert_eq!(w[1].prev_hash, w[0].hash);
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == log.len() as u64);
+
+        // A second batch continues from the head (not restarted at 1).
+        let req2 = base_req();
+        let (_, log2) = state.handle_with_audit_log(&req2);
+        let persisted2 = state.persist_audit_log(&log2).await.unwrap();
+        let start = *seqs.last().unwrap() + 1;
+        let seqs2: Vec<i64> = persisted2.iter().map(|e| e.seq).collect();
+        assert_eq!(
+            seqs2,
+            (start..=start + log2.len() as i64 - 1).collect::<Vec<_>>()
+        );
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == (log.len() + log2.len()) as u64);
     }
 
     #[tokio::test]

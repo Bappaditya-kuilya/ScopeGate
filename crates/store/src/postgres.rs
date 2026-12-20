@@ -136,6 +136,8 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     }
 }
 
+const AUDIT_TAIL_ADVISORY_LOCK_KEY: i64 = 0x534F5047;
+
 #[async_trait]
 impl Store for PostgresStore {
     fn backend(&self) -> BackendKind {
@@ -147,22 +149,43 @@ impl Store for PostgresStore {
         let _ = &event;
         #[cfg(feature = "postgres-sqlx")]
         {
-            event.validate_for_append()?;
+            let mut persisted = self.append_audit_events(&[event]).await?;
+            Ok(persisted.remove(0))
+        }
+        #[cfg(not(feature = "postgres-sqlx"))]
+        Err(self.durable_unavailable("postgres append_audit_event"))
+    }
+
+    /// Batch override: one transaction, one advisory lock on the tail, consecutive
+    /// seqs, all-or-nothing commit. Replaces whole-table LOCK TABLE EXCLUSIVE with
+    /// a narrow per-tx advisory lock so readers/other writers are not blocked.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        #[cfg(not(feature = "postgres-sqlx"))]
+        let _ = events;
+        #[cfg(feature = "postgres-sqlx")]
+        {
+            if events.is_empty() {
+                return Ok(vec![]);
+            }
+            for event in events {
+                event.validate_for_append()?;
+            }
             let pool = self.pool()?;
             let mut tx = pool
                 .begin()
                 .await
                 .map_err(|e| map_durable_error("postgres begin audit append", e))?;
-            // Serialize audit appends for hash-chain integrity.
-            sqlx::query("LOCK TABLE audit_events IN EXCLUSIVE MODE")
+            // Serialize tail allocation only; held for the tx so the batch is atomic.
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(AUDIT_TAIL_ADVISORY_LOCK_KEY)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| map_durable_error("postgres lock audit table", e))?;
+                .map_err(|e| map_durable_error("postgres advisory lock audit tail", e))?;
             let head = sqlx::query("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| map_durable_error("postgres read audit head", e))?;
-            let (next_seq, prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
+            let (mut next_seq, mut prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
                 let s: i64 = r
                     .try_get("seq")
                     .map_err(|e| StoreError::Invalid(e.to_string()))?;
@@ -171,40 +194,46 @@ impl Store for PostgresStore {
             } else {
                 (1, None)
             };
-            let event = crate::AuditAppendPlan::for_tail(event, prev_hash.clone())
-                .materialize(next_seq, prev_hash)?;
-            let ins = sqlx::query(
-                "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            )
-            .bind(event.seq)
-            .bind(&event.ts)
-            .bind(&event.task_id)
-            .bind(&event.tool)
-            .bind(&event.decision)
-            .bind(&event.reason)
-            .bind(&event.args_digest)
-            .bind(&event.result_digest)
-            .bind(&event.prev_hash)
-            .bind(&event.hash)
-            .execute(&mut *tx)
-            .await;
-            if let Err(e) = ins {
-                if is_unique_violation(&e) {
-                    return Err(StoreError::Conflict(format!(
-                        "audit append conflict at seq {}",
-                        event.seq
-                    )));
+            let mut persisted = Vec::with_capacity(events.len());
+            for event in events {
+                let event = crate::AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
+                    .materialize(next_seq, prev_hash)?;
+                let ins = sqlx::query(
+                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                )
+                .bind(event.seq)
+                .bind(&event.ts)
+                .bind(&event.task_id)
+                .bind(&event.tool)
+                .bind(&event.decision)
+                .bind(&event.reason)
+                .bind(&event.args_digest)
+                .bind(&event.result_digest)
+                .bind(&event.prev_hash)
+                .bind(&event.hash)
+                .execute(&mut *tx)
+                .await;
+                if let Err(e) = ins {
+                    if is_unique_violation(&e) {
+                        return Err(StoreError::Conflict(format!(
+                            "audit append conflict at seq {}",
+                            event.seq
+                        )));
+                    }
+                    return Err(map_durable_error("postgres insert audit event", e));
                 }
-                return Err(map_durable_error("postgres insert audit event", e));
+                persisted.push(event.clone());
+                next_seq = event.seq.saturating_add(1);
+                prev_hash = event.hash.clone();
             }
             tx.commit()
                 .await
                 .map_err(|e| map_durable_error("postgres commit audit append", e))?;
-            return Ok(event);
+            Ok(persisted)
         }
         #[cfg(not(feature = "postgres-sqlx"))]
-        Err(self.durable_unavailable("postgres append_audit_event"))
+        Err(self.durable_unavailable("postgres append_audit_events"))
     }
 
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>> {
