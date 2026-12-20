@@ -136,6 +136,8 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     }
 }
 
+const AUDIT_TAIL_ADVISORY_LOCK_KEY: i64 = 0x534F5047;
+
 #[async_trait]
 impl Store for PostgresStore {
     fn backend(&self) -> BackendKind {
@@ -147,22 +149,43 @@ impl Store for PostgresStore {
         let _ = &event;
         #[cfg(feature = "postgres-sqlx")]
         {
-            event.validate_for_append()?;
+            let mut persisted = self.append_audit_events(&[event]).await?;
+            Ok(persisted.remove(0))
+        }
+        #[cfg(not(feature = "postgres-sqlx"))]
+        Err(self.durable_unavailable("postgres append_audit_event"))
+    }
+
+    /// Batch override: one transaction, one advisory lock on the tail, consecutive
+    /// seqs, all-or-nothing commit. Replaces whole-table LOCK TABLE EXCLUSIVE with
+    /// a narrow per-tx advisory lock so readers/other writers are not blocked.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        #[cfg(not(feature = "postgres-sqlx"))]
+        let _ = events;
+        #[cfg(feature = "postgres-sqlx")]
+        {
+            if events.is_empty() {
+                return Ok(vec![]);
+            }
+            for event in events {
+                event.validate_for_append()?;
+            }
             let pool = self.pool()?;
             let mut tx = pool
                 .begin()
                 .await
                 .map_err(|e| map_durable_error("postgres begin audit append", e))?;
-            // Serialize audit appends for hash-chain integrity.
-            sqlx::query("LOCK TABLE audit_events IN EXCLUSIVE MODE")
+            // Serialize tail allocation only; held for the tx so the batch is atomic.
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(AUDIT_TAIL_ADVISORY_LOCK_KEY)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| map_durable_error("postgres lock audit table", e))?;
+                .map_err(|e| map_durable_error("postgres advisory lock audit tail", e))?;
             let head = sqlx::query("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| map_durable_error("postgres read audit head", e))?;
-            let (next_seq, prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
+            let (mut next_seq, mut prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
                 let s: i64 = r
                     .try_get("seq")
                     .map_err(|e| StoreError::Invalid(e.to_string()))?;
@@ -171,40 +194,46 @@ impl Store for PostgresStore {
             } else {
                 (1, None)
             };
-            let event = crate::AuditAppendPlan::for_tail(event, prev_hash.clone())
-                .materialize(next_seq, prev_hash)?;
-            let ins = sqlx::query(
-                "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            )
-            .bind(event.seq)
-            .bind(&event.ts)
-            .bind(&event.task_id)
-            .bind(&event.tool)
-            .bind(&event.decision)
-            .bind(&event.reason)
-            .bind(&event.args_digest)
-            .bind(&event.result_digest)
-            .bind(&event.prev_hash)
-            .bind(&event.hash)
-            .execute(&mut *tx)
-            .await;
-            if let Err(e) = ins {
-                if is_unique_violation(&e) {
-                    return Err(StoreError::Conflict(format!(
-                        "audit append conflict at seq {}",
-                        event.seq
-                    )));
+            let mut persisted = Vec::with_capacity(events.len());
+            for event in events {
+                let event = crate::AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
+                    .materialize(next_seq, prev_hash)?;
+                let ins = sqlx::query(
+                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                )
+                .bind(event.seq)
+                .bind(&event.ts)
+                .bind(&event.task_id)
+                .bind(&event.tool)
+                .bind(&event.decision)
+                .bind(&event.reason)
+                .bind(&event.args_digest)
+                .bind(&event.result_digest)
+                .bind(&event.prev_hash)
+                .bind(&event.hash)
+                .execute(&mut *tx)
+                .await;
+                if let Err(e) = ins {
+                    if is_unique_violation(&e) {
+                        return Err(StoreError::Conflict(format!(
+                            "audit append conflict at seq {}",
+                            event.seq
+                        )));
+                    }
+                    return Err(map_durable_error("postgres insert audit event", e));
                 }
-                return Err(map_durable_error("postgres insert audit event", e));
+                persisted.push(event.clone());
+                next_seq = event.seq.saturating_add(1);
+                prev_hash = event.hash.clone();
             }
             tx.commit()
                 .await
                 .map_err(|e| map_durable_error("postgres commit audit append", e))?;
-            return Ok(event);
+            Ok(persisted)
         }
         #[cfg(not(feature = "postgres-sqlx"))]
-        Err(self.durable_unavailable("postgres append_audit_event"))
+        Err(self.durable_unavailable("postgres append_audit_events"))
     }
 
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>> {
@@ -238,7 +267,7 @@ impl Store for PostgresStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(i64::MAX);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }
@@ -402,7 +431,7 @@ impl Store for PostgresStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(i64::MAX);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }
@@ -646,7 +675,7 @@ impl Store for PostgresStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(i64::MAX);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.revoked {
                 q = q.bind(v);
             }
@@ -862,7 +891,7 @@ impl Store for PostgresStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(i64::MAX);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.target_kind {
                 q = q.bind(v);
             }
@@ -1012,7 +1041,7 @@ impl Store for PostgresStore {
             ));
             let limit = query.limit.map(|v| v as i64).unwrap_or(i64::MAX);
             let offset = query.offset.map(|v| v as i64).unwrap_or(0);
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
             if let Some(v) = query.task_id {
                 q = q.bind(v);
             }
@@ -1144,9 +1173,10 @@ impl Store for PostgresStore {
         }
     }
 
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: crate::RateLimitSnapshotRecord,
+        snapshot: &crate::RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<crate::RateLimitSnapshotRecord> {
         #[cfg(feature = "postgres-sqlx")]
         {
@@ -1156,25 +1186,56 @@ impl Store for PostgresStore {
                 ));
             }
             let pool = self.pool()?;
-            sqlx::query(
-                "INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at) \
-                 VALUES ($1, $2, $3) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   snapshot_json=EXCLUDED.snapshot_json, \
-                   updated_at=EXCLUDED.updated_at",
+            // Atomic compare-and-swap: bump the write counter only when it still
+            // equals the version the caller last read. The INSERT arm covers the
+            // first-ever write (no row yet). Zero rows returned => lost update,
+            // caller must re-read, re-merge, retry.
+            let row = sqlx::query(
+                r#"
+                WITH upd AS (
+                    UPDATE rate_limit_snapshots
+                    SET snapshot_json = $2, updated_at = $3, version = version + 1
+                    WHERE id = $1 AND version = $4
+                    RETURNING version
+                ),
+                ins AS (
+                    INSERT INTO rate_limit_snapshots (id, snapshot_json, updated_at, version)
+                    SELECT $1, $2, $3, 1
+                    WHERE NOT EXISTS (SELECT 1 FROM upd)
+                      AND NOT EXISTS (SELECT 1 FROM rate_limit_snapshots WHERE id = $1)
+                    RETURNING version
+                )
+                SELECT version FROM upd
+                UNION ALL
+                SELECT version FROM ins
+                "#,
             )
             .bind("global")
             .bind(&snapshot.snapshot_json)
             .bind(&snapshot.updated_at)
-            .execute(pool)
+            .bind(expected_version as i32)
+            .fetch_optional(pool)
             .await
-            .map_err(|e| map_durable_error("postgres save rate limit snapshot", e))?;
-            return Ok(snapshot);
+            .map_err(|e| map_durable_error("postgres cas rate limit snapshot", e))?;
+            let new_version: u32 = match row {
+                Some(r) => {
+                    r.try_get::<i32, _>("version")
+                        .map_err(|e| StoreError::Invalid(e.to_string()))? as u32
+                }
+                None => {
+                    return Err(StoreError::Conflict(format!(
+                        "rate limit snapshot version mismatch: expected {expected_version}"
+                    )));
+                }
+            };
+            let mut saved = snapshot.clone();
+            saved.version = new_version;
+            return Ok(saved);
         }
         #[cfg(not(feature = "postgres-sqlx"))]
         {
-            let _ = snapshot;
-            Err(self.durable_unavailable("postgres save_rate_limit_snapshot"))
+            let _ = (snapshot, expected_version);
+            Err(self.durable_unavailable("postgres save_rate_limit_snapshot_cas"))
         }
     }
 
@@ -1185,7 +1246,7 @@ impl Store for PostgresStore {
         {
             let pool = self.pool()?;
             let row = sqlx::query(
-                "SELECT snapshot_json, updated_at FROM rate_limit_snapshots WHERE id = $1",
+                "SELECT snapshot_json, updated_at, version FROM rate_limit_snapshots WHERE id = $1",
             )
             .bind("global")
             .fetch_optional(pool)
@@ -1199,6 +1260,10 @@ impl Store for PostgresStore {
                     updated_at: r
                         .try_get("updated_at")
                         .map_err(|e| StoreError::Invalid(e.to_string()))?,
+                    version: r
+                        .try_get::<i32, _>("version")
+                        .map_err(|e| StoreError::Invalid(e.to_string()))?
+                        as u32,
                 }));
             }
             return Ok(None);
@@ -1261,8 +1326,8 @@ mod tests {
     async fn postgres_unconnected_ops_fail_unavailable() {
         use crate::{
             ApprovalQuery, ApprovalRecord, ApprovalStatus, AuditEvent, AuditQuery, PolicyRecord,
-            RevocationQuery, RevocationRecord, Store, TaintSnapshotQuery, TaintSnapshotRecord,
-            TaskQuery, TaskRecord,
+            RateLimitSnapshotRecord, RevocationQuery, RevocationRecord, Store, TaintSnapshotQuery,
+            TaintSnapshotRecord, TaskQuery, TaskRecord, ToolPinRecord,
         };
 
         let store = PostgresStore::new(StoreConfig {
@@ -1393,6 +1458,40 @@ mod tests {
             store
                 .list_taint_snapshots(TaintSnapshotQuery::default())
                 .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.get_tool_pin("u1", "tool").await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store
+                .upsert_tool_pin(ToolPinRecord {
+                    upstream_id: "u1".into(),
+                    tool_name: "tool".into(),
+                    descriptor_hash: "h".into(),
+                    descriptor_json: "{}".into(),
+                    first_seen_at: "now".into(),
+                    approved: false,
+                })
+                .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store
+                .save_rate_limit_snapshot_cas(
+                    &RateLimitSnapshotRecord {
+                        snapshot_json: "{}".into(),
+                        updated_at: "now".into(),
+                        ..Default::default()
+                    },
+                    0,
+                )
+                .await,
+            Err(StoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.load_rate_limit_snapshot().await,
             Err(StoreError::Unavailable(_))
         ));
     }

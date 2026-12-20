@@ -4,7 +4,8 @@ set -euo pipefail
 # CI helper: run bench and emit standard artifacts (junit/json/md/latency/readme-table/env).
 # Can also run the full matrix (baseline/dryrun/enforce) against a local gateway.
 # Usage: ./bench/ci_artifacts.sh [baseline|dryrun|enforce|matrix]
-#        ./bench/ci_artifacts.sh matrix [--modes baseline,dryrun,enforce] [--no-gateway] [--keep-gateway]
+#        ./bench/ci_artifacts.sh matrix [--modes baseline,dryrun,enforce] [--no-gateway] [--allow-external-gateway]
+#        (--keep-gateway is rejected by matrix.py for managed per-mode gateways)
 # Env:
 #   BENCH_OUT_DIR         - artifact output dir (default: bench/artifacts)
 #   SCOPEGATE_GATEWAY_URL - optional live gateway URL (included in env artifact)
@@ -107,8 +108,15 @@ if [[ "$CMD" == "matrix" ]]; then
   if [[ -n "${BENCH_MATRIX_KEEP_GATEWAY:-}" ]]; then
     MATRIX_ARGS=(--keep-gateway "${MATRIX_ARGS[@]}")
   fi
+  # Artifacts must be copied even when the matrix fails: disable errexit
+  # around the matrix run, capture its rc, and propagate it at the end.
+  set +e
   python3 bench/matrix.py "${MATRIX_ARGS[@]}"
   MATRIX_RC=$?
+  set -e
+  if [[ $MATRIX_RC -ne 0 ]]; then
+    echo "matrix.py failed with rc=$MATRIX_RC; copying artifacts anyway" >&2
+  fi
 
   # Copy consolidated matrix artifacts to main OUT_DIR for CI upload convenience
   MATRIX_OUT_DIR="${BENCH_OUT_DIR:-$ROOT/bench/artifacts}/matrix"

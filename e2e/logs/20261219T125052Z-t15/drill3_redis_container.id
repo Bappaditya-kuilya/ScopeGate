@@ -1,0 +1,36 @@
+Unable to find image 'redis:7-alpine' locally
+7-alpine: Pulling from library/redis
+710f3da1112f: Pulling fs layer
+6c0bde7286d0: Pulling fs layer
+ad83137ff0b2: Pulling fs layer
+f55179448640: Pulling fs layer
+0e50696bc150: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4a603bc2424c: Pulling fs layer
+0e50696bc150: Waiting
+4f4fb700ef54: Waiting
+4a603bc2424c: Waiting
+f55179448640: Waiting
+6c0bde7286d0: Download complete
+ad83137ff0b2: Verifying Checksum
+ad83137ff0b2: Download complete
+710f3da1112f: Verifying Checksum
+710f3da1112f: Download complete
+0e50696bc150: Verifying Checksum
+0e50696bc150: Download complete
+4f4fb700ef54: Verifying Checksum
+4f4fb700ef54: Download complete
+4a603bc2424c: Verifying Checksum
+4a603bc2424c: Download complete
+f55179448640: Verifying Checksum
+f55179448640: Download complete
+710f3da1112f: Pull complete
+6c0bde7286d0: Pull complete
+ad83137ff0b2: Pull complete
+f55179448640: Pull complete
+0e50696bc150: Pull complete
+4f4fb700ef54: Pull complete
+4a603bc2424c: Pull complete
+Digest: sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+Status: Downloaded newer image for redis:7-alpine
+36a2a189720a2f1b9a1ca26ad26f028b826da707ab9120c0926da588e8619128

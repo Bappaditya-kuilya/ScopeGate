@@ -35,9 +35,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # --- Crypto / hashing / storage ---
 hex = "0.4"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "macros", "migrate", "uuid", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "macros", "migrate", "uuid", "json"] }
 
 # --- MCP / policy / tokens (planned integrations) ---
-biscuit-auth = "5"
+biscuit-auth = "7"
 cedar-policy = "4"
-rmcp = { version = "0.8", features = ["client", "server", "transport-io"] }
+rmcp = { version = "3", features = ["client", "server", "transport-io"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

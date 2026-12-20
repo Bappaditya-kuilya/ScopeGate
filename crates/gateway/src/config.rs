@@ -76,7 +76,7 @@ pub struct BrokerConfig {
     /// Base directory for resolving `file:` refs. Relative paths are joined with this directory.
     /// Example: `file_dir = "/etc/secrets"` makes `file:api_key` resolve from `/etc/secrets/api_key`.
     pub file_dir: Option<String>,
-    /// HTTP vault URL for resolving `vault:` refs (plaintext HTTP only; https is rejected).
+    /// HTTP vault URL for resolving `vault:` refs (http or https; https certificates are verified via rustls).
     /// Example: `vault_url = "http://vault:8200/v1/secret/data/myapp"`.
     pub vault_url: Option<String>,
     /// JSON field to extract from the vault HTTP response body.
@@ -131,6 +131,10 @@ pub struct GatewayConfig {
     pub store_selection: StoreSelection,
     /// Store/database URL for durable backends (e.g. sqlite/postgres URL).
     pub store_database_url: Option<String>,
+    /// Optional Redis URL (`redis://host:6379`) for opt-in pub/sub fan-out of
+    /// gateway SSE events across processes (observability only, never
+    /// enforcement). `None` (default) disables fan-out entirely.
+    pub redis_url: Option<String>,
     /// Runtime integration hooks for store/audit/approval/revocation/rate-limit state.
     pub runtime_hooks: RuntimeIntegrationHooks,
     /// Optional rate/budget limits for in-memory tracker state initialization.
@@ -138,6 +142,10 @@ pub struct GatewayConfig {
     /// Preview mode: policy/token denials are audited/streamed as "would-deny" but allowed.
     /// Defaults to false (enforce). Non-policy errors still fail closed.
     pub dry_run: bool,
+    /// Store health poll interval (secs) for degraded-mode detection; 0 disables the poller.
+    pub health_poll_interval_secs: u64,
+    /// Approval store poll interval (secs) for cross-node eviction replay; 0 disables the poller.
+    pub approval_poll_interval_secs: u64,
     /// Trusted Biscuit root public key (hex or base64) for encoded-token verification.
     /// Gateway never holds the private key; encoded issuance/attenuation is verification-only.
     pub biscuit_root_public_key: Option<String>,
@@ -149,7 +157,7 @@ pub struct GatewayConfig {
     /// Optional path to Cedar policy file. Mutually exclusive with `cedar_policy`.
     /// When set, loaded and compiled by CedarPolicyEngine; otherwise local rules are used.
     pub cedar_policy_path: Option<String>,
-    /// Audit hash algorithm: "fnv" (default, FNV-1a 64-bit) or "sha256" (SHA-256, tamper-evidence only).
+    /// Audit hash algorithm: "sha256" (default, SHA-256, tamper-evidence only) or "fnv" (FNV-1a 64-bit, legacy).
     /// "sha256" requires the `sha2` feature and is NOT a cryptographic sign-off — it provides tamper
     /// evidence when the published anchor is kept where the chain writer cannot rewrite it.
     /// See scopegate_core::audit module docs for limits.
@@ -176,14 +184,17 @@ impl Default for GatewayConfig {
             store_backend: StoreBackend::InMemory,
             store_selection: StoreSelection::InMemory,
             store_database_url: None,
+            redis_url: None,
             runtime_hooks: RuntimeIntegrationHooks::default(),
             rate_limits: Limits::default(),
             dry_run: false,
+            health_poll_interval_secs: 5,
+            approval_poll_interval_secs: 10,
             biscuit_root_public_key: None,
             biscuit_root_public_key_kid: None,
             cedar_policy: None,
             cedar_policy_path: None,
-            audit_algorithm: Some("fnv".to_string()),
+            audit_algorithm: Some("sha256".to_string()),
             broker: BrokerConfig::default(),
             metrics_enabled: true,
         }
@@ -259,6 +270,7 @@ struct GatewaySection {
     store_backend: Option<String>,
     database_url: Option<String>,
     store_database_url: Option<String>,
+    redis_url: Option<String>,
     persist_audit_events: Option<bool>,
     sync_revocations_from_store: Option<bool>,
     use_approval_store: Option<bool>,
@@ -268,6 +280,8 @@ struct GatewaySection {
     rate_limit_per_token_call_limit: Option<u32>,
     rate_limit_per_token_budget: Option<u64>,
     dry_run: Option<bool>,
+    health_poll_interval_secs: Option<u64>,
+    approval_poll_interval_secs: Option<u64>,
     biscuit_root_public_key: Option<String>,
     biscuit_root_public_key_kid: Option<String>,
     cedar_policy: Option<String>,
@@ -428,7 +442,7 @@ pub fn parse_biscuit_public_key(raw: &str) -> Result<biscuit_auth::PublicKey, St
             .or_else(|_| URL_SAFE_NO_PAD.decode(raw))
             .map_err(|e| format!("invalid base64 public key: {e}"))?
     };
-    biscuit_auth::PublicKey::from_bytes(&bytes)
+    biscuit_auth::PublicKey::from_bytes(&bytes, biscuit_auth::Algorithm::Ed25519)
         .map_err(|e| format!("invalid ed25519 public key: {e}"))
 }
 
@@ -476,6 +490,13 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
     if let Ok(v) = std::env::var("GATEWAY_ADDR") {
         if !v.trim().is_empty() {
             cfg.listen_addr = Some(v);
+        }
+    }
+    if let Ok(v) =
+        std::env::var("GATEWAY_REDIS_URL").or_else(|_| std::env::var("SCOPEGATE_REDIS_URL"))
+    {
+        if !v.trim().is_empty() {
+            cfg.redis_url = Some(v);
         }
     }
     if let Ok(v) = std::env::var("GATEWAY_MCP_MODE") {
@@ -563,6 +584,20 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
     }
     if let Ok(v) = std::env::var("GATEWAY_DRY_RUN") {
         cfg.dry_run = env_truthy(&v);
+    }
+    if let Ok(v) = std::env::var("GATEWAY_HEALTH_POLL_INTERVAL_SECS")
+        .or_else(|_| std::env::var("SCOPEGATE_HEALTH_POLL_INTERVAL_SECS"))
+    {
+        if let Ok(n) = v.trim().parse::<u64>() {
+            cfg.health_poll_interval_secs = n.min(3600);
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_APPROVAL_POLL_INTERVAL_SECS")
+        .or_else(|_| std::env::var("SCOPEGATE_APPROVAL_POLL_INTERVAL_SECS"))
+    {
+        if let Ok(n) = v.trim().parse::<u64>() {
+            cfg.approval_poll_interval_secs = n.min(3600);
+        }
     }
     if let Ok(v) = std::env::var("GATEWAY_BISCUIT_ROOT_PUBLIC_KEY") {
         if !v.trim().is_empty() {
@@ -712,6 +747,11 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
             }
         }
     }
+    if let Some(v) = parsed.gateway.redis_url {
+        if !v.trim().is_empty() {
+            cfg.redis_url = Some(v);
+        }
+    }
     if let Some(v) = parsed.gateway.persist_audit_events {
         cfg.runtime_hooks.persist_audit_events = v;
     }
@@ -738,6 +778,12 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
     }
     if let Some(v) = parsed.gateway.dry_run {
         cfg.dry_run = v;
+    }
+    if let Some(v) = parsed.gateway.health_poll_interval_secs {
+        cfg.health_poll_interval_secs = v.min(3600);
+    }
+    if let Some(v) = parsed.gateway.approval_poll_interval_secs {
+        cfg.approval_poll_interval_secs = v.min(3600);
     }
     if let Some(v) = parsed.gateway.biscuit_root_public_key {
         if !v.trim().is_empty() {
@@ -847,8 +893,8 @@ pub fn load_gateway_config_from_path_placeholder(path: &str) -> GatewayConfig {
 }
 
 /// Returns the selected audit hasher based on the config's audit_algorithm.
-/// Defaults to FNV-1a when not configured or when "fnv" is selected.
-/// Returns SHA-256 hasher when "sha256" is selected (requires `sha2` feature).
+/// The gateway default is "sha256"; FNV-1a is used when "fnv" is selected
+/// (legacy deployments) or the value is unrecognized. SHA-256 requires the `sha2` feature.
 pub fn audit_hasher(config: &GatewayConfig) -> Box<dyn scopegate_core::audit::AuditHasher> {
     match config.audit_algorithm.as_deref() {
         Some("sha256") => scopegate_core::audit::runtime_hasher("sha256")
@@ -1067,12 +1113,41 @@ database_url = "sqlite://./.scopegate/s1.db"
     }
 
     #[test]
+    fn redis_url_defaults_none_and_parses_from_toml() {
+        assert!(GatewayConfig::default().redis_url.is_none());
+        let cfg = parse_gateway_config("[gateway]\nredis_url = \"redis://127.0.0.1:6379\"\n");
+        assert_eq!(cfg.redis_url.as_deref(), Some("redis://127.0.0.1:6379"));
+    }
+
+    #[test]
     fn env_truthy_defaults_to_fail_closed() {
         assert!(env_truthy("1"));
         assert!(env_truthy("true"));
         assert!(!env_truthy("0"));
         assert!(!env_truthy("false"));
         assert!(!env_truthy("no"));
+    }
+
+    #[test]
+    fn health_poll_interval_defaults_parses_and_clamps() {
+        assert_eq!(GatewayConfig::default().health_poll_interval_secs, 5);
+        let cfg = parse_gateway_config("[gateway]\nhealth_poll_interval_secs = 7\n");
+        assert_eq!(cfg.health_poll_interval_secs, 7);
+        let cfg = parse_gateway_config("[gateway]\nhealth_poll_interval_secs = 99999\n");
+        assert_eq!(cfg.health_poll_interval_secs, 3600);
+        let cfg = parse_gateway_config("[gateway]\nhealth_poll_interval_secs = 0\n");
+        assert_eq!(cfg.health_poll_interval_secs, 0);
+    }
+
+    #[test]
+    fn approval_poll_interval_defaults_parses_and_clamps() {
+        assert_eq!(GatewayConfig::default().approval_poll_interval_secs, 10);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 7\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 7);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 99999\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 3600);
+        let cfg = parse_gateway_config("[gateway]\napproval_poll_interval_secs = 0\n");
+        assert_eq!(cfg.approval_poll_interval_secs, 0);
     }
 
     #[test]
@@ -1084,7 +1159,7 @@ database_url = "sqlite://./.scopegate/s1.db"
 
     #[test]
     fn parses_biscuit_root_public_key_and_kid() {
-        let key = biscuit_auth::KeyPair::new();
+        let key = biscuit_auth::PrivateKey::new();
         let hex_key = key.public().to_bytes_hex();
         let toml = format!(
             "[gateway]\nbiscuit_root_public_key = \"{hex_key}\"\nbiscuit_root_public_key_kid = \"root-1\"\n"
@@ -1102,7 +1177,7 @@ database_url = "sqlite://./.scopegate/s1.db"
         use base64::engine::general_purpose::STANDARD;
         use base64::Engine as _;
 
-        let key = biscuit_auth::KeyPair::new().public();
+        let key = biscuit_auth::PrivateKey::new().public();
         let from_hex = parse_biscuit_public_key(&key.to_bytes_hex()).expect("hex key");
         let from_b64 =
             parse_biscuit_public_key(&STANDARD.encode(key.to_bytes())).expect("base64 key");

@@ -241,7 +241,7 @@ target_met = (overall["p50_ms"] <= target_p50_ms) and (overall["p99_ms"] <= targ
 
 report = {
     "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall_start)),
-    "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.monotonic())),
+    "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())),
     "duration_s": duration_s,
     "concurrency": concurrency,
     "gateway_url": gateway_url,

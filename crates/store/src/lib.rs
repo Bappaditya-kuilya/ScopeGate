@@ -330,12 +330,18 @@ pub struct ToolPinRecord {
 
 /// Persisted rate/budget counter snapshot for restart-safe enforcement.
 /// Stores serialized tracker state; gateway owns validation/restore semantics.
+/// `version` is the DB write counter used for compare-and-swap persistence;
+/// it is distinct from `RateLimitTrackerSnapshot.version` (the schema version
+/// embedded in `snapshot_json`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct RateLimitSnapshotRecord {
     /// JSON-serialized `scopegate_core::rate_limit::RateLimitTrackerSnapshot`.
     pub snapshot_json: String,
     /// Opaque update timestamp for observability.
     pub updated_at: String,
+    /// Write counter for CAS persistence (DB column `version`).
+    #[serde(default)]
+    pub version: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -389,7 +395,24 @@ pub trait Store: Send + Sync {
     /// Implementations MUST persist the event durably (when durable) and commit
     /// before returning `Ok`. On any write/validation/tail-drift failure, return
     /// `Err` (fail-closed); callers must not treat the action as audited.
+    /// Append an audit event with append-before-return semantics.
+    ///
+    /// Implementations MUST persist the event durably (when durable) and commit
+    /// before returning `Ok`. On any write/validation/tail-drift failure, return
     async fn append_audit_event(&self, event: AuditEvent) -> StoreResult<AuditEvent>;
+
+    /// Append a batch of audit events atomically where the backend supports it
+    /// (one transaction/lock for the whole batch; append-before-return applies to
+    /// the whole batch). Defaults to per-entry appends for backends that cannot
+    /// batch. Implementations that can batch should override this.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        let mut persisted = Vec::with_capacity(events.len());
+        for event in events {
+            persisted.push(self.append_audit_event(event.clone()).await?);
+        }
+        Ok(persisted)
+    }
+
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>>;
     /// Verify audit hash-chain integrity.
     ///
@@ -430,9 +453,14 @@ pub trait Store: Send + Sync {
     ) -> StoreResult<Option<ToolPinRecord>>;
     async fn upsert_tool_pin(&self, record: ToolPinRecord) -> StoreResult<ToolPinRecord>;
     /// Persist rate/budget counter snapshot for restart-safe enforcement.
-    async fn save_rate_limit_snapshot(
+    /// Compare-and-swap: writes only when the current DB write counter equals
+    /// `expected_version` (the version the caller last read). On mismatch the
+    /// write is rejected with `StoreError::Conflict` and the caller must
+    /// re-read, re-merge, and retry (bounded) before failing closed.
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: RateLimitSnapshotRecord,
+        snapshot: &RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord>;
     /// Load persisted rate/budget counter snapshot, if any.
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>>;
@@ -520,11 +548,12 @@ impl Store for UnimplementedStore {
     async fn upsert_tool_pin(&self, _record: ToolPinRecord) -> StoreResult<ToolPinRecord> {
         Err(StoreError::NotImplemented("upsert_tool_pin"))
     }
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        _snapshot: RateLimitSnapshotRecord,
+        _snapshot: &RateLimitSnapshotRecord,
+        _expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord> {
-        Err(StoreError::NotImplemented("save_rate_limit_snapshot"))
+        Err(StoreError::NotImplemented("save_rate_limit_snapshot_cas"))
     }
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>> {
         Err(StoreError::NotImplemented("load_rate_limit_snapshot"))
@@ -711,6 +740,24 @@ impl Store for InMemoryStore {
         st.next_seq = seq.saturating_add(1);
         st.audit.push(event.clone());
         Ok(event)
+    }
+
+    /// Batch override: single mutex, consecutive seqs, all-or-nothing in memory.
+    async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
+        let mut st = self.lock()?;
+        let mut persisted = Vec::with_capacity(events.len());
+        let mut prev_hash = st.audit.last().and_then(|e| e.hash.clone());
+        let mut next_seq = st.next_seq;
+        for event in events {
+            let event = AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
+                .materialize(next_seq, prev_hash)?;
+            st.next_seq = event.seq.saturating_add(1);
+            st.audit.push(event.clone());
+            persisted.push(event);
+            prev_hash = st.audit.last().and_then(|e| e.hash.clone());
+            next_seq = st.next_seq;
+        }
+        Ok(persisted)
     }
 
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>> {
@@ -1039,9 +1086,10 @@ impl Store for InMemoryStore {
         Ok(record)
     }
 
-    async fn save_rate_limit_snapshot(
+    async fn save_rate_limit_snapshot_cas(
         &self,
-        snapshot: RateLimitSnapshotRecord,
+        snapshot: &RateLimitSnapshotRecord,
+        expected_version: u32,
     ) -> StoreResult<RateLimitSnapshotRecord> {
         if snapshot.snapshot_json.trim().is_empty() {
             return Err(StoreError::Invalid(
@@ -1049,8 +1097,20 @@ impl Store for InMemoryStore {
             ));
         }
         let mut st = self.lock()?;
-        st.rate_limit_snapshot = Some(snapshot.clone());
-        Ok(snapshot)
+        let stored_version = st
+            .rate_limit_snapshot
+            .as_ref()
+            .map(|r| r.version)
+            .unwrap_or(0);
+        if stored_version != expected_version {
+            return Err(StoreError::Conflict(format!(
+                "rate limit snapshot version mismatch: expected {expected_version}, found {stored_version}"
+            )));
+        }
+        let mut next = snapshot.clone();
+        next.version = stored_version.saturating_add(1);
+        st.rate_limit_snapshot = Some(next.clone());
+        Ok(next)
     }
 
     async fn load_rate_limit_snapshot(&self) -> StoreResult<Option<RateLimitSnapshotRecord>> {
@@ -1098,6 +1158,33 @@ mod tests {
             .unwrap();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].seq, 1);
+    }
+
+    #[tokio::test]
+    async fn audit_batch_append_contiguous_atomic() {
+        let store = InMemoryStore::default();
+        let batch: Vec<AuditEvent> = (1..=6)
+            .map(|i| AuditEvent {
+                ts: format!("t{i}"),
+                decision: "allow".into(),
+                ..Default::default()
+            })
+            .collect();
+        let persisted = store.append_audit_events(&batch).await.unwrap();
+        assert_eq!(persisted.len(), 6);
+        let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6]);
+        for w in persisted.windows(2) {
+            assert_eq!(w[1].prev_hash, w[0].hash);
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == 6);
+
+        // Empty batch is a no-op success.
+        let empty: Vec<AuditEvent> = vec![];
+        assert!(store.append_audit_events(&empty).await.unwrap().is_empty());
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert_eq!(rep.checked_events, 6);
     }
 
     #[tokio::test]
@@ -1808,17 +1895,26 @@ mod tests {
         let rec = RateLimitSnapshotRecord {
             snapshot_json: r#"{"tokens":{"tok":{"total_calls":2,"budget_used":5,"token_window":{"window_start":0,"count":2},"tool_windows":{},"tool_calls":{"tool":2}}}}"#.into(),
             updated_at: "1".into(),
+            ..Default::default()
         };
-        let saved = store.save_rate_limit_snapshot(rec.clone()).await.unwrap();
-        assert_eq!(saved, rec);
+        let saved = store.save_rate_limit_snapshot_cas(&rec, 0).await.unwrap();
+        assert_eq!(saved.snapshot_json, rec.snapshot_json);
+        assert_eq!(saved.updated_at, rec.updated_at);
+        assert_eq!(saved.version, 1); // first write bumps 0 -> 1
         let loaded = store.load_rate_limit_snapshot().await.unwrap().unwrap();
-        assert_eq!(loaded, rec);
+        assert_eq!(loaded.snapshot_json, rec.snapshot_json);
+        assert_eq!(loaded.updated_at, rec.updated_at);
+        assert_eq!(loaded.version, 1);
 
         let err = store
-            .save_rate_limit_snapshot(RateLimitSnapshotRecord {
-                snapshot_json: " ".into(),
-                updated_at: "2".into(),
-            })
+            .save_rate_limit_snapshot_cas(
+                &RateLimitSnapshotRecord {
+                    snapshot_json: " ".into(),
+                    updated_at: "2".into(),
+                    ..Default::default()
+                },
+                0,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::Invalid(_)));

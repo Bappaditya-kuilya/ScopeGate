@@ -22,6 +22,73 @@ impl AsyncHttpSender for EchoHttpSender {
     }
 }
 
+#[derive(Clone)]
+struct FixedResponseHttpSender {
+    response: Value,
+}
+
+#[async_trait::async_trait]
+impl AsyncHttpSender for FixedResponseHttpSender {
+    async fn post_json(&self, _url: &str, _body: Value) -> Result<Value, PoolError> {
+        Ok(self.response.clone())
+    }
+}
+
+async fn dispatch_with_response(response: Value) -> Result<String, PoolError> {
+    let server = UpstreamServerConfig::with_http("http-up", "http://example.test/mcp");
+    let id = server.id.clone();
+    let mut pool = AsyncMcpPool::new(
+        HttpConnectionManager {
+            sender: FixedResponseHttpSender { response },
+        },
+        UpstreamConfig::default(),
+    );
+    pool.register_with_server_config(server, UpstreamConfig::default());
+    pool.connect(&id).await.expect("connect");
+    let out = pool
+        .dispatch(
+            &id,
+            &CallRequest {
+                method: "tools/call".into(),
+                payload: "{}".into(),
+            },
+        )
+        .await?;
+    Ok(out.response.payload)
+}
+
+#[tokio::test]
+async fn async_forward_rejects_null_result() {
+    let err = dispatch_with_response(json!({"jsonrpc":"2.0","id":1,"result":null}))
+        .await
+        .expect_err("null result must fail");
+    assert!(matches!(err, PoolError::DispatchFailed(_)));
+    assert!(err
+        .to_string()
+        .contains("upstream response missing result/error"));
+}
+
+#[tokio::test]
+async fn async_forward_accepts_empty_object_result() {
+    let payload = dispatch_with_response(json!({"jsonrpc":"2.0","id":1,"result":{}}))
+        .await
+        .expect("object result");
+    assert_eq!(payload, "{}");
+}
+
+#[tokio::test]
+async fn async_forward_error_takes_precedence_over_result() {
+    let err = dispatch_with_response(json!({
+        "jsonrpc":"2.0","id":1,
+        "error":{"code":-32601,"message":"method not found"},
+        "result":{"ok":true}
+    }))
+    .await
+    .expect_err("error must win over result");
+    assert!(matches!(err, PoolError::DispatchFailed(_)));
+    assert!(err.to_string().contains("method not found"));
+}
+
 #[tokio::test]
 async fn async_http_pool_dispatch_lifecycle_and_retry_timeout_hooks() {
     let server = UpstreamServerConfig::with_http("http-up", "http://example.test/mcp");

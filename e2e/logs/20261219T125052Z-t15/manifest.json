@@ -1,0 +1,146 @@
+{
+  "task": "T15",
+  "captured_utc": "2026-12-19T12:58:58Z",
+  "commit": "bc6b94a",
+  "environment": {
+    "pg_image": "postgres:15-alpine",
+    "redis_image": "redis:7-alpine",
+    "ports": {
+      "pg": 54335,
+      "redis": 56380,
+      "gateway": 18089
+    },
+    "gateway_url": "http://127.0.0.1:18089"
+  },
+  "drills": [
+    {
+      "name": "pg_process_restart_sigkill_continuity",
+      "criteria": "readyz200 pre+post; task create200 pre-kill; after kill -9 + restart on same PG: task GET200, audit verify ok, audit count post >= pre",
+      "result": "PASS",
+      "evidence_files": [
+        "drill1_pg_container.id",
+        "drill1_post_audit.body",
+        "drill1_post_audit.meta",
+        "drill1_post_audit.stderr",
+        "drill1_post_audit_verify.body",
+        "drill1_post_audit_verify.meta",
+        "drill1_post_audit_verify.stderr",
+        "drill1_post_gateway.log",
+        "drill1_post_gateway.pid",
+        "drill1_post_readyz.body",
+        "drill1_post_readyz.meta",
+        "drill1_post_readyz.stderr",
+        "drill1_post_task_get.body",
+        "drill1_post_task_get.meta",
+        "drill1_post_task_get.stderr",
+        "drill1_pre_audit.body",
+        "drill1_pre_audit.meta",
+        "drill1_pre_audit.stderr",
+        "drill1_pre_audit_verify.body",
+        "drill1_pre_audit_verify.meta",
+        "drill1_pre_audit_verify.stderr",
+        "drill1_pre_gateway.log",
+        "drill1_pre_gateway.pid",
+        "drill1_pre_readyz.body",
+        "drill1_pre_readyz.meta",
+        "drill1_pre_readyz.stderr",
+        "drill1_pre_task_create.body",
+        "drill1_pre_task_create.meta",
+        "drill1_pre_task_create.stderr"
+      ]
+    },
+    {
+      "name": "pg_outage_fail_closed",
+      "criteria": "PG stopped: /readyz NOT 200 and task-create NOT 2xx (503/error envelope recorded); PG restarted: readyz200 + audit verify ok (restart-needed noted honestly); gateway_restart_needed=false (recovered without gateway restart)",
+      "result": "PASS",
+      "evidence_files": [
+        "drill2_docker_start_pg.log",
+        "drill2_docker_stop_pg.log",
+        "drill2_outage_readyz_try1.meta",
+        "drill2_outage_readyz_try1.stderr",
+        "drill2_outage_task_create.meta",
+        "drill2_outage_task_create.stderr",
+        "drill2_recovered_audit.body",
+        "drill2_recovered_audit.meta",
+        "drill2_recovered_audit.stderr",
+        "drill2_recovered_audit_verify.body",
+        "drill2_recovered_audit_verify.meta",
+        "drill2_recovered_audit_verify.stderr",
+        "drill2_recovered_readyz.body",
+        "drill2_recovered_readyz.meta",
+        "drill2_recovered_readyz.stderr",
+        "drill2_recovery_readyz_probe.body",
+        "drill2_recovery_readyz_probe.meta",
+        "drill2_recovery_readyz_probe.stderr"
+      ]
+    },
+    {
+      "name": "redis_kill_sse_fallback",
+      "criteria": "SSE receives pre-Redis-kill event; Redis stopped: /healthz200 + task POST 2xx; post-restart task POST 2xx; Redis-down event loss accepted (no replay)",
+      "result": "PASS",
+      "evidence_files": [
+        "drill3_docker_start_redis.log",
+        "drill3_docker_stop_redis.log",
+        "drill3_gateway.log",
+        "drill3_gateway.pid",
+        "drill3_healthz_final.body",
+        "drill3_healthz_final.meta",
+        "drill3_healthz_final.stderr",
+        "drill3_healthz_redis_down.body",
+        "drill3_healthz_redis_down.meta",
+        "drill3_healthz_redis_down.stderr",
+        "drill3_post_redis_task_create.body",
+        "drill3_post_redis_task_create.meta",
+        "drill3_post_redis_task_create.stderr",
+        "drill3_pre_kill_task_create.body",
+        "drill3_pre_kill_task_create.meta",
+        "drill3_pre_kill_task_create.stderr",
+        "drill3_readyz.body",
+        "drill3_readyz.meta",
+        "drill3_readyz.stderr",
+        "drill3_redis_container.id",
+        "drill3_redis_down_task_create.body",
+        "drill3_redis_down_task_create.meta",
+        "drill3_redis_down_task_create.stderr",
+        "drill3_sse.out",
+        "drill3_sse_stderr.log"
+      ]
+    },
+    {
+      "name": "load_test_pg",
+      "criteria": "run_load_test.sh exit0, overall error_rate==0, p50/p99 recorded, gateway healthz+readyz after; G3 hot-path NOT measured by this drill",
+      "result": "PASS",
+      "evidence_files": [
+        "drill4_load_artifact.json",
+        "drill4_load_stderr.txt",
+        "drill4_load_stdout.txt",
+        "drill4_post_gateway.log",
+        "drill4_post_gateway.pid",
+        "drill4_post_healthz.body",
+        "drill4_post_healthz.meta",
+        "drill4_post_healthz.stderr",
+        "drill4_post_readyz.body",
+        "drill4_post_readyz.meta",
+        "drill4_post_readyz.stderr"
+      ]
+    },
+    {
+      "name": "postgres_backup_restore",
+      "criteria": "postgres_backup_restore_drill.sh output contains 'result: PASS' and exit0",
+      "result": "PASS",
+      "evidence_files": [
+        "drill5_stderr.txt",
+        "drill5_stdout.txt"
+      ]
+    }
+  ],
+  "load_test_p50_ms": 3.543840000020282,
+  "load_test_p99_ms": 61.326506999876074,
+  "notes": [
+    "G3 hot-path NOT measured by this drill (load drill is end-to-end HTTP over loopback)",
+    "HA/degraded-mode T14c not covered",
+    "rollback = restore pre-change pg_dump only (no down-migrations exist)",
+    "Redis-down SSE event loss accepted: no replay (local-only fallback)",
+    "DB password is fixed test-only local value; containers are throwaway t15 containers"
+  ]
+}

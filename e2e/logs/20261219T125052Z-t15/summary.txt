@@ -1,0 +1,27 @@
+[containers] pg_up=1 redis_up=1
+[drill1_pre] starting gateway bind=127.0.0.1:18089 pg=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15 redis=<unset> bin=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/target/release/gateway
+[drill1] pre-kill audit_count=1
+[drill1_post] starting gateway bind=127.0.0.1:18089 pg=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15 redis=<unset> bin=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/target/release/gateway
+[drill1] post-restart audit_count=1
+DRILL1 pg_process_restart_sigkill_continuity: PASS
+[drill2] outage /readyz code=000
+[drill2] outage task-create code=000 (expect 503/error envelope, not 2xx)
+DRILL2 pg_outage_fail_closed: PASS
+[drill3] starting gateway bind=127.0.0.1:18089 pg=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15 redis=redis://127.0.0.1:56380 bin=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/target/release/gateway
+[drill3] redis-down task-create code=200
+[drill3] post-redis-restart task-create code=200
+[drill3] note: Redis-down cross-process event loss accepted (no replay); local SSE pre-kill event check above.
+DRILL3 redis_kill_sse_fallback: PASS
+[drill4] G3 hot-path NOT measured by this drill (end-to-end HTTP over loopback).
+[drill4] run_load_test exit=0
+[drill4] error_rate=0.0 p50_ms=3.543840000020282 p99_ms=61.326506999876074
+[drill4_post] starting gateway bind=127.0.0.1:18089 pg=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15 redis=<unset> bin=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/target/release/gateway
+DRILL4 load_test_pg: PASS
+DRILL5 postgres_backup_restore: PASS (exit=0)
+== T15 drill summary ==
+DRILL1 pg_process_restart_sigkill_continuity: PASS
+DRILL2 pg_outage_fail_closed: PASS (gateway_restart_needed=false (recovered without gateway restart))
+DRILL3 redis_kill_sse_fallback: PASS
+DRILL4 load_test_pg: PASS (p50_ms=3.543840000020282 p99_ms=61.326506999876074; G3 hot-path NOT measured by this drill)
+DRILL5 postgres_backup_restore: PASS
+evidence_dir=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/e2e/logs/20261219T125052Z-t15 manifest=/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent/e2e/logs/20261219T125052Z-t15/manifest.json

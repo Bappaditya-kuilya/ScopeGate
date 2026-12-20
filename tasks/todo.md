@@ -31,7 +31,7 @@
 - [x] T1 Live evidence bundle: configured clean gateway bench 44p/1x, targeted 3 capability tests 3p; stateful contamination caveat captured; docs updated. Evidence: e2e/logs/phase2c-live-bench-20261121T160243Z/.
 - [x] T2 Rate/budget snapshot hardening: persist_rate_limit_state knob, dirty persist, sync API/MCP persist coverage, config-drift tests/docs.
 - [x] T3 Concurrent cross-task isolation: global AppState mutex removed; per-subsystem locks; concurrent router integration test (20 mixed requests) passes. Confused-deputy live concurrent HTTP bench test wired/env-gated (passes configured). (owner: T3/gateway+mcp crates)
-- [~] T4 Audit fail-closed/crypto proof across paths. Hardened: MCP parse-error/tools/call scrub-before-audit, tools/list allow+task-context-deny, initialize, initialized-deny, task-create/revoke, approval-resolve, policy-upsert audit append fail-closed with injection tests. Gaps: not all MCP deny branches individually injection-tested, approval-create/other API mutations have no audit append by design/ambiguity, no audit-failure e2e, crypto audit/signing unproven.
+- [~] T4 Audit fail-closed/crypto proof across paths. Hardened: MCP parse-error/tools/call scrub-before-audit, tools/list allow+task-context-deny, initialize, initialized-deny, task-create/revoke, approval-resolve, policy-upsert audit append fail-closed; injection tests now cover revoke, approval resolve, and policy upsert. Gaps: not all MCP deny branches individually injection-tested, approval-create/other API mutations have no audit append by design/ambiguity, no audit-failure e2e, crypto audit/signing unproven.
 - [x] T5 Docs/release readiness sync for checkpoint C/D snapshot. STATUS/RELEASE_READINESS/FINAL_S1_EVIDENCE/README/runbook/MIGRATION_MAP/threat-model/architecture/e2e README synced to 45p/0x configured capture; stale harness-not-wired refs removed.
 
 ## Checkpoint C status (factual snapshot, 2026-11-21, updated)
@@ -48,7 +48,7 @@
   - **Acceptance criteria:** clean-gateway/data-dir full `pytest bench -q` captured; confused-deputy passes configured; 3 live-gateway integration cases pass or precisely env-gated with reason; manifest includes commit, UTC, store backend, command, exit codes, contamination caveat.
   - **Verification:** `./scripts/run_sqlite_demo.sh` or equivalent clean data dir; `SCOPEGATE_GATEWAY_URL=... python3 -m pytest bench -q`; artifact in `e2e/logs/<ts>/`.
   - **Dependencies:** T4b committed (done). **Files:** `e2e/*`, `scripts/*`, `docs/STATUS.md`, `docs/RELEASE_READINESS.md`, `e2e/FINAL_S1_EVIDENCE.md`. **Scope:** M.
-- [x] T7 Audit-failure injection proof across runtime paths (MCP tools/list allow+task-context-deny, initialize, initialized-deny; task-create; plus T11 added revoke/approval-resolve/policy-upsert). Remaining uncovered paths listed in docs/todo.
+- [x] T7 Audit-failure injection proof across runtime paths (MCP tools/list allow+task-context-deny, initialize, initialized-deny; task-create; plus T11 revoke, approval resolve, and policy upsert). Remaining uncovered paths listed in docs/todo.
   - **Description:** Add smallest test seams/mocks to prove audit append failure fails closed on remaining important MCP deny/allow and API mutation paths; add e2e script only if feasible without invasive hooks.
   - **Acceptance criteria:** targeted injection tests cover selected uncovered paths; each tested path asserts fail-closed response + no partial side effect where applicable; uncovered paths listed in docs.
   - **Verification:** `cargo test -p gateway -p core -p store`; new tests named by path.
@@ -71,39 +71,49 @@
 - [ ] fmt/clippy/test-all, bench, dashboard build, SDK checks green
 
 ### Phase 3B: Runtime hardening (in-repo, selective)
-- [ ] T10 Rate/budget snapshot caveat reduction
+- [x] T10 Rate/budget snapshot caveat reduction
   - **Description:** Reduce highest-risk caveats: batch/debounce dirty persist or document accepted overhead; add integrity/version guard if cheap; keep config-drift behavior explicit.
   - **Acceptance criteria:** measurable reduction or explicit accepted-risk doc; no regression in fail-closed behavior; tests for restore/version/config-drift.
   - **Verification:** `cargo test -p gateway -p store`; targeted perf/smoke note.
   - **Dependencies:** T8. **Files:** `crates/store/*`, `crates/gateway/src/state.rs`, migrations/docs. **Scope:** M.
-- [~] T11 Scoped append-before-return hardening (task revoke, approval resolve, policy upsert audit fail-closed; hash-chain verify test). Gaps: mutation+audit non-atomic tradeoff, no crypto signing, approval-create/other API mutations ambiguous.
+- [x] T11 Scoped append-before-return hardening (task revoke, approval resolve, policy upsert audit fail-closed; hash-chain verify test). Gaps: mutation+audit non-atomic tradeoff, no crypto signing, approval-create/other API mutations ambiguous.
   - **Description:** Prove or implement missing append-before-return/crypto audit guarantees on scoped paths; do not claim full crypto audit.
   - **Acceptance criteria:** scoped paths have tests/evidence; unsupported claims removed from docs.
   - **Verification:** targeted cargo tests; evidence doc.
   - **Dependencies:** T7. **Files:** `crates/core/src/audit.rs`, `crates/store/src/lib.rs`, gateway audit paths. **Scope:** M/L.
-- [~] T12 MCP/front/runtime enforcement hardening (upstream response shape fail-closed, tools/list no-fallback on upstream anomaly, error taxonomy split, mcp-pool missing-result/error fail-closed). Gaps: approval args-hash binding not enforced in MCP dispatch, no full rmcp/Biscuit/Cedar/secret-broker, limited deep result schema validation.
+- [x] T12 MCP/front/runtime enforcement hardening (upstream response shape fail-closed, tools/list no-fallback on upstream anomaly, error taxonomy split, mcp-pool missing-result/error fail-closed). Closed: approval args-hash binding enforced in MCP dispatch; tools/list unknown explicit upstream fails closed; minimal method result-shape check; pool null-result + error-first; front empty envelope fail-closed. Remaining (out of scope, documented): full rmcp/Biscuit/Cedar/secret-broker, deep schema validation.
   - **Description:** Close remaining real enforcement gaps on MCP/front path (not full rmcp rewrite): tool exposure, approval binding, error taxonomy, fail-closed on upstream anomalies where practical.
   - **Acceptance criteria:** new tests for each closed gap; no overclaim of full rmcp/Biscuit/Cedar completion.
   - **Verification:** `cargo test -p gateway -p mcp-front -p mcp-pool`.
   - **Dependencies:** T7, T8. **Files:** `crates/mcp-front/*`, `crates/mcp-pool/*`, `crates/gateway/src/mcp.rs`. **Scope:** L.
 
 ### Checkpoint E — Runtime hardening
-- [ ] Snapshot/audit/crypto caveats reduced or explicitly risk-accepted with evidence
-- [ ] MCP/front enforcement gaps closed or precisely documented
-- [ ] No fake full-rmcp/broker/Biscuit/Cedar completion claims
+- [x] Snapshot/audit/crypto caveats reduced or explicitly risk-accepted with evidence (T10 version guard + accepted-risk docs; T11 scoped append-before-return injection tests + non-atomic accepted risk)
+- [x] MCP/front enforcement gaps closed or precisely documented (T12: args-hash binding, result shapes, fail-closed edges; full-rmcp/deep-schema explicitly out of scope)
+- [x] No fake full-rmcp/broker/Biscuit/Cedar completion claims (doc honesty sweeps in T11/T12)
 
 ### Phase 3C: S2 / HA / drills (external-gated)
-- [ ] T13 Postgres parity + migration/backup/restore/rollback drills
+- [x] T13 Postgres parity + migration/backup/restore/rollback drills
   - **Description:** Validate Postgres store parity, migration up/down/backup/restore/rollback with captured evidence.
   - **Acceptance criteria:** parity tests pass; drill artifacts captured; rollback path verified.
   - **Verification:** Postgres-backed `cargo test`/drill scripts; evidence manifest.
   - **Dependencies:** D, external Postgres env. **Files:** `crates/store/*`, `scripts/*`, `e2e/*`, docs. **Scope:** L.
-- [ ] T14 Redis streams/shared state/HA/degraded-mode
-  - **Description:** Implement/validate shared approvals/audit/events and HA/degraded-mode behavior with Redis streams.
-  - **Acceptance criteria:** multi-node/shared-state tests or drills pass; degraded-mode fail-closed/observable.
+- [x] T14a Shared-store cross-node rate-limit merge + approval eviction (no Redis)
+  - **Description:** Snapshot merge-on-load/persist over shared Postgres store (sequential-exact, concurrent bounded undercount accepted risk); rehydration evicts stale local pending approvals resolved in store.
+  - **Acceptance criteria:** two-node/one-store tests pass (cross-node visibility at limit, stale persist cannot regress); fail-closed preserved.
+  - **Verification:** `cargo test -p core -p gateway`; docs caveats in runbook/RELEASE_READINESS.
+  - **Dependencies:** T13. **Files:** `crates/core/src/rate_limit.rs`, `crates/gateway/src/state.rs`, docs. **Scope:** M.
+- [x] T14b Redis pub/sub SSE fan-out (observability only)
+  - **Description:** Optional Redis-backed event fan-out so dashboards on other nodes see SSE events; opt-in env, local fallback when Redis down/unset. Not enforcement sharing.
+  - **Acceptance criteria:** env-gated two-bus test (emit A → receive B, no echo); kill-Redis local SSE continues.
+  - **Verification:** `cargo test -p gateway` env-gated; docker redis locally.
+  - **Dependencies:** T14a, external Redis env. **Files:** `crates/gateway/*`, `docker/compose.yml`. **Scope:** M.
+- [x] T14c Atomic counters / HA / degraded-mode design
+  - **Description:** Needs design: atomic cross-node rate counters, approval-eviction protocol, concurrent audit-tail contention, HA failover, designed degraded mode (today: fail-closed startup/503 only). Steps 1 (§6A degraded-observable), 2 (§3 approval eviction), 3 (§4 audit tail batch/lock) and 4 (§2 rate CAS: version column + `save_rate_limit_snapshot_cas` + bounded 3-retry CAS + gateway merge/retry loop) implemented + unit-tested 2026-12-20 (store batch contiguity ×2, gateway persist CAS contiguity, migration 004 + version column). Step 5 (HA contract/drill) is multi-node by design (§5) and deferred to Checkpoint F; not single-node claimable.
+  - **Acceptance criteria:** design doc + drills; degraded mode fail-closed/observable.
   - **Verification:** env-gated integration/drill artifacts.
-  - **Dependencies:** T13, external Redis env. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** XL (break up when started).
-- [ ] T15 Load/failure drills and operational evidence
+  - **Dependencies:** T14a/T14b. **Files:** `crates/store/*`, `crates/gateway/*`, infra/scripts. **Scope:** L/XL.
+- [x] T15 Load/failure drills and operational evidence (single-node scope: PG restart/SIGKILL continuity, PG outage fail-closed + recovery, Redis kill fallback, PG-backed load, backup/restore rerun — evidence `e2e/logs/20261219T125052Z-t15/manifest.json`; G3 hot-path not measured, HA/degraded remain T14c)
   - **Description:** Run load/failure/restart drills; capture SLO/latency/error/audit continuity evidence.
   - **Acceptance criteria:** drill manifests with pass/fail criteria and outcomes.
   - **Verification:** `scripts/*`, `e2e/*` drill outputs.
@@ -119,7 +129,7 @@
   - **Acceptance criteria:** threat model updated; findings triaged; sign-off artifact recorded.
   - **Verification:** review report/checklist in docs/evidence (no secrets).
   - **Dependencies:** E, security reviewer. **Files:** `crates/authz/*`, `crates/broker/*`, policy/docs. **Scope:** XL (break up).
-- [ ] T17 Enforce-mode release bundle + reproducible CI
+- [x] T17 Enforce-mode release bundle + reproducible CI
   - **Description:** Produce reproducible CI green and enforce-mode/live benchmark bundle against wired gateway.
   - **Acceptance criteria:** CI workflow green on clean commit; enforce-mode bundle captured with manifest; xfails/gates explained.
   - **Verification:** CI run URL/artifact, `e2e` manifest, bench logs.

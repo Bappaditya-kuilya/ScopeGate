@@ -28,6 +28,6 @@ This document summarizes migration status and pointers for moving from the legac
 - **Real deps/integrations:** Biscuit, Cedar (+ YAML compile/load), cryptographic audit hashing/signing/anchoring, full `rmcp` runtime/upstream execution, production secret adapters, and approvals persistence guarantees.
 - **Durable/runtime parity:** end-to-end fail-closed lifecycle (authn/policy/taint/approval/broker/pool/upstream/audit), durable append-before-return audit, restart-safe state/revocation/budget handling, and verified SQLite/Postgres behavior across all live paths.
 - **Integration/evidence:** bench enforce-mode/live enforcement artifacts, dashboard↔live gateway E2E verification, SDK integration tests/publish readiness, M6 observability/limits/taint evidence, and S1/S2 runtime validation.
-- **Release/sign-off:** hosted demo, hardening/security sign-off, and versioned release artifacts not complete. No crypto audit, live enforce-mode proof, S1/S2 validation, or release sign-off claimed.
+- **Release/sign-off:** hosted demo, hardening/security sign-off, and versioned release artifacts not complete. No cryptographic audit sign-off (SHA-256 default is unkeyed/unsigned), live enforce-mode proof, S1/S2 validation, or release sign-off claimed.
 
 See [`STATUS.md`](./STATUS.md) for milestone truth and [`MIGRATION_MAP.md`](./MIGRATION_MAP.md) for the actionable mapping.

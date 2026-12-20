@@ -1,0 +1,1 @@
+{"status":"ServiceUnavailable","fail_closed":true,"error":"runtime hook preparation failed (fail-closed): degraded_audit_unavailable"}

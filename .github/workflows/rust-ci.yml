@@ -22,6 +22,20 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      # Blocking security gates (fast-fail before compile). Versions pinned;
+      # fallback disabled so only prebuilt releases are ever installed.
+      - name: Install security tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.3
+          fallback: none
+
+      - name: Cargo audit
+        run: cargo audit
+
+      - name: Cargo deny check
+        run: cargo deny check advisories licenses bans sources
+
       - name: Toolchain versions
         run: |
           rustc --version
@@ -40,22 +54,3 @@ jobs:
 
       - name: Tests (all features - biscuit, cedar, rmcp)
         run: cargo test --all --all-features
-
-      # Best-effort security checks (non-blocking until tooling/policy is stabilized).
-      - name: Cargo audit (best effort)
-        continue-on-error: true
-        run: |
-          if command -v cargo-audit >/dev/null 2>&1; then
-            cargo audit
-          else
-            echo "cargo-audit not installed; skipping (best effort)"
-          fi
-
-      - name: Cargo deny (best effort)
-        continue-on-error: true
-        run: |
-          if command -v cargo-deny >/dev/null 2>&1; then
-            cargo deny check
-          else
-            echo "cargo-deny not installed; skipping (best effort)"
-          fi

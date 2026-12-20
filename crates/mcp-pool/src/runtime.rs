@@ -278,15 +278,10 @@ mod imp {
                 }),
             };
             let resp = self.transport.lock().await.send(req).await?;
-            let payload = if let Some(r) = resp.get("result") {
+            let payload = if let Some(e) = resp.get("error").filter(|e| !e.is_null()) {
+                return Err(PoolError::DispatchFailed(e.to_string()));
+            } else if let Some(r) = resp.get("result").filter(|r| !r.is_null()) {
                 serde_json::to_string(r).unwrap_or_else(|_| r.to_string())
-            } else if let Some(e) = resp.get("error") {
-                if !e.is_null() {
-                    return Err(PoolError::DispatchFailed(e.to_string()));
-                }
-                return Err(PoolError::DispatchFailed(
-                    "upstream response missing result/error".into(),
-                ));
             } else {
                 return Err(PoolError::DispatchFailed(
                     "upstream response missing result/error".into(),
@@ -813,7 +808,7 @@ mod imp {
                         payload: serde_json::json!({}).to_string(),
                     }),
                     "tools/list" => {
-                        let p: Option<rmcp::model::PaginatedRequestParam> = if params.is_null()
+                        let p: Option<rmcp::model::PaginatedRequestParams> = if params.is_null()
                             || params.as_object().is_some_and(|o| o.is_empty())
                         {
                             None
@@ -834,7 +829,7 @@ mod imp {
                         })
                     }
                     "tools/call" => {
-                        let p: rmcp::model::CallToolRequestParam = serde_json::from_value(params)
+                        let p: rmcp::model::CallToolRequestParams = serde_json::from_value(params)
                             .map_err(|e| {
                                 PoolError::DispatchFailed(format!(
                                     "invalid tools/call params: {e}"

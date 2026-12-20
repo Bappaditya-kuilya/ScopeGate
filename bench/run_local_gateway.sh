@@ -4,7 +4,8 @@ set -euo pipefail
 # Helper to run bench against a locally started ScopeGate gateway (live/enforce evidence).
 # Usage:
 #   SCOPEGATE_GATEWAY_URL=http://localhost:8080 ./bench/run_local_gateway.sh [baseline|dryrun|enforce|matrix]
-#   ./bench/run_local_gateway.sh matrix [--modes baseline,dryrun,enforce] [--gateway-port PORT] [--keep-gateway]
+#   ./bench/run_local_gateway.sh matrix [--modes baseline,dryrun,enforce] [--gateway-port PORT]
+#   (managed per-mode gateways by default; --keep-gateway is rejected by matrix.py)
 # Env:
 #   SCOPEGATE_GATEWAY_URL   - gateway base URL (required for live integration evidence)
 #   SCOPEGATE_BENCH_MODE    - fallback mode when arg omitted (single-mode)
@@ -44,10 +45,12 @@ if [[ "$CMD" == "matrix" ]]; then
   fi
   # If SCOPEGATE_GATEWAY_URL is set, use it; otherwise let matrix.py start the gateway
   if [[ -n "${SCOPEGATE_GATEWAY_URL:-}" ]]; then
-    MATRIX_ARGS=(--no-gateway "${MATRIX_ARGS[@]}")
+    MATRIX_ARGS=(--no-gateway --allow-external-gateway "${MATRIX_ARGS[@]}")
   fi
+  set +e
   python3 bench/matrix.py "${MATRIX_ARGS[@]}"
   MATRIX_RC=$?
+  set -e
 
   # Copy consolidated matrix artifacts to main OUT_DIR for convenience
   MATRIX_OUT_DIR="${BENCH_OUT_DIR:-$ROOT/bench/artifacts}/matrix"

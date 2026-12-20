@@ -1,0 +1,4 @@
+[validate_postgres] SCOPEGATE_PG_URL is not set; no Postgres configured.
+[validate_postgres] SKIP: graceful no-op. Live Postgres validation requires SCOPEGATE_PG_URL.
+[validate_postgres]       (store Postgres adapter unit coverage is still exercised by
+[validate_postgres]        'cargo test -p store --all-features' when run with the feature.)

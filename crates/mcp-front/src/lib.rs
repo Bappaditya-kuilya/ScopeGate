@@ -1016,7 +1016,7 @@ impl RequestParser for JsonRpcParser {
                 if method == "tools/call" {
                     // Validate/extract via rmcp's protocol model for upstream compatibility,
                     // then preserve front's flat/raw argument views for hooks and dispatch.
-                    let rmcp_call: rmcp::model::CallToolRequestParam =
+                    let rmcp_call: rmcp::model::CallToolRequestParams =
                         serde_json::from_value(p.clone()).map_err(|e| {
                             FrontError::Validation(format!("invalid tools/call params: {e}"))
                         })?;
@@ -1416,9 +1416,15 @@ impl ResponseShaper {
     }
 
     pub fn shape_upstream(mut resp: McpResponseEnvelope) -> McpResponseEnvelope {
-        // Normalize protocol-facing success envelopes for JSON-RPC/rmcp bridges.
+        // Fail closed: a completely empty upstream envelope is a dispatcher anomaly,
+        // not a JSON-RPC success with a null result.
         if resp.error.is_none() && resp.json_result.is_none() && resp.result.is_none() {
-            resp.json_result = Some(serde_json::Value::Null);
+            let err = FrontError::Dispatch("dispatch returned empty response (fail-closed)".into());
+            resp.error = Some(McpErrorBody {
+                code: err.code(),
+                message: "dispatch returned empty response (fail-closed)".into(),
+                data: None,
+            });
         }
         resp
     }
@@ -1977,7 +1983,7 @@ impl RmcpServiceBridgeStub {
     /// Negotiate an MCP `initialize` request using `rmcp::model` types.
     ///
     /// Client params are validated through
-    /// [`rmcp::model::InitializeRequestParam`] and only protocol versions known
+    /// [`rmcp::model::InitializeRequestParams`] and only protocol versions known
     /// to `rmcp` are accepted. On success the bridge becomes ready.
     pub fn initialize(
         &mut self,
@@ -1993,7 +1999,7 @@ impl RmcpServiceBridgeStub {
         if let Some(v) = &params.client_info {
             value.insert("clientInfo".into(), v.clone());
         }
-        let request: rmcp::model::InitializeRequestParam =
+        let request: rmcp::model::InitializeRequestParams =
             serde_json::from_value(serde_json::Value::Object(value))
                 .map_err(|e| FrontError::Validation(format!("invalid initialize params: {e}")))?;
 
@@ -2008,23 +2014,18 @@ impl RmcpServiceBridgeStub {
             }
         };
 
-        let negotiated_result = rmcp::model::InitializeResult {
-            protocol_version: negotiated,
-            capabilities: rmcp::model::ServerCapabilities {
-                tools: Some(rmcp::model::ToolsCapability {
-                    list_changed: Some(false),
-                }),
-                ..Default::default()
-            },
-            server_info: rmcp::model::Implementation {
-                name: "mcp-front".into(),
-                title: None,
-                version: env!("CARGO_PKG_VERSION").into(),
-                icons: None,
-                website_url: None,
-            },
-            instructions: None,
-        };
+        // rmcp 3 types are #[non_exhaustive]: build via constructors/builders
+        // instead of struct literals (fields remain pub for mutation).
+        let mut tools_capability = rmcp::model::ToolsCapability::default();
+        tools_capability.list_changed = Some(false);
+        let mut capabilities = rmcp::model::ServerCapabilities::default();
+        capabilities.tools = Some(tools_capability);
+        let negotiated_result = rmcp::model::InitializeResult::new(capabilities)
+            .with_protocol_version(negotiated)
+            .with_server_info(rmcp::model::Implementation::new(
+                "mcp-front",
+                env!("CARGO_PKG_VERSION"),
+            ));
         let value = serde_json::to_value(&negotiated_result)
             .map_err(|e| FrontError::Internal(format!("serialize initialize result: {e}")))?;
         let result: InitializeResult = serde_json::from_value(value)
@@ -2035,14 +2036,14 @@ impl RmcpServiceBridgeStub {
         Ok(result)
     }
 
-    /// Convert a front [`ToolCall`] into an [`rmcp::model::CallToolRequestParam`].
+    /// Convert a front [`ToolCall`] into an [`rmcp::model::CallToolRequestParams`].
     ///
     /// Fails closed when the bridge is not initialized, the tool name is empty,
     /// or structured arguments are not a JSON object.
     pub fn to_call_tool_request(
         &self,
         call: &ToolCall,
-    ) -> Result<rmcp::model::CallToolRequestParam, FrontError> {
+    ) -> Result<rmcp::model::CallToolRequestParams, FrontError> {
         self.ensure_ready()?;
         let name = call.name.trim();
         if name.is_empty() {
@@ -2063,9 +2064,10 @@ impl RmcpServiceBridgeStub {
                     .collect(),
             ),
         };
-        Ok(rmcp::model::CallToolRequestParam {
-            name: std::borrow::Cow::Owned(name.to_string()),
-            arguments,
+        let request = rmcp::model::CallToolRequestParams::new(name.to_string());
+        Ok(match arguments {
+            Some(arguments) => request.with_arguments(arguments),
+            None => request,
         })
     }
 
@@ -3575,15 +3577,8 @@ mod tests {
             Err(FrontError::Internal(_))
         ));
 
-        let rmcp_result = rmcp::model::CallToolResult {
-            content: vec![rmcp::model::Content::new(
-                rmcp::model::RawContent::text("ok"),
-                None,
-            )],
-            structured_content: None,
-            is_error: Some(false),
-            meta: None,
-        };
+        let rmcp_result =
+            rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text("ok")]);
         let payload = RmcpServiceBridgeStub::call_tool_payload(&rmcp_result).expect("payload");
         assert_eq!(payload.content, vec![ContentItem::text("ok")]);
         assert!(!payload.is_error);
@@ -3683,14 +3678,53 @@ mod tests {
     }
 
     #[test]
-    fn shape_upstream_normalizes_empty_success_to_null_result() {
+    fn shape_upstream_fails_closed_on_empty_response() {
         let shaped = ResponseShaper::shape_upstream(McpResponseEnvelope {
             id: "n".into(),
             result: None,
             json_result: None,
             error: None,
         });
-        assert_eq!(shaped.to_json_rpc().result, Some(serde_json::Value::Null));
+        let rpc = shaped.to_json_rpc();
+        assert!(rpc.result.is_none());
+        let err = rpc.error.expect("fail-closed error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(
+            err.message,
+            "dispatch returned empty response (fail-closed)"
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    struct EmptyEnvelopeDispatcher;
+    impl UpstreamDispatcher for EmptyEnvelopeDispatcher {
+        fn dispatch(&self, _request: &DispatchRequest) -> Result<McpResponseEnvelope, FrontError> {
+            Ok(McpResponseEnvelope::default())
+        }
+    }
+
+    #[test]
+    fn empty_dispatcher_envelope_maps_to_fail_closed_error() {
+        let front = McpFront::new(
+            SkeletonParser,
+            BasicRequestValidator,
+            DefaultToolCallExtractor,
+            HeaderTokenContextProvider,
+            PlaceholderAuthenticator,
+            AllowAllPolicy,
+            CleanTaintTracker,
+            NoApprovalGate,
+            PlaceholderRouter,
+            EmptyEnvelopeDispatcher,
+        );
+        let rpc = front.accept_mapped("1|tools/call|echo|x=1").to_json_rpc();
+        assert!(rpc.result.is_none());
+        let err = rpc.error.expect("fail-closed error");
+        assert_eq!(err.code, -32000);
+        assert_eq!(
+            err.message,
+            "dispatch returned empty response (fail-closed)"
+        );
     }
 
     #[test]

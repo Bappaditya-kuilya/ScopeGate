@@ -71,3 +71,40 @@ jobs:
       - name: TypeScript SDK typecheck
         working-directory: sdk/ts
         run: npx --yes -p typescript tsc -p tsconfig.json --noEmit
+
+  enforce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build gateway
+        run: cargo build -p gateway
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bench dependencies
+        run: python -m pip install -r bench/requirements.txt
+
+      - name: Run bench matrix (baseline/dryrun/enforce, managed gateways)
+        env:
+          BENCH_OUT_DIR: bench/artifacts
+        run: ./bench/ci_artifacts.sh matrix
+
+      - name: Upload bench artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-enforce-artifacts
+          path: bench/artifacts/
+          if-no-files-found: warn

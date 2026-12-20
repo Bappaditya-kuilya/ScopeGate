@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::config::{audit_hasher, GatewayConfig};
 use crate::lifecycle::{InboundRequest, RequestHints, Stage};
-use crate::state::AppState;
+use crate::state::{AppState, NodeMode};
 use broker::{ApprovalRequest, ApprovalStatus};
 use scopegate_core::audit::digest_with;
 use scopegate_core::policy::{BudgetHint, CallCountHint, RateLimitHint};
@@ -124,6 +124,8 @@ pub struct ReadyzResponse {
     pub ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +377,16 @@ fn parse_op(op: Option<&str>) -> OperationTarget {
     }
 }
 
+fn degraded_unavailable<T>(state: &AppState) -> Option<ApiResponse<T>> {
+    if state.node_mode() == NodeMode::Degraded {
+        Some(ApiResponse::unavailable(
+            "runtime hook preparation failed (fail-closed): degraded_audit_unavailable",
+        ))
+    } else {
+        None
+    }
+}
+
 fn approval_status_from_str(s: &str) -> Option<ApprovalStatus> {
     match s.to_ascii_lowercase().as_str() {
         "approved" | "approve" | "allow" => Some(ApprovalStatus::Approved),
@@ -474,7 +486,23 @@ pub fn handle_healthz(_config: &GatewayConfig) -> ApiResponse<HealthzResponse> {
 }
 
 pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
-    let store_ok = state.has_store() && state.store_healthy().await;
+    let mode = state.node_mode();
+    if mode == NodeMode::Degraded {
+        return ApiResponse {
+            status: HttpStatus::ServiceUnavailable,
+            body: Some(ReadyzResponse {
+                ready: false,
+                reason: Some("degraded_audit_unavailable".into()),
+                mode: Some(mode.as_str().into()),
+            }),
+            fail_closed: true,
+            error: Some("degraded_audit_unavailable".into()),
+        };
+    }
+    let store_ok = match mode {
+        NodeMode::Healthy => state.has_store(),
+        _ => state.has_store() && state.store_healthy().await,
+    };
     // Broker is only required when injection is enabled.
     let broker_required = state.config.runtime_hooks.enable_broker_injection;
     let broker_ok = !broker_required || state.has_broker();
@@ -482,6 +510,7 @@ pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
         ApiResponse::ok(ReadyzResponse {
             ready: true,
             reason: None,
+            mode: Some(mode.as_str().into()),
         })
     } else {
         let reason = if !store_ok {
@@ -494,6 +523,7 @@ pub async fn handle_readyz(state: &AppState) -> ApiResponse<ReadyzResponse> {
             body: Some(ReadyzResponse {
                 ready: false,
                 reason: Some(reason.into()),
+                mode: Some(mode.as_str().into()),
             }),
             fail_closed: true,
             error: Some(reason.into()),
@@ -691,6 +721,9 @@ pub async fn handle_v1_task_revoke(
     id: &str,
     req: TaskRevokeRequest,
 ) -> ApiResponse<TaskRecord> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -848,6 +881,9 @@ pub async fn handle_v1_task_attenuate(
     id: &str,
     req: TaskAttenuateRequest,
 ) -> ApiResponse<TaskAttenuateResponse> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -1118,6 +1154,9 @@ pub async fn handle_v1_approvals(
     state: &AppState,
     req: ApprovalDecisionRequest,
 ) -> ApiResponse<ApprovalView> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     let Some(store) = state.store.clone() else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
@@ -1435,6 +1474,9 @@ pub async fn handle_v1_approval_resolve(
     id: &str,
     req: ApprovalPathResolveRequest,
 ) -> ApiResponse<ApprovalView> {
+    if let Some(resp) = degraded_unavailable(state) {
+        return resp;
+    }
     if id.trim().is_empty() {
         return ApiResponse::bad_request("approval id required");
     }
@@ -1472,6 +1514,9 @@ pub async fn handle_v1_policies(
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
     if let Some(req) = req {
+        if let Some(resp) = degraded_unavailable(state) {
+            return resp;
+        }
         if req.id.trim().is_empty() {
             return ApiResponse::bad_request("id required");
         }
@@ -1491,6 +1536,7 @@ pub async fn handle_v1_policies(
         };
         match store.upsert_policy(record).await {
             Ok(p) => {
+                let hasher = audit_hasher(&state.config);
                 let audit = AuditEvent {
                     seq: 0,
                     ts: p.created_at.clone(),
@@ -1498,14 +1544,14 @@ pub async fn handle_v1_policies(
                     tool: Some("policy.upsert".to_string()),
                     decision: "upserted".to_string(),
                     reason: Some(format!("version={};active={}", p.version, p.active)),
-                    args_digest: Some(scopegate_core::audit::digest(&format!(
-                        "policy_id={};version={}",
-                        p.id, p.version
-                    ))),
-                    result_digest: Some(scopegate_core::audit::digest(&format!(
-                        "active={};id={}",
-                        p.active, p.id
-                    ))),
+                    args_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!("policy_id={};version={}", p.id, p.version),
+                    )),
+                    result_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!("active={};id={}", p.active, p.id),
+                    )),
                     prev_hash: None,
                     hash: None,
                 };
@@ -2695,11 +2741,12 @@ mod tests {
         ) -> store::StoreResult<store::ToolPinRecord> {
             Ok(record)
         }
-        async fn save_rate_limit_snapshot(
+        async fn save_rate_limit_snapshot_cas(
             &self,
-            snapshot: store::RateLimitSnapshotRecord,
+            snapshot: &store::RateLimitSnapshotRecord,
+            _expected_version: u32,
         ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-            Ok(snapshot)
+            Ok(snapshot.clone())
         }
         async fn load_rate_limit_snapshot(
             &self,
@@ -2742,7 +2789,7 @@ mod tests {
     fn attenuate_route_narrows_encoded_parent_and_audits() {
         rt().block_on(async {
             let mut st = state_with_store();
-            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
             st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
             let _ = handle_v1_tasks(&st, task_req()).await;
 
@@ -2826,7 +2873,7 @@ mod tests {
     fn attenuate_rejects_scope_widening_fail_closed() {
         rt().block_on(async {
             let mut st = state_with_store();
-            let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+            let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
             st.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
             let _ = handle_v1_tasks(&st, task_req()).await;
             let parent = signer

@@ -1,0 +1,54 @@
+{
+  "started_at": "2026-12-19T12:58:32Z",
+  "finished_at": "2026-12-19T12:58:42Z",
+  "duration_s": 10.0,
+  "concurrency": 10,
+  "gateway_url": "http://127.0.0.1:18089",
+  "gateway_binary": "cargo run -p gateway --release",
+  "target": {
+    "p50_ms": 2.0,
+    "p99_ms": 10.0,
+    "note": "PRD G3 added-latency target; this run is end-to-end HTTP over loopback"
+  },
+  "target_met": false,
+  "overall": {
+    "count": 7088,
+    "error_count": 0,
+    "error_rate": 0.0,
+    "p50_ms": 3.543840000020282,
+    "p99_ms": 61.326506999876074,
+    "min_ms": 0.37311999994926737,
+    "max_ms": 381.8984780000392,
+    "avg_ms": 12.803915544864354
+  },
+  "by_endpoint": {
+    "healthz": {
+      "count": 4963,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "fail_closed_count": 0,
+      "p50_ms": 2.4076229999536736,
+      "p99_ms": 11.982214999989083,
+      "min_ms": 0.37311999994926737,
+      "max_ms": 278.1937150000431,
+      "avg_ms": 3.354407662705395
+    },
+    "mcp": {
+      "count": 2125,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "fail_closed_count": 0,
+      "p50_ms": 32.72022700002708,
+      "p99_ms": 75.85175000008348,
+      "min_ms": 9.220928000104323,
+      "max_ms": 381.8984780000392,
+      "avg_ms": 34.873519130349024
+    }
+  },
+  "notes": [
+    "driver: Python stdlib urllib + ThreadPoolExecutor (oha/wrk not installed)",
+    "error = HTTP status >= 400 or connection/request error",
+    "/mcp without Authorization is expected to return fail_closed responses; those count by HTTP status only",
+    "p50/p99: nearest-rank percentile over per-request latencies"
+  ]
+}

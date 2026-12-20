@@ -56,12 +56,18 @@ services:
       GATEWAY_MCP_UPSTREAM_ARGS: ${GATEWAY_MCP_UPSTREAM_ARGS:-}
       GATEWAY_MCP_UPSTREAM_ID: ${GATEWAY_MCP_UPSTREAM_ID:-}
       GATEWAY_MCP_DEFAULT_UPSTREAM: ${GATEWAY_MCP_DEFAULT_UPSTREAM:-}
+      # Optional SSE fan-out via Redis pub/sub; unset by default (node-local events only).
+      # Set to redis://redis:6379 when using the s2 profile.
+      GATEWAY_REDIS_URL: ${GATEWAY_REDIS_URL:-}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ../docker/scopegate.toml:/app/scopegate.toml:ro
       - gateway-data:/data
     depends_on:
       postgres:
+        condition: service_healthy
+        required: false
+      redis:
         condition: service_healthy
         required: false
     healthcheck:
@@ -122,8 +128,9 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Reserved for S2 event streams / shared approvals. The current gateway
-  # uses in-process events, so Redis is not required by the default profile.
+  # Optional: used for SSE fan-out (Redis pub/sub) when GATEWAY_REDIS_URL is set
+  # (e.g. redis://redis:6379 under the s2 profile). Unset by default; the gateway
+  # does not require Redis and falls back to node-local in-process events.
   redis:
     image: redis:7-alpine
     profiles: ["s2"]

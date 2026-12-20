@@ -266,6 +266,14 @@ async fn async_main() -> anyhow::Result<()> {
             anyhow::anyhow!("startup runtime hook preparation failed (fail-closed): {e}")
         })?;
 
+        // Opt-in Redis SSE fan-out (observability only): failures degrade to
+        // local-only events and never block or fail startup/enforcement.
+        if let Some(redis_url) = app.config.redis_url.clone() {
+            if !app.enable_redis_event_bus(&redis_url).await {
+                tracing::warn!("redis event bus unavailable at startup; continuing local-only");
+            }
+        }
+
         // S1 startup rehydration (fail-closed) to keep broker/store views consistent across restarts.
         // Avoid duplicate query when approval-store hook already rehydrated during prepare.
         if !app.config.runtime_hooks.use_approval_store {
@@ -278,6 +286,8 @@ async fn async_main() -> anyhow::Result<()> {
 
         let mode = app.config.mcp_mode;
         let state = Arc::new(app);
+        state.spawn_health_poller();
+        state.spawn_approval_poller();
         let addr_str = std::env::var("GATEWAY_ADDR")
             .ok()
             .or_else(|| listen_addr.clone())

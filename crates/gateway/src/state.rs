@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Arc,
 };
 
@@ -26,7 +26,7 @@ use store::{
     ApprovalQuery, ApprovalRecord, ApprovalStatus as StoreApprovalStatus, AuditEvent,
     RateLimitSnapshotRecord, RevocationQuery, Store,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::config::{BrokerConfig, GatewayConfig};
 use crate::lifecycle::{
@@ -38,6 +38,10 @@ use crate::lifecycle::{
 #[path = "metrics.rs"]
 mod metrics;
 use metrics::Histogram;
+
+// Redis pub/sub fan-out (observability only); declared here for the same reason.
+#[path = "event_bus.rs"]
+pub mod event_bus;
 
 /// Composite secret resolver that routes based on secret ref scheme:
 /// - `env:NAME` or raw name -> EnvSecretResolver (with optional prefix)
@@ -71,7 +75,7 @@ impl SecretResolver for GatewaySecretResolver {
     fn resolve(
         &self,
         secret: &SecretRef,
-        _ctx: &SecretResolutionContext,
+        ctx: &SecretResolutionContext,
     ) -> Result<broker::ResolvedSecret, Self::Error> {
         let s = secret.0.trim();
         if let Some(name) = s.strip_prefix("env:") {
@@ -125,19 +129,9 @@ impl SecretResolver for GatewaySecretResolver {
                 .vault_url
                 .as_ref()
                 .ok_or_else(|| BrokerError::ResolutionFailed("vault URL not configured".into()))?;
-            let (host, port, path) = parse_vault_http_url(url)?;
-            let body = http_get_vault(&host, port, &path, self.vault_timeout_ms)?;
-            let value = extract_json_string_field_vault(&body, &self.vault_field)
-                .ok_or_else(|| BrokerError::SecretNotFound(secret.clone()))?;
-            if value.is_empty() {
-                return Err(BrokerError::ResolutionFailed(
-                    "vault secret field is empty".into(),
-                ));
-            }
-            Ok(broker::ResolvedSecret {
-                reference: secret.clone(),
-                value,
-            })
+            broker::HttpVaultSecretResolver::new(url.clone(), self.vault_field.clone())
+                .with_timeout_ms(self.vault_timeout_ms)
+                .resolve(secret, ctx)
         } else {
             // Unknown scheme: fail-closed
             Err(BrokerError::SecretNotFound(secret.clone()))
@@ -145,180 +139,37 @@ impl SecretResolver for GatewaySecretResolver {
     }
 }
 
-fn parse_vault_http_url(url: &str) -> Result<(String, u16, String), BrokerError> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        BrokerError::ResolutionFailed("vault URL must use http:// (https unsupported)".into())
-    })?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    if authority.is_empty() || authority.starts_with('[') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL host is missing or unsupported".into(),
-        ));
-    }
-    if authority.contains('@') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL userinfo is unsupported".into(),
-        ));
-    }
-    if path.contains('\r') || path.contains('\n') {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL path contains control characters".into(),
-        ));
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
-            h,
-            p.parse::<u16>()
-                .map_err(|_| BrokerError::ResolutionFailed("vault URL port is invalid".into()))?,
-        ),
-        None => (authority, 80),
-    };
-    if host.is_empty() {
-        return Err(BrokerError::ResolutionFailed(
-            "vault URL host is missing".into(),
-        ));
-    }
-    Ok((host.to_string(), port, path.to_string()))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeMode {
+    Starting,
+    Healthy,
+    Degraded,
 }
 
-fn http_get_vault(
-    host: &str,
-    port: u16,
-    path: &str,
-    timeout_ms: u64,
-) -> Result<String, BrokerError> {
-    use std::io::{Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-
-    let timeout = Duration::from_millis(timeout_ms);
-    let addr = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?
-        .next()
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault host could not be resolved".into()))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|_| BrokerError::ResolutionFailed("vault connection failed".into()))?;
-    stream.set_read_timeout(Some(timeout)).ok();
-    stream.set_write_timeout(Some(timeout)).ok();
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|_| BrokerError::ResolutionFailed("vault request failed".into()))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|_| BrokerError::ResolutionFailed("vault response read failed".into()))?;
-    parse_vault_http_body(&raw)
-}
-
-fn parse_vault_http_body(raw: &[u8]) -> Result<String, BrokerError> {
-    let sep = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| {
-            BrokerError::ResolutionFailed("vault response has no header boundary".into())
-        })?;
-    let head = std::str::from_utf8(&raw[..sep])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response header is invalid".into()))?;
-    let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap_or("");
-    let code = status
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| BrokerError::ResolutionFailed("vault response status is invalid".into()))?;
-    if !(200..300).contains(&code) {
-        return Err(BrokerError::ResolutionFailed(
-            "vault returned a non-success status".into(),
-        ));
-    }
-    for line in lines {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("transfer-encoding:") && lower.contains("chunked") {
-            return Err(BrokerError::ResolutionFailed(
-                "vault chunked response is unsupported".into(),
-            ));
+impl NodeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeMode::Starting => "starting",
+            NodeMode::Healthy => "healthy",
+            NodeMode::Degraded => "degraded",
         }
     }
-    let body = std::str::from_utf8(&raw[sep + 4..])
-        .map_err(|_| BrokerError::ResolutionFailed("vault response body is not utf8".into()))?;
-    if body.trim().is_empty() {
-        return Err(BrokerError::ResolutionFailed(
-            "vault response body is empty".into(),
-        ));
-    }
-    Ok(body.to_string())
-}
 
-fn extract_json_string_field_vault(body: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{}\"", field.replace('\\', "\\\\").replace('"', "\\\""));
-    let mut from = 0;
-    loop {
-        let rel = body.get(from..)?.find(&needle)?;
-        let key_end = from + rel + needle.len();
-        let after = body.get(key_end..)?.trim_start();
-        if let Some(value) = after.strip_prefix(':') {
-            let value = value.trim_start().strip_prefix('"')?;
-            let parsed = parse_json_string_vault(value)?;
-            return if parsed.is_empty() {
-                None
-            } else {
-                Some(parsed)
-            };
-        }
-        from = key_end;
-    }
-}
-
-fn parse_json_string_vault(s: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'b' => out.push('\u{0008}'),
-                'f' => out.push('\u{000C}'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let high = hex4_vault(&mut chars)?;
-                    let ch = if (0xD800..=0xDBFF).contains(&high) {
-                        if chars.next()? != '\\' || chars.next()? != 'u' {
-                            return None;
-                        }
-                        let low = hex4_vault(&mut chars)?;
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return None;
-                        }
-                        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
-                    } else {
-                        char::from_u32(high)?
-                    };
-                    out.push(ch);
-                }
-                _ => return None,
-            },
-            c if c.is_control() => return None,
-            c => out.push(c),
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => NodeMode::Healthy,
+            2 => NodeMode::Degraded,
+            _ => NodeMode::Starting,
         }
     }
-    None
-}
 
-fn hex4_vault(chars: &mut std::str::Chars<'_>) -> Option<u32> {
-    let raw: String = (0..4).map(|_| chars.next()).collect::<Option<_>>()?;
-    u32::from_str_radix(&raw, 16).ok()
+    fn to_u8(self) -> u8 {
+        match self {
+            NodeMode::Starting => 0,
+            NodeMode::Healthy => 1,
+            NodeMode::Degraded => 2,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -338,6 +189,10 @@ pub struct Metrics {
     pub audit_lag: AtomicU64,
     /// Histogram of decision latency (ms).
     pub decision_latency_ms: Histogram,
+    /// Gauge: current node mode (0=starting, 1=healthy, 2=degraded).
+    pub node_mode: AtomicU64,
+    /// Counter: node mode transitions.
+    pub mode_transitions_total: AtomicU64,
 }
 
 impl Metrics {
@@ -383,6 +238,18 @@ impl Metrics {
         out.push_str(&self.decision_latency_ms.render_prometheus(
             "scopegate_decision_latency_ms",
             "Decision latency in milliseconds",
+        ));
+        let node_mode = self.node_mode.load(Ordering::Relaxed);
+        let mode_transitions = self.mode_transitions_total.load(Ordering::Relaxed);
+        out.push_str(
+            "# HELP scopegate_node_mode Current node mode (0=starting, 1=healthy, 2=degraded)\n# TYPE scopegate_node_mode gauge\n",
+        );
+        out.push_str(&format!("scopegate_node_mode {node_mode}\n"));
+        out.push_str(
+            "# HELP scopegate_node_mode_transitions_total Node mode transitions\n# TYPE scopegate_node_mode_transitions_total counter\n",
+        );
+        out.push_str(&format!(
+            "scopegate_node_mode_transitions_total {mode_transitions}\n"
         ));
         out
     }
@@ -714,6 +581,9 @@ pub struct AppState {
     pub store: Option<Arc<dyn Store>>,
     pub metrics: Arc<Metrics>,
     pub events_tx: broadcast::Sender<String>,
+    /// Outbound queue feeding the optional Redis publish task; `None` until
+    /// `enable_redis_event_bus` succeeds. Fed (non-blocking) by `emit_event`.
+    pub(crate) event_publish_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>,
     pub mcp: tokio::sync::Mutex<Option<McpRuntime>>,
     /// Tracks whether in-memory rate/budget counters changed since last durable snapshot persist.
     pub(crate) rate_limit_snapshot_dirty: AtomicBool,
@@ -724,6 +594,7 @@ pub struct AppState {
     /// Credential broker for secret resolution and injection (fail-closed when disabled/missing).
     pub credential_broker:
         std::sync::Mutex<Option<Box<dyn CredentialBroker<Error = BrokerError> + Send + Sync>>>,
+    pub(crate) node_mode: AtomicU8,
 }
 
 impl Default for AppState {
@@ -744,11 +615,42 @@ impl AppState {
             store: None,
             metrics: Arc::new(Metrics::default()),
             events_tx,
+            event_publish_tx: std::sync::Mutex::new(None),
             mcp: tokio::sync::Mutex::new(None),
             rate_limit_snapshot_dirty: AtomicBool::new(false),
             cedar_engine: std::sync::Mutex::new(None),
             decision_cache: std::sync::Mutex::new(DecisionCache::new(1024)),
             credential_broker: std::sync::Mutex::new(None),
+            node_mode: AtomicU8::new(0),
+        }
+    }
+
+    pub fn node_mode(&self) -> NodeMode {
+        NodeMode::from_u8(self.node_mode.load(Ordering::Relaxed))
+    }
+
+    pub fn set_node_mode(&self, mode: NodeMode) {
+        let new = mode.to_u8();
+        let mut cur = self.node_mode.load(Ordering::Relaxed);
+        loop {
+            if cur == new {
+                return;
+            }
+            match self.node_mode.compare_exchange_weak(
+                cur,
+                new,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    self.metrics.node_mode.store(new as u64, Ordering::Relaxed);
+                    self.metrics
+                        .mode_transitions_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Err(actual) => cur = actual,
+            }
         }
     }
 
@@ -897,42 +799,32 @@ impl AppState {
     }
 
     /// Persist in-memory lifecycle audit entries to durable store (append-before-return hook).
-    /// Fail-closed: returns error on append/verification failure and records metrics.
+    /// Fail-closed: returns error on append failure and records metrics.
+    /// One persist batch is a single store transaction/lock; the whole batch commits
+    /// atomically or not at all. Per-persist full chain verify is dropped (O(chain) per
+    /// persist); chain integrity is verified on `GET /v1/audit/verify` and on a periodic
+    /// schedule instead — the appended entries' `prev_hash` equals the head hash read
+    /// under lock, which the tail-lock design already guarantees structurally.
     pub async fn persist_audit_log(&self, log: &[AuditEntry]) -> Result<Vec<AuditEvent>, String> {
         let Some(store) = &self.store else {
             return Err("audit persistence unavailable: no store configured".into());
         };
-        let mut persisted = Vec::with_capacity(log.len());
-        for entry in log {
-            match store.append_audit_event(to_store_audit_event(entry)).await {
-                Ok(ev) => {
-                    self.metrics.record_audit_append_success();
-                    persisted.push(ev);
-                }
-                Err(e) => {
-                    self.metrics.record_audit_append_failure();
-                    return Err(format!("audit append failed (fail-closed): {e}"));
-                }
-            }
+        if log.is_empty() {
+            return Ok(vec![]);
         }
-        // Extra integrity check hook for durable fail-closed behavior.
-        match store.verify_audit_chain().await {
-            Ok(report) if report.ok => {}
-            Ok(report) => {
-                self.metrics.record_audit_append_failure();
-                return Err(format!(
-                    "audit chain verification failed after persist: {}",
-                    report
-                        .message
-                        .unwrap_or_else(|| "integrity violation".into())
-                ));
+        let store_events: Vec<AuditEvent> = log.iter().map(to_store_audit_event).collect();
+        match store.append_audit_events(&store_events).await {
+            Ok(persisted) => {
+                for _ in &persisted {
+                    self.metrics.record_audit_append_success();
+                }
+                Ok(persisted)
             }
             Err(e) => {
                 self.metrics.record_audit_append_failure();
-                return Err(format!("audit chain verification unavailable: {e}"));
+                Err(format!("audit append failed (fail-closed): {e}"))
             }
         }
-        Ok(persisted)
     }
 
     /// Approval integration hook: query store-backed approval records.
@@ -947,6 +839,23 @@ impl AppState {
             .list_approvals(query)
             .await
             .map_err(|e| format!("approval query failed: {e}"))
+    }
+
+    /// Replay one durable store approval record into the local in-memory queue
+    /// (poll-before-dispatch eviction). Store Pending is a no-op; terminal
+    /// store statuses store the raw broker status (Expired -> TimedOut).
+    /// Only applies when the id exists locally; never creates entries.
+    pub fn replay_store_approval_locally(&self, rec: &ApprovalRecord) {
+        let local_status = match rec.status {
+            StoreApprovalStatus::Approved => broker::ApprovalStatus::Approved,
+            StoreApprovalStatus::Denied => broker::ApprovalStatus::Denied,
+            StoreApprovalStatus::Expired => broker::ApprovalStatus::TimedOut,
+            StoreApprovalStatus::Pending => return,
+        };
+        let mut approvals = self.approvals.lock().expect("approvals lock");
+        if approvals.get(&rec.id).is_some() {
+            let _ = approvals.apply_replayed_status(&rec.id, local_status);
+        }
     }
 
     /// Rehydrate pending approvals from durable store into in-memory approval queue.
@@ -964,6 +873,14 @@ impl AppState {
                 status: Some(StoreApprovalStatus::Pending),
                 ..Default::default()
             })
+            .await
+            .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
+        // Terminal records (for evicting stale local pending entries below);
+        // ApprovalQueue has no remove/delete API, so eviction replays the raw
+        // store status via `apply_replayed_status`, dropping the entry from
+        // `pending()` without a persistence-hook call.
+        let all = store
+            .list_approvals(ApprovalQuery::default())
             .await
             .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
         let mut restored = 0usize;
@@ -992,11 +909,40 @@ impl AppState {
                 }
             }
         }
+        // Evict stale local pending entries the store no longer has as Pending.
+        for rec in &all {
+            if rec.status == StoreApprovalStatus::Pending {
+                continue;
+            }
+            let is_local_pending = approvals
+                .get(&rec.id)
+                .is_some_and(|r| r.status == broker::ApprovalStatus::Pending);
+            if !is_local_pending {
+                continue;
+            }
+            let local_status = match rec.status {
+                StoreApprovalStatus::Approved => broker::ApprovalStatus::Approved,
+                StoreApprovalStatus::Denied => broker::ApprovalStatus::Denied,
+                StoreApprovalStatus::Expired => broker::ApprovalStatus::TimedOut,
+                StoreApprovalStatus::Pending => continue,
+            };
+            approvals
+                .apply_replayed_status(&rec.id, local_status)
+                .map_err(|e| {
+                    format!(
+                        "approval rehydration eviction failed for {} (fail-closed): {e:?}",
+                        rec.id
+                    )
+                })?;
+        }
         Ok(restored)
     }
 
     /// Load persisted rate/budget counters into the in-memory tracker.
-    /// Fail-closed on store read/deserialize errors when persistence is enabled with a store.
+    /// Fail-closed on store read/deserialize/unsupported-version errors when persistence is enabled.
+    ///
+    /// Version guard: snapshots from a newer schema version are rejected; legacy snapshots with no
+    /// version field are accepted as version 0.
     ///
     /// Config-drift semantics: restored counters are applied as-is; current configured limits are
     /// enforced on subsequent checks. If limits changed across restart, restored counts may be
@@ -1008,6 +954,9 @@ impl AppState {
             return Ok(false);
         }
         let Some(store) = &self.store else {
+            tracing::warn!(
+                "rate_limit snapshot load skipped: store unavailable (no store configured); node may be degraded_audit_unavailable"
+            );
             return Ok(false);
         };
         let rec = store
@@ -1021,12 +970,28 @@ impl AppState {
             serde_json::from_str(&rec.snapshot_json).map_err(|e| {
                 format!("rate limit snapshot deserialize failed (fail-closed): {e}")
             })?;
+        let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+        if snapshot.version > supported {
+            return Err(format!(
+                "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                snapshot.version
+            ));
+        }
         self.configure_rate_limit_state();
         let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
         let Some(tracker) = rt.as_mut() else {
+            if self.config.runtime_hooks.enable_rate_limit_state {
+                tracing::warn!(
+                    "rate_limit snapshot load skipped: no tracker configured; node may be degraded_audit_unavailable"
+                );
+            }
             return Ok(false);
         };
-        tracker.restore_snapshot(snapshot);
+        // Merge (not replace) so two nodes sharing one store keep each other's
+        // increments; on first load the tracker is empty and merge == replace.
+        // Sequential sharing is exact; truly concurrent increments from a stale
+        // base can undercount by at most the concurrent delta (accepted risk).
+        tracker.merge_snapshot(snapshot);
         self.rate_limit_snapshot_dirty
             .store(false, Ordering::Relaxed);
         Ok(true)
@@ -1034,8 +999,14 @@ impl AppState {
 
     /// Persist current rate/budget counters for restart-safe recovery.
     /// Fail-closed on serialize/store errors when persistence is enabled with a store.
-    /// shortcut: writes a full global snapshot (no batching/checkpoint); callers that need lower
-    /// overhead should batch at a higher layer while preserving fail-closed semantics.
+    ///
+    /// Accepted risk: each dirty persist upserts one full global snapshot row (no per-token delta,
+    /// checkpoint, or batching) and is not integrity-signed. Batching would defer a durable write
+    /// past the fail-closed response, so overhead is bounded to one row write per dirty request.
+    /// The stored row is loaded and max-merged with the local snapshot before writing, so
+    /// sequential cross-node sharing is exact and a stale node cannot regress stored counts;
+    /// truly concurrent increments from a stale base can undercount by at most the concurrent
+    /// delta (accepted risk, errs toward max).
     pub async fn persist_rate_limit_snapshot_to_store(&self) -> Result<bool, String> {
         if !self.config.runtime_hooks.enable_rate_limit_state
             || !self.config.runtime_hooks.persist_rate_limit_state
@@ -1045,31 +1016,132 @@ impl AppState {
             return Ok(false);
         }
         let Some(store) = self.store.clone() else {
+            tracing::warn!(
+                "rate_limit snapshot persist skipped: store unavailable (no store configured); node may be degraded_audit_unavailable"
+            );
             return Ok(false);
         };
-        let snapshot_json = {
+        let local_snapshot = {
             let rt = self.rate_tracker.lock().expect("rate tracker lock");
             let Some(tracker) = rt.as_ref() else {
+                if self.config.runtime_hooks.enable_rate_limit_state {
+                    tracing::warn!(
+                        "rate_limit snapshot persist skipped: no tracker configured; node may be degraded_audit_unavailable"
+                    );
+                }
                 return Ok(false);
             };
-            serde_json::to_string(&tracker.snapshot())
-                .map_err(|e| format!("rate limit snapshot serialize failed (fail-closed): {e}"))?
+            tracker.snapshot()
         };
+        // Merge local into the stored snapshot (stored base + local max-merge)
+        // instead of blindly overwriting, so a stale node cannot regress
+        // counts another node already persisted. Load/deserialize/version
+        // failures fail closed like the load path; never overwrite blindly.
+        // Sequential sharing is exact via merge; truly concurrent increments
+        // from a stale base can undercount by at most the concurrent delta.
+        let mut expected_version: u32 = 0;
+        let merged_snapshot = match store
+            .load_rate_limit_snapshot()
+            .await
+            .map_err(|e| format!("rate limit snapshot load failed (fail-closed): {e}"))?
+        {
+            Some(rec) => {
+                expected_version = rec.version;
+                let stored: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+                    serde_json::from_str(&rec.snapshot_json).map_err(|e| {
+                        format!("rate limit snapshot deserialize failed (fail-closed): {e}")
+                    })?;
+                let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+                if stored.version > supported {
+                    return Err(format!(
+                        "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                        stored.version
+                    ));
+                }
+                let mut base = InMemoryRateLimitTracker::default();
+                base.restore_snapshot(stored);
+                base.merge_snapshot(local_snapshot.clone());
+                base.snapshot()
+            }
+            None => local_snapshot.clone(),
+        };
+        let snapshot_json = serde_json::to_string(&merged_snapshot)
+            .map_err(|e| format!("rate limit snapshot serialize failed (fail-closed): {e}"))?;
         let updated_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis().to_string())
             .unwrap_or_else(|_| "0".to_string());
-        let rec = RateLimitSnapshotRecord {
+        let mut rec = RateLimitSnapshotRecord {
             snapshot_json,
             updated_at,
+            ..Default::default()
         };
-        store
-            .save_rate_limit_snapshot(rec)
-            .await
-            .map_err(|e| format!("rate limit snapshot save failed (fail-closed): {e}"))?;
-        self.rate_limit_snapshot_dirty
-            .store(false, Ordering::Relaxed);
-        Ok(true)
+        // Compare-and-swap with bounded retries: a concurrent node that
+        // persisted first bumps the write counter, so a stale-base merge must
+        // re-read, re-merge, and retry instead of blindly overwriting.
+        let mut retries = 0u32;
+        loop {
+            match store
+                .save_rate_limit_snapshot_cas(&rec, expected_version)
+                .await
+            {
+                Ok(_) => {
+                    self.rate_limit_snapshot_dirty
+                        .store(false, Ordering::Relaxed);
+                    return Ok(true);
+                }
+                Err(store::StoreError::Conflict(_)) => {
+                    if retries >= 3 {
+                        return Err(
+                            "rate limit snapshot CAS exhausted retries (fail-closed)".into()
+                        );
+                    }
+                    retries += 1;
+                    // Re-read the stored base and re-merge local on top.
+                    let stored = match store.load_rate_limit_snapshot().await {
+                        Ok(Some(r)) => r,
+                        Ok(None) => {
+                            // Row vanished between read and CAS: retry with 0.
+                            RateLimitSnapshotRecord {
+                                snapshot_json: String::new(),
+                                updated_at: String::new(),
+                                version: 0,
+                            }
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "rate limit snapshot reload failed (fail-closed): {e}"
+                            ))
+                        }
+                    };
+                    let supported = scopegate_core::rate_limit::RATE_LIMIT_SNAPSHOT_VERSION;
+                    let stored_snap: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+                        serde_json::from_str(&stored.snapshot_json).map_err(|e| {
+                            format!("rate limit snapshot deserialize failed (fail-closed): {e}")
+                        })?;
+                    if stored_snap.version > supported {
+                        return Err(format!(
+                            "rate limit snapshot version {} exceeds supported version {supported} (fail-closed)",
+                            stored_snap.version
+                        ));
+                    }
+                    let mut base = InMemoryRateLimitTracker::default();
+                    base.restore_snapshot(stored_snap);
+                    base.merge_snapshot(local_snapshot.clone());
+                    let remerged = base.snapshot();
+                    let remerged_json = serde_json::to_string(&remerged).map_err(|e| {
+                        format!("rate limit snapshot serialize failed (fail-closed): {e}")
+                    })?;
+                    rec.snapshot_json.clone_from(&remerged_json);
+                    expected_version = stored.version;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "rate limit snapshot save failed (fail-closed): {e}"
+                    ));
+                }
+            }
+        }
     }
 
     /// Persist rate/budget snapshot only when in-memory counters changed since last persist.
@@ -1084,6 +1156,32 @@ impl AppState {
     /// Apply configured durable hooks before handling (sync-revocations/rate-limit/approval state).
     /// Fail-closed on store sync/rehydration errors when hooks require durable state.
     pub async fn prepare_runtime_hooks(&self) -> Result<(), String> {
+        if self.node_mode() == NodeMode::Degraded {
+            return Err("degraded_audit_unavailable".into());
+        }
+        self.prepare_runtime_hooks_inner().await
+    }
+
+    async fn prepare_runtime_hooks_inner(&self) -> Result<(), String> {
+        match self.prepare_runtime_hooks_inner_impl().await {
+            Ok(()) => {
+                if self.store.is_some() && !self.store_healthy().await {
+                    self.set_node_mode(NodeMode::Degraded);
+                    return Err("degraded_audit_unavailable".into());
+                }
+                self.set_node_mode(NodeMode::Healthy);
+                Ok(())
+            }
+            Err(e) => {
+                if self.store.is_some() {
+                    self.set_node_mode(NodeMode::Degraded);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn prepare_runtime_hooks_inner_impl(&self) -> Result<(), String> {
         self.configure_rate_limit_state();
         self.configure_credential_broker();
         self.initialize_cedar_engine()?;
@@ -1101,15 +1199,140 @@ impl AppState {
         Ok(())
     }
 
+    pub fn spawn_health_poller(self: &Arc<Self>) {
+        let secs = self.config.health_poll_interval_secs;
+        if secs == 0 {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(secs));
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                this.poll_health_once().await;
+            }
+        });
+    }
+
+    pub fn spawn_approval_poller(self: &Arc<Self>) {
+        let secs = self.config.approval_poll_interval_secs;
+        if secs == 0 {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(secs));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                if this.config.runtime_hooks.use_approval_store {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        this.rehydrate_pending_approvals_from_store(),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            tracing::warn!(
+                                "approval poll rehydrate timed out (5s); will retry next tick"
+                            )
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                "approval poll rehydrate failed: {e}; will retry next tick"
+                            )
+                        }
+                        Ok(Ok(_)) => {}
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn poll_health_once(self: &Arc<Self>) -> NodeMode {
+        let healthy = self.store_healthy().await;
+        if !healthy {
+            self.set_node_mode(NodeMode::Degraded);
+        } else {
+            match self.node_mode() {
+                NodeMode::Degraded => {
+                    if self.prepare_runtime_hooks_inner().await.is_err() {
+                        self.set_node_mode(NodeMode::Degraded);
+                    }
+                }
+                NodeMode::Starting => {
+                    if self.prepare_runtime_hooks_inner().await.is_err() {
+                        self.set_node_mode(NodeMode::Degraded);
+                    }
+                }
+                NodeMode::Healthy => {}
+            }
+        }
+        self.node_mode()
+    }
+
     pub fn emit_event(&self, event: StreamEvent) {
         if let Ok(json) = serde_json::to_string(&event) {
+            // Optional Redis fan-out (observability only): non-blocking
+            // send on an unbounded channel never blocks; dropped when the
+            // publish task is gone. Never blocks
+            // or fails the local broadcast below.
+            if let Ok(queue) = self.event_publish_tx.lock() {
+                if let Some(tx) = queue.as_ref() {
+                    let _ = tx.send(json.clone());
+                }
+            }
             let _ = self.events_tx.send(json);
         }
     }
 
+    /// Enable opt-in Redis pub/sub fan-out for SSE events (observability
+    /// only). Called from `main` startup only. Probes Redis first: on any
+    /// failure it logs a warning, stays local-only, and returns `false`.
+    /// On success spawns the publish task (fed by `emit_event`) and the
+    /// subscribe task (forwards other processes' events into `events_tx`).
+    /// Idempotent: a second call after success returns `true` immediately.
+    pub async fn enable_redis_event_bus(&self, url: &str) -> bool {
+        {
+            let queue = self.event_publish_tx.lock().expect("event publish lock");
+            if queue.is_some() {
+                return true;
+            }
+        }
+        let bus = match event_bus::RedisEventBus::new(url) {
+            Ok(bus) => Arc::new(bus),
+            Err(e) => {
+                tracing::warn!(error = %e, "redis event bus disabled: invalid redis url");
+                return false;
+            }
+        };
+        if let Err(e) = bus.probe().await {
+            tracing::warn!(error = %e, "redis event bus disabled: initial connect failed, continuing local-only");
+            return false;
+        }
+        let (publish_tx, publish_rx) = mpsc::unbounded_channel();
+        *self.event_publish_tx.lock().expect("event publish lock") = Some(publish_tx);
+        tokio::spawn(event_bus::publish_loop(bus.clone(), publish_rx));
+        let events_tx = self.events_tx.clone();
+        tokio::spawn(async move {
+            bus.subscribe_loop(events_tx).await;
+        });
+        tracing::info!(channel = event_bus::CHANNEL, "redis event bus enabled");
+        true
+    }
+
     pub async fn store_healthy(&self) -> bool {
         match &self.store {
-            Some(s) => s.health_check().await.is_ok(),
+            // Bounded: an unbounded health_check against a dead Postgres
+            // blocks on sqlx pool acquire (~30s), which would stall the
+            // degraded poller (and Starting readyz probes) past any
+            // reasonable cadence. Timeout = unhealthy.
+            Some(s) => matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), s.health_check()).await,
+                Ok(Ok(()))
+            ),
             None => false,
         }
     }
@@ -1542,7 +1765,12 @@ mod tests {
         let (out, log) = state.handle_with_audit_log(&req);
         assert!(out.allowed);
         assert!(!log.is_empty());
-        assert!(scopegate_core::audit::verify_chain(&log));
+        // Default audit algorithm is sha256: verify with the sha256 hasher.
+        let hasher = scopegate_core::audit::runtime_hasher("sha256").expect("sha2 feature");
+        assert!(scopegate_core::audit::verify_chain_with(
+            &log,
+            hasher.as_ref()
+        ));
         assert_eq!(state.metrics.requests_total.load(Ordering::Relaxed), 1);
         assert_eq!(state.metrics.requests_allowed.load(Ordering::Relaxed), 1);
         assert_eq!(state.metrics.requests_denied.load(Ordering::Relaxed), 0);
@@ -1645,6 +1873,39 @@ mod tests {
         let state = AppState::fail_closed();
         let err = state.persist_audit_log(&[]).await.unwrap_err();
         assert!(err.contains("no store configured"));
+    }
+
+    #[tokio::test]
+    async fn persist_audit_log_batch_contiguous() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config.runtime_hooks.persist_audit_events = true;
+
+        let req = base_req();
+        let (_, log) = state.handle_with_audit_log(&req);
+        assert!(!log.is_empty());
+        let persisted = state.persist_audit_log(&log).await.unwrap();
+        assert_eq!(persisted.len(), log.len());
+        let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (1..=log.len() as i64).collect::<Vec<_>>());
+        for w in persisted.windows(2) {
+            assert_eq!(w[1].prev_hash, w[0].hash);
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == log.len() as u64);
+
+        // A second batch continues from the head (not restarted at 1).
+        let req2 = base_req();
+        let (_, log2) = state.handle_with_audit_log(&req2);
+        let persisted2 = state.persist_audit_log(&log2).await.unwrap();
+        let start = *seqs.last().unwrap() + 1;
+        let seqs2: Vec<i64> = persisted2.iter().map(|e| e.seq).collect();
+        assert_eq!(
+            seqs2,
+            (start..=start + log2.len() as i64 - 1).collect::<Vec<_>>()
+        );
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok && rep.checked_events == (log.len() + log2.len()) as u64);
     }
 
     #[tokio::test]
@@ -1964,6 +2225,281 @@ for line in sys.stdin:
         ));
     }
 
+    fn rate_limited_state(store: Arc<dyn Store>) -> AppState {
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config = state.config.clone().with_rules(vec![Rule::exact(
+            "agent",
+            "tool.invoke",
+            "tool",
+            PolicyDecision::Permit,
+        )]);
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = true;
+        state.config.rate_limits.per_token_call_limit = Some(2);
+        state
+    }
+
+    #[tokio::test]
+    async fn rate_limit_cross_node_visibility_via_merge() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let node_a = rate_limited_state(store.clone());
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let (out_a1, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(out_a1.allowed, "node A first call: {:?}", out_a1.error);
+
+        let node_b = rate_limited_state(store.clone());
+        node_b.prepare_runtime_hooks().await.unwrap();
+        let (out_b1, _) = node_b.handle_and_persist_audit(&base_req()).await;
+        assert!(out_b1.allowed, "node B call: {:?}", out_b1.error);
+
+        // A re-prepares: merge must surface B's increment (count 2), so the
+        // next A call is denied at per_token_call_limit=2.
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let count = {
+            let g = node_a.rate_tracker.lock().expect("rate tracker lock");
+            g.as_ref()
+                .expect("tracker present")
+                .token_total_calls(&base_req().token.revocation_id.0)
+        };
+        assert_eq!(count, 2, "node A must see node B's consumed call");
+        let (out_a2, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(!out_a2.allowed, "third cross-node call must be denied");
+        assert!(matches!(
+            out_a2.error,
+            Some(crate::lifecycle::GatewayError::BudgetOrRateLimited(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn rate_limit_stale_persist_does_not_regress_stored_counts() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        let node_a = rate_limited_state(store.clone());
+        node_a.prepare_runtime_hooks().await.unwrap();
+        let (out_a1, _) = node_a.handle_and_persist_audit(&base_req()).await;
+        assert!(out_a1.allowed);
+
+        let node_b = rate_limited_state(store.clone());
+        node_b.prepare_runtime_hooks().await.unwrap();
+        let (out_b1, _) = node_b.handle_and_persist_audit(&base_req()).await;
+        assert!(out_b1.allowed, "node B call advances stored count to 2");
+
+        // Stale node A (local count still 1) persists without re-loading;
+        // merge-on-persist must not regress the stored count from 2 to 1.
+        assert!(node_a.persist_rate_limit_snapshot_to_store().await.unwrap());
+        let rec = store
+            .load_rate_limit_snapshot()
+            .await
+            .unwrap()
+            .expect("snapshot persisted");
+        let stored: scopegate_core::rate_limit::RateLimitTrackerSnapshot =
+            serde_json::from_str(&rec.snapshot_json).unwrap();
+        assert_eq!(
+            stored.tokens[&base_req().token.revocation_id.0].total_calls,
+            2,
+            "stale persist must not decrease stored count"
+        );
+    }
+
+    #[tokio::test]
+    async fn rehydrate_evicts_local_pending_resolved_in_store() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-evict".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-evict",
+                store::ApprovalStatus::Approved,
+                Some("resolver".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-evict".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-evict")
+                .map(|r| r.status),
+            Some(ApprovalStatus::Pending)
+        );
+
+        let restored = state
+            .rehydrate_pending_approvals_from_store()
+            .await
+            .unwrap();
+        assert_eq!(restored, 0);
+        assert_eq!(
+            state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-evict")
+                .map(|r| r.status),
+            Some(ApprovalStatus::Approved),
+            "store-terminal approval must evict the stale local pending entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn rehydrate_evicts_local_pending_with_expired_store_status_as_raw_timed_out() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-evict-exp".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-evict-exp",
+                store::ApprovalStatus::Expired,
+                Some("resolver".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-evict-exp".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+
+        let restored = state
+            .rehydrate_pending_approvals_from_store()
+            .await
+            .unwrap();
+        assert_eq!(restored, 0);
+        let rec = state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("ap-evict-exp")
+            .cloned()
+            .expect("local record retained");
+        assert_eq!(rec.status, ApprovalStatus::TimedOut, "raw broker status");
+        assert_eq!(rec.status.effective(), ApprovalStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn approval_poller_evicts_local_pending_without_manual_rehydrate() {
+        let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
+        store
+            .create_approval(store::ApprovalRecord {
+                id: "ap-poll".into(),
+                task_id: "task-state-1".into(),
+                tool: "tool.invoke".into(),
+                args_hash: "h1".into(),
+                status: store::ApprovalStatus::Pending,
+                created_at: "1".into(),
+                resolved_at: None,
+                resolver: None,
+            })
+            .await
+            .unwrap();
+        store
+            .resolve_approval(
+                "ap-poll",
+                store::ApprovalStatus::Denied,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.runtime_hooks.use_approval_store = true;
+        state.config.approval_poll_interval_secs = 1;
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                ApprovalRequest {
+                    id: "ap-poll".into(),
+                    principal: "agent".into(),
+                    action: "tool.invoke".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let state = Arc::new(state);
+        state.spawn_approval_poller();
+
+        let mut local_status = None;
+        for _ in 0..50 {
+            local_status = state
+                .approvals
+                .lock()
+                .expect("approvals lock")
+                .get("ap-poll")
+                .map(|r| r.status);
+            if local_status == Some(ApprovalStatus::Denied) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            local_status,
+            Some(ApprovalStatus::Denied),
+            "poller must evict local pending to Denied within 5s"
+        );
+    }
+
     #[tokio::test]
     async fn rate_limit_snapshot_config_drift_applies_new_limits_to_restored_counts() {
         let store = Arc::new(InMemoryStore::default()) as Arc<dyn Store>;
@@ -2254,11 +2790,12 @@ sys.stdin.readline()
         ) -> store::StoreResult<store::ToolPinRecord> {
             Ok(record)
         }
-        async fn save_rate_limit_snapshot(
+        async fn save_rate_limit_snapshot_cas(
             &self,
-            snapshot: store::RateLimitSnapshotRecord,
+            snapshot: &store::RateLimitSnapshotRecord,
+            _expected_version: u32,
         ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-            Ok(snapshot)
+            Ok(snapshot.clone())
         }
         async fn load_rate_limit_snapshot(
             &self,
@@ -2418,11 +2955,12 @@ sys.stdin.readline()
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,

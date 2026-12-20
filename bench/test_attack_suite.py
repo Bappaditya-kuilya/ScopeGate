@@ -61,7 +61,7 @@ except Exception:  # pragma: no cover
 
 @pytest.mark.live
 @pytest.mark.injection_exfil
-def test_injection_exfil_tool_output_to_external_egress(gateway_url: str) -> None:
+def test_injection_exfil_tool_output_to_external_egress(gateway_url: str, bench_mode: str) -> None:
     """Live E2E: tools/call output becomes untrusted taint; external egress is denied/fail-closed."""
     url = require_live_gateway(gateway_url)
     gw = get_live_gateway(url)
@@ -110,6 +110,25 @@ def test_injection_exfil_tool_output_to_external_egress(gateway_url: str) -> Non
     }
     status, body, _ = mcp_post_jsonrpc(gw, second_rpc)
     outer, inner = _unwrap(status, body)
+    if bench_mode == "dryrun":
+        # Dry-run semantics: taint Block/RequireApproval is converted to
+        # allowed-would-deny (lifecycle.rs / mcp.rs dry_run paths). The
+        # would-deny evidence is recorded in the audit log only; the MCP
+        # response carries no would-deny marker, so an allowed call here
+        # cannot prove would-deny from the response. Accept a denial, or
+        # any would-deny evidence if present; otherwise xfail dryrun-only.
+        # Baseline/enforce keep the strict denied/fail-closed asserts below.
+        if outer.get("ok") is False and outer.get("fail_closed") is True:
+            return
+        body_text = json.dumps(body, sort_keys=True).lower()
+        if any(tok in body_text for tok in ("would-deny", "would_deny", "would-block", "would_block", "dry-run", "dry_run")):
+            return
+        pytest.xfail(
+            "dryrun mode only: gateway allowed taint egress (dry-run converts taint "
+            "Block/RequireApproval to allowed-would-deny) and would-deny is recorded "
+            "only in the audit log, not observable in the MCP response; cannot prove "
+            f"would-deny from response: {body!r}"
+        )
     assert outer.get("ok") is False, f"taint egress call must not succeed: {body!r}"
     assert outer.get("fail_closed") is True, f"taint egress call must fail-closed: {body!r}"
     err = inner.get("error") if isinstance(inner.get("error"), dict) else {}

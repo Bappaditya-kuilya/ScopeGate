@@ -46,9 +46,15 @@ pub struct RateLimitTokenSnapshot {
     pub tool_calls: HashMap<String, u32>,
 }
 
+/// Schema version for serialized tracker snapshots. Bump on breaking changes to the JSON shape.
+pub const RATE_LIMIT_SNAPSHOT_VERSION: u32 = 1;
+
 /// Serializable tracker snapshot for restart-safe persistence.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RateLimitTrackerSnapshot {
+    /// Schema version; absent on legacy snapshots and treated as 0 (accepted).
+    #[serde(default)]
+    pub version: u32,
     pub tokens: HashMap<String, RateLimitTokenSnapshot>,
 }
 
@@ -144,7 +150,7 @@ impl InMemoryRateLimitTracker {
         }
     }
 
-    /// Monotonic counter bumped on mutating operations (consume/restore). Used by gateway to
+    /// Monotonic counter bumped on mutating operations (consume/restore/merge). Used by gateway to
     /// detect whether a sync handle path dirtied counters and needs durable snapshot persistence.
     pub fn mutation_count(&self) -> u64 {
         self.mutation_count
@@ -184,7 +190,10 @@ impl InMemoryRateLimitTracker {
                 },
             );
         }
-        RateLimitTrackerSnapshot { tokens }
+        RateLimitTrackerSnapshot {
+            version: RATE_LIMIT_SNAPSHOT_VERSION,
+            tokens,
+        }
     }
 
     /// Restore counter state from a persisted snapshot. Replaces existing token counters.
@@ -219,6 +228,41 @@ impl InMemoryRateLimitTracker {
                     tool_calls: v.tool_calls,
                 },
             );
+        }
+    }
+
+    /// Merge counter state from a persisted snapshot without dropping local-only
+    /// tokens. Per token: `total_calls`/`budget_used` take the max, windows take
+    /// the later `window_start` (max count when starts are equal), and per-tool
+    /// calls take the max. Snapshot-only tokens are inserted.
+    ///
+    /// Semantics: sequential cross-node sharing is exact via merge. Truly
+    /// concurrent increments from a stale base can still undercount by at most
+    /// the concurrent delta (accepted risk; merge errs toward max, never regresses).
+    pub fn merge_snapshot(&mut self, snapshot: RateLimitTrackerSnapshot) {
+        self.mutation_count = self.mutation_count.saturating_add(1);
+        fn merge_window(local: &mut WindowState, incoming: RateLimitWindowSnapshot) {
+            if incoming.window_start > local.window_start {
+                *local = WindowState {
+                    window_start: incoming.window_start,
+                    count: incoming.count,
+                };
+            } else if incoming.window_start == local.window_start {
+                local.count = local.count.max(incoming.count);
+            }
+        }
+        for (k, v) in snapshot.tokens {
+            let local = self.tokens.entry(k).or_default();
+            local.total_calls = local.total_calls.max(v.total_calls);
+            local.budget_used = local.budget_used.max(v.budget_used);
+            merge_window(&mut local.token_window, v.token_window);
+            for (tk, tw) in v.tool_windows {
+                merge_window(local.tool_windows.entry(tk).or_default(), tw);
+            }
+            for (tk, tc) in v.tool_calls {
+                let entry = local.tool_calls.entry(tk).or_insert(0);
+                *entry = (*entry).max(tc);
+            }
         }
     }
 
@@ -734,5 +778,139 @@ mod tests {
         );
         assert_eq!(d.decision, PolicyDecision::RequireApproval);
         assert!(ctx.budget.as_ref().is_some_and(|b| b.exceeded));
+    }
+
+    fn snap_token(
+        total_calls: u32,
+        budget_used: u64,
+        token_window: (u64, u32),
+        tool_windows: Vec<(&str, u64, u32)>,
+        tool_calls: Vec<(&str, u32)>,
+    ) -> RateLimitTokenSnapshot {
+        RateLimitTokenSnapshot {
+            total_calls,
+            budget_used,
+            token_window: RateLimitWindowSnapshot {
+                window_start: token_window.0,
+                count: token_window.1,
+            },
+            tool_windows: tool_windows
+                .into_iter()
+                .map(|(k, s, c)| {
+                    (
+                        k.to_string(),
+                        RateLimitWindowSnapshot {
+                            window_start: s,
+                            count: c,
+                        },
+                    )
+                })
+                .collect(),
+            tool_calls: tool_calls
+                .into_iter()
+                .map(|(k, c)| (k.to_string(), c))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn merge_snapshot_takes_max_keeps_local_and_inserts_remote() {
+        let mut tracker = InMemoryRateLimitTracker::default();
+        tracker.restore_snapshot(RateLimitTrackerSnapshot {
+            version: RATE_LIMIT_SNAPSHOT_VERSION,
+            tokens: HashMap::from([
+                (
+                    "tok-a".to_string(),
+                    snap_token(2, 10, (100, 2), vec![("read", 100, 2)], vec![("read", 2)]),
+                ),
+                (
+                    "tok-b".to_string(),
+                    snap_token(1, 1, (200, 7), vec![("read", 200, 7)], vec![("read", 1)]),
+                ),
+                (
+                    "tok-local".to_string(),
+                    snap_token(3, 30, (100, 3), vec![], vec![("x", 3)]),
+                ),
+            ]),
+        });
+        let mutations_before = tracker.mutation_count();
+
+        tracker.merge_snapshot(RateLimitTrackerSnapshot {
+            version: RATE_LIMIT_SNAPSHOT_VERSION,
+            tokens: HashMap::from([
+                (
+                    "tok-a".to_string(),
+                    // total max(2,5)=5; budget max(10,7)=10;
+                    // token_window later start (160>100) wins with its count 1;
+                    // tool window "read" equal start -> max(2,5)=5; "write" inserted.
+                    snap_token(
+                        5,
+                        7,
+                        (160, 1),
+                        vec![("read", 100, 5), ("write", 160, 4)],
+                        vec![("read", 1), ("write", 4)],
+                    ),
+                ),
+                (
+                    "tok-b".to_string(),
+                    // earlier window starts lose to local later windows despite higher counts.
+                    snap_token(0, 0, (100, 9), vec![("read", 100, 9)], vec![("read", 0)]),
+                ),
+                (
+                    "tok-remote".to_string(),
+                    snap_token(4, 40, (100, 4), vec![("read", 100, 4)], vec![("read", 4)]),
+                ),
+            ]),
+        });
+
+        assert_eq!(tracker.mutation_count(), mutations_before + 1);
+        let out = tracker.snapshot();
+        let a = &out.tokens["tok-a"];
+        assert_eq!(a.total_calls, 5);
+        assert_eq!(a.budget_used, 10);
+        assert_eq!(
+            (a.token_window.window_start, a.token_window.count),
+            (160, 1)
+        );
+        assert_eq!(a.tool_windows["read"].count, 5);
+        assert_eq!(
+            (
+                a.tool_windows["write"].window_start,
+                a.tool_windows["write"].count
+            ),
+            (160, 4)
+        );
+        assert_eq!(a.tool_calls["read"], 2);
+        assert_eq!(a.tool_calls["write"], 4);
+
+        let b = &out.tokens["tok-b"];
+        assert_eq!(b.total_calls, 1);
+        assert_eq!(
+            (b.token_window.window_start, b.token_window.count),
+            (200, 7)
+        );
+        assert_eq!(b.tool_windows["read"].count, 7);
+
+        // Local-only token kept, snapshot-only token inserted.
+        assert_eq!(out.tokens["tok-local"].total_calls, 3);
+        assert_eq!(out.tokens["tok-local"].tool_calls["x"], 3);
+        assert_eq!(out.tokens["tok-remote"].total_calls, 4);
+        assert_eq!(tracker.token_total_calls("tok-remote"), 4);
+    }
+
+    #[test]
+    fn merge_snapshot_into_empty_tracker_equals_restore() {
+        let snapshot = RateLimitTrackerSnapshot {
+            version: RATE_LIMIT_SNAPSHOT_VERSION,
+            tokens: HashMap::from([(
+                "tok".to_string(),
+                snap_token(2, 9, (60, 2), vec![("read", 60, 2)], vec![("read", 2)]),
+            )]),
+        };
+        let mut merged = InMemoryRateLimitTracker::default();
+        merged.merge_snapshot(snapshot.clone());
+        let mut restored = InMemoryRateLimitTracker::default();
+        restored.restore_snapshot(snapshot);
+        assert_eq!(merged.snapshot(), restored.snapshot());
     }
 }

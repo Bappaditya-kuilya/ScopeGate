@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Matrix runner for bench: baseline / dryrun / enforce with live gateway.
 
-Runs the benchmark suite in three modes against a locally started gateway,
+Runs the benchmark suite in three modes against locally started gateways,
 capturing JUnit XML, JSON, and markdown artifacts for each mode and a
 consolidated comparison table.
 
 Requires the gateway to be buildable/runnable via `scripts/run_sqlite_demo.sh`
-or `cargo run -p gateway`. The gateway is started on a temporary port and
-stopped after the run.
+or `cargo run -p gateway`. Each mode gets a fresh gateway: fresh free port,
+fresh SCOPEGATE_DEMO_DATA_DIR, and GATEWAY_DRY_RUN=true only for dryrun
+(explicitly false for baseline/enforce), stopped in a finally block per mode.
 
 Usage:
     python3 bench/matrix.py [--modes baseline,dryrun,enforce] [--out-dir bench/artifacts/matrix]
@@ -42,6 +43,9 @@ class ModeResult:
     readme_table_path: str
     env_path: str
     gateway_pid: int | None = None
+    gateway_port: int | None = None
+    dry_run: bool | None = None  # None = unknown (external gateway)
+    gateway_managed: bool = False
     probe_ok: bool = False
     probe_info: str = ""
 
@@ -67,13 +71,27 @@ def find_free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_gateway(port: int, root: Path, demo_config: bool = True) -> tuple[subprocess.Popen, str]:
-    """Start the gateway via scripts/run_sqlite_demo.sh on the given port."""
+def start_gateway(
+    port: int,
+    root: Path,
+    demo_config: bool = True,
+    dry_run: bool = False,
+    data_dir: Path | None = None,
+) -> tuple[subprocess.Popen, str]:
+    """Start the gateway via scripts/run_sqlite_demo.sh on the given port.
+
+    GATEWAY_DRY_RUN is always set explicitly ("true"/"false") so an inherited
+    environment value cannot leak the wrong mode into this gateway process;
+    env wins over config file in the gateway (config.rs apply_env).
+    """
     gateway_addr = f"127.0.0.1:{port}"
     env = os.environ.copy()
     env["GATEWAY_ADDR"] = gateway_addr
     env["SCOPEGATE_BIND_ADDR"] = gateway_addr
     env["SCOPEGATE_BENCH_MODE"] = "baseline"  # default for gateway startup
+    env["GATEWAY_DRY_RUN"] = "true" if dry_run else "false"
+    if data_dir is not None:
+        env["SCOPEGATE_DEMO_DATA_DIR"] = str(data_dir)
 
     # Use the demo script which sets up sqlite + stdio upstream
     script = root / "scripts" / "run_sqlite_demo.sh"
@@ -151,6 +169,12 @@ def run_bench_mode(
     gateway_url: str,
     out_dir: Path,
     root: Path,
+    gateway_pid: int | None = None,
+    gateway_port: int | None = None,
+    dry_run: bool | None = None,
+    gateway_managed: bool = False,
+    probe_ok: bool | None = None,
+    probe_info: str | None = None,
 ) -> ModeResult:
     """Run bench for a single mode, capturing artifacts."""
     mode_dir = out_dir / mode
@@ -233,7 +257,10 @@ def run_bench_mode(
         "--format",
         "readme-table",
     ]
-    subprocess.run(readme_cmd, cwd=root, env=env, capture_output=True, text=True)
+    readme_result = subprocess.run(readme_cmd, cwd=root, env=env, capture_output=True, text=True)
+    readme_table_path.write_text(readme_result.stdout or "", encoding="utf-8")
+    if readme_result.returncode != 0:
+        print(f"  [{mode}] readme-table rc={readme_result.returncode}: {readme_result.stderr[-500:]}")
 
     # Generate env metadata
     env_data = {
@@ -255,13 +282,20 @@ def run_bench_mode(
     except Exception as e:
         env_data["gateway_env_error"] = str(e)
 
+    env_data["gateway_pid"] = gateway_pid
+    env_data["gateway_port"] = gateway_port
+    env_data["dry_run"] = dry_run  # null = unknown (external gateway)
+    env_data["gateway_managed"] = gateway_managed
+
     with open(env_path, "w", encoding="utf-8") as f:
         json.dump(env_data, f, indent=2, sort_keys=True)
         f.write("\n")
 
-    # Extract probe info from env_data
-    probe_ok = env_data.get("reachable", False)
-    probe_info = env_data.get("probe", "")
+    # Extract probe info from env_data unless caller supplied a probe result
+    if probe_ok is None:
+        probe_ok = bool(env_data.get("reachable", False))
+    if probe_info is None:
+        probe_info = str(env_data.get("probe", ""))
 
     return ModeResult(
         mode=mode,
@@ -274,25 +308,36 @@ def run_bench_mode(
         report_path=str(report_path),
         readme_table_path=str(readme_table_path),
         env_path=str(env_path),
+        gateway_pid=gateway_pid,
+        gateway_port=gateway_port,
+        dry_run=dry_run,
+        gateway_managed=gateway_managed,
         probe_ok=probe_ok,
         probe_info=probe_info,
     )
 
 
-def render_matrix_table(results: list[ModeResult], gateway_url: str) -> str:
-    """Render consolidated markdown comparison table."""
+def render_matrix_table(results: list[ModeResult], gateway_url: str = "") -> str:
+    """Render consolidated markdown comparison table (one gateway per mode when managed)."""
     lines = []
     lines.append(f"# ScopeGate Bench Matrix Report")
     lines.append("")
-    lines.append(f"**Gateway URL:** `{gateway_url}`")
+    if gateway_url:
+        lines.append(f"**Gateway URL:** `{gateway_url}`")
+    for r in results:
+        dry = "unknown" if r.dry_run is None else str(r.dry_run).lower()
+        lines.append(
+            f"**{r.mode} gateway:** `{r.gateway_url}` port={r.gateway_port} pid={r.gateway_pid} "
+            f"dry_run={dry} managed={str(r.gateway_managed).lower()}"
+        )
     lines.append(f"**Timestamp:** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}")
     lines.append("")
 
     # Overall status
     lines.append("## Mode Comparison")
     lines.append("")
-    lines.append("| Mode | Pytest RC | Report RC | Gateway Reachable | Tests | Passed | XFailed | Failed | Errors | Time (s) |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| Mode | Pytest RC | Report RC | Gateway Reachable | Tests | Passed | XFailed | Failed | Errors | Time (s) | DryRun | Port | PID |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|")
 
     for r in results:
         # Parse summary JSON for test counts
@@ -311,8 +356,9 @@ def render_matrix_table(results: list[ModeResult], gateway_url: str) -> str:
             pass
 
         reach = "✅" if r.probe_ok else "❌"
+        dry = "unknown" if r.dry_run is None else str(r.dry_run).lower()
         lines.append(
-            f"| {r.mode} | {r.pytest_rc} | {r.report_rc} | {reach} | {tests} | {passed} | {xfailed} | {failed} | {errors} | {time_s:.3f} |"
+            f"| {r.mode} | {r.pytest_rc} | {r.report_rc} | {reach} | {tests} | {passed} | {xfailed} | {failed} | {errors} | {time_s:.3f} | {dry} | {r.gateway_port} | {r.gateway_pid} |"
         )
 
     lines.append("")
@@ -323,6 +369,8 @@ def render_matrix_table(results: list[ModeResult], gateway_url: str) -> str:
         lines.append(f"### {r.mode.upper()}")
         lines.append("")
         lines.append(f"- **Gateway probe:** {r.probe_info} ({'reachable' if r.probe_ok else 'unreachable'})")
+        lines.append(f"- **Gateway URL:** `{r.gateway_url}` port={r.gateway_port} pid={r.gateway_pid} managed={str(r.gateway_managed).lower()}")
+        lines.append(f"- **Dry-run:** {'unknown' if r.dry_run is None else str(r.dry_run).lower()}")
         lines.append(f"- **Pytest exit:** {r.pytest_rc}")
         lines.append(f"- **Report exit:** {r.report_rc}")
         lines.append(f"- **JUnit XML:** `{r.junit_path}`")
@@ -380,17 +428,22 @@ def main(argv: list[str] | None = None) -> int:
         "--gateway-port",
         type=int,
         default=0,
-        help="Gateway port (0 = auto-assign, default: 0)",
+        help="Gateway port (0 = fresh auto-assigned port per mode, default: 0; a fixed port is reused sequentially per mode)",
     )
     ap.add_argument(
         "--no-gateway",
         action="store_true",
-        help="Run without starting gateway (baseline only, uses existing SCOPEGATE_GATEWAY_URL if set)",
+        help="Do not start a managed gateway; use existing SCOPEGATE_GATEWAY_URL if set (dry-run cannot be toggled on an external gateway)",
+    )
+    ap.add_argument(
+        "--allow-external-gateway",
+        action="store_true",
+        help="With --no-gateway and an external SCOPEGATE_GATEWAY_URL: allow the run and label dry_run as unknown in artifacts",
     )
     ap.add_argument(
         "--keep-gateway",
         action="store_true",
-        help="Keep gateway running after matrix completes",
+        help="Keep gateway running after matrix completes (rejected with managed gateways: each mode starts/stops its own gateway)",
     )
     args = ap.parse_args(argv)
 
@@ -401,92 +454,143 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Error: invalid mode '{m}'. Valid modes: {sorted(valid_modes)}")
             return 1
 
+    # Flag combination validation (fail fast, before starting anything).
+    if args.keep_gateway and not args.no_gateway:
+        print("Error: --keep-gateway is not supported with managed gateways: each mode starts and stops its own gateway (dry_run differs per mode). Drop --keep-gateway, or use --no-gateway with an already-running external gateway.")
+        return 2
+    if args.allow_external_gateway and not args.no_gateway:
+        print("Error: --allow-external-gateway only applies together with --no-gateway.")
+        return 2
+
+    external_url = os.getenv("SCOPEGATE_GATEWAY_URL", "").strip() if args.no_gateway else ""
+    if args.no_gateway and external_url and not args.allow_external_gateway:
+        print(
+            "Error: --no-gateway with an external gateway cannot toggle GATEWAY_DRY_RUN per mode "
+            f"(dryrun would silently run against a {external_url} gateway in unknown mode). "
+            "Pass --allow-external-gateway to run anyway (dry_run labeled unknown in artifacts), "
+            "or drop --no-gateway to use managed per-mode gateways."
+        )
+        return 2
+
     root = Path(__file__).resolve().parents[1]
     out_dir = root / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    gateway_proc = None
-    gateway_pid = None
-    gateway_url = ""
-    probe_ok = False
-    probe_info = "not_started"
+    results: list[ModeResult] = []
 
-    try:
-        if not args.no_gateway:
+    if not args.no_gateway:
+        # Managed: fresh gateway (port + data dir + GATEWAY_DRY_RUN) per mode.
+        for mode in modes:
+            dry_run = mode == "dryrun"
             port = args.gateway_port or find_free_port()
-            print(f"Starting gateway on port {port}...")
-            gateway_proc, gateway_url = start_gateway(port, root)
-            gateway_pid = gateway_proc.pid
-            print(f"Gateway PID: {gateway_pid}, URL: {gateway_url}")
-
-            print("Waiting for gateway ready...")
-            probe_ok, probe_info = wait_for_gateway_ready(gateway_url, timeout_s=30.0)
-            print(f"Gateway ready: {probe_ok} ({probe_info})")
-
-            if not probe_ok:
-                print("WARNING: Gateway did not become ready in time. Live cases may xfail.")
-        else:
-            gateway_url = os.getenv("SCOPEGATE_GATEWAY_URL", "").strip()
-            if gateway_url:
-                print(f"Using existing gateway: {gateway_url}")
-                # Quick probe
+            print(f"\n=== Running mode: {mode} (managed gateway, dry_run={str(dry_run).lower()}) ===")
+            with tempfile.TemporaryDirectory(prefix=f"scopegate-bench-{mode}-") as tmp:
+                data_dir = Path(tmp)
+                print(f"Starting gateway on port {port}, data_dir={data_dir}...")
+                gateway_proc, gateway_url = start_gateway(port, root, dry_run=dry_run, data_dir=data_dir)
+                gateway_pid = gateway_proc.pid
+                print(f"Gateway PID: {gateway_pid}, URL: {gateway_url}")
                 try:
-                    from harness import get_live_gateway
+                    print("Waiting for gateway ready...")
+                    probe_ok, probe_info = wait_for_gateway_ready(gateway_url, timeout_s=30.0)
+                    print(f"Gateway ready: {probe_ok} ({probe_info})")
+                    if not probe_ok:
+                        print("WARNING: Gateway did not become ready in time. Live cases may xfail.")
+                    result = run_bench_mode(
+                        mode,
+                        gateway_url,
+                        out_dir,
+                        root,
+                        gateway_pid=gateway_pid,
+                        gateway_port=port,
+                        dry_run=dry_run,
+                        gateway_managed=True,
+                        probe_ok=probe_ok,
+                        probe_info=probe_info,
+                    )
+                finally:
+                    print(f"Stopping gateway (pid {gateway_pid})...")
+                    stop_gateway(gateway_proc, gateway_pid)
+            results.append(result)
+    else:
+        # External (or none): one URL for all modes; dry_run unknown, never toggled.
+        gateway_url = external_url
+        probe_ok, probe_info = False, "not_configured"
+        ext_port = None
+        if gateway_url:
+            print(f"Using existing external gateway: {gateway_url} (dry_run unknown; pass --allow-external-gateway acknowledged)")
+            try:
+                from urllib.parse import urlparse
 
-                    gw = get_live_gateway(gateway_url)
-                    if gw:
-                        probe_ok, probe_info = gw.probe()
-                except Exception:
-                    probe_ok, probe_info = False, "probe_failed"
-            else:
-                print("No gateway URL provided and --no-gateway set; running all modes without live gateway (live cases will xfail).")
-                gateway_url = ""
-                probe_ok = False
-                probe_info = "not_configured"
+                parsed = urlparse(gateway_url)
+                ext_port = parsed.port
+                from harness import get_live_gateway
+
+                gw = get_live_gateway(gateway_url)
+                if gw:
+                    probe_ok, probe_info = gw.probe()
+            except Exception:
+                probe_ok, probe_info = False, "probe_failed"
+        else:
+            print("No gateway URL provided and --no-gateway set; running all modes without live gateway (live cases will xfail).")
 
         print(f"Gateway URL for bench: {gateway_url or '(none)'}")
-
-        # Run each mode
-        results = []
         for mode in modes:
-            print(f"\n=== Running mode: {mode} ===")
-            result = run_bench_mode(mode, gateway_url, out_dir, root)
+            print(f"\n=== Running mode: {mode} (external gateway, dry_run=unknown) ===")
+            result = run_bench_mode(
+                mode,
+                gateway_url,
+                out_dir,
+                root,
+                gateway_pid=None,
+                gateway_port=ext_port,
+                dry_run=None,
+                gateway_managed=False,
+                probe_ok=probe_ok,
+                probe_info=probe_info,
+            )
             results.append(result)
 
-        # Render consolidated matrix table
-        matrix_md = render_matrix_table(results, gateway_url or "(none)")
-        matrix_md_path = out_dir / "matrix-report.md"
-        matrix_md_path.write_text(matrix_md, encoding="utf-8")
-        print(f"\nMatrix report written to: {matrix_md_path}")
+    # Render consolidated matrix table
+    matrix_md = render_matrix_table(results)
+    matrix_md_path = out_dir / "matrix-report.md"
+    matrix_md_path.write_text(matrix_md, encoding="utf-8")
+    print(f"\nMatrix report written to: {matrix_md_path}")
 
-        # Also write machine-readable matrix JSON
-        matrix_json = {
-            "gateway_url": gateway_url,
-            "gateway_probe_ok": probe_ok,
-            "gateway_probe_info": probe_info,
-            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "modes": [asdict(r) for r in results],
-        }
-        matrix_json_path = out_dir / "matrix-summary.json"
-        matrix_json_path.write_text(json.dumps(matrix_json, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"Matrix summary JSON written to: {matrix_json_path}")
+    # Also write machine-readable matrix JSON
+    matrix_json = {
+        "gateway_url": results[0].gateway_url if results else "",
+        "gateway_probe_ok": all(r.probe_ok for r in results) if results else False,
+        "gateways": {
+            r.mode: {
+                "gateway_url": r.gateway_url,
+                "gateway_port": r.gateway_port,
+                "gateway_pid": r.gateway_pid,
+                "dry_run": r.dry_run,
+                "gateway_managed": r.gateway_managed,
+                "probe_ok": r.probe_ok,
+                "probe_info": r.probe_info,
+            }
+            for r in results
+        },
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "modes": [asdict(r) for r in results],
+    }
+    matrix_json_path = out_dir / "matrix-summary.json"
+    matrix_json_path.write_text(json.dumps(matrix_json, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Matrix summary JSON written to: {matrix_json_path}")
 
-        # Print the consolidated table to stdout
-        print("\n" + "=" * 60)
-        print(matrix_md)
+    # Print the consolidated table to stdout
+    print("\n" + "=" * 60)
+    print(matrix_md)
 
-        # Determine overall exit code
-        overall_rc = 0
-        for r in results:
-            if r.pytest_rc != 0 or r.report_rc != 0:
-                overall_rc = 1
-                break
-        return overall_rc
-
-    finally:
-        if not args.keep_gateway and gateway_proc:
-            print("\nStopping gateway...")
-            stop_gateway(gateway_proc, gateway_pid)
+    # Determine overall exit code
+    overall_rc = 0
+    for r in results:
+        if r.pytest_rc != 0 or r.report_rc != 0:
+            overall_rc = 1
+            break
+    return overall_rc
 
 
 if __name__ == "__main__":

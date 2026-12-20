@@ -1,0 +1,7 @@
+2026-12-19T12:58:24.850089Z  INFO gateway.startup: sqlx::postgres::notice: relation "_schema_migrations" already exists, skipping
+2026-12-19T12:58:24.853784Z  INFO gateway.startup: gateway: using postgres durable store database_url=postgres://postgres:REDACTED@127.0.0.1:54335/scopegate_t15
+2026-12-19T12:58:24.878121Z  INFO gateway.startup: gateway::state: redis event bus enabled channel="scopegate.events"
+2026-12-19T12:58:24.878175Z  INFO gateway.serve.http{addr=127.0.0.1:18089 store=postgres}: gateway: starting gateway HTTP server (store wired, fail-closed defaults) addr=127.0.0.1:18089 store=postgres
+2026-12-19T12:58:29.029049Z  WARN gateway::state::event_bus: redis event subscription lost, retrying in 1s error=redis closed subscription connection
+2026-12-19T12:58:30.030830Z  WARN gateway::state::event_bus: redis event subscription lost, retrying in 1s error=Connection refused (os error 111)
+2026-12-19T12:58:30.235131Z  WARN gateway::state::event_bus: redis event publish failed, backing off 1s error=redis closed connection awaiting reply

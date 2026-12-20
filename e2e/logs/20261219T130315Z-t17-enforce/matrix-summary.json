@@ -1,0 +1,90 @@
+{
+  "gateway_probe_ok": true,
+  "gateway_url": "http://127.0.0.1:51091",
+  "gateways": {
+    "baseline": {
+      "dry_run": false,
+      "gateway_managed": true,
+      "gateway_pid": 41880,
+      "gateway_port": 51091,
+      "gateway_url": "http://127.0.0.1:51091",
+      "probe_info": "/readyz:200",
+      "probe_ok": true
+    },
+    "dryrun": {
+      "dry_run": true,
+      "gateway_managed": true,
+      "gateway_pid": 42008,
+      "gateway_port": 52431,
+      "gateway_url": "http://127.0.0.1:52431",
+      "probe_info": "/readyz:200",
+      "probe_ok": true
+    },
+    "enforce": {
+      "dry_run": false,
+      "gateway_managed": true,
+      "gateway_pid": 42082,
+      "gateway_port": 65063,
+      "gateway_url": "http://127.0.0.1:65063",
+      "probe_info": "/readyz:200",
+      "probe_ok": true
+    }
+  },
+  "modes": [
+    {
+      "dry_run": false,
+      "env_path": "/tmp/opencode/t17-run2/baseline/bench-env.json",
+      "gateway_managed": true,
+      "gateway_pid": 41880,
+      "gateway_port": 51091,
+      "gateway_url": "http://127.0.0.1:51091",
+      "junit_path": "/tmp/opencode/t17-run2/baseline/bench-junit.xml",
+      "latency_path": "/tmp/opencode/t17-run2/baseline/bench-latency.json",
+      "mode": "baseline",
+      "probe_info": "/readyz:200",
+      "probe_ok": true,
+      "pytest_rc": 0,
+      "readme_table_path": "/tmp/opencode/t17-run2/baseline/bench-readme-table.md",
+      "report_path": "/tmp/opencode/t17-run2/baseline/bench-report.md",
+      "report_rc": 0,
+      "summary_path": "/tmp/opencode/t17-run2/baseline/bench-summary.json"
+    },
+    {
+      "dry_run": true,
+      "env_path": "/tmp/opencode/t17-run2/dryrun/bench-env.json",
+      "gateway_managed": true,
+      "gateway_pid": 42008,
+      "gateway_port": 52431,
+      "gateway_url": "http://127.0.0.1:52431",
+      "junit_path": "/tmp/opencode/t17-run2/dryrun/bench-junit.xml",
+      "latency_path": "/tmp/opencode/t17-run2/dryrun/bench-latency.json",
+      "mode": "dryrun",
+      "probe_info": "/readyz:200",
+      "probe_ok": true,
+      "pytest_rc": 0,
+      "readme_table_path": "/tmp/opencode/t17-run2/dryrun/bench-readme-table.md",
+      "report_path": "/tmp/opencode/t17-run2/dryrun/bench-report.md",
+      "report_rc": 0,
+      "summary_path": "/tmp/opencode/t17-run2/dryrun/bench-summary.json"
+    },
+    {
+      "dry_run": false,
+      "env_path": "/tmp/opencode/t17-run2/enforce/bench-env.json",
+      "gateway_managed": true,
+      "gateway_pid": 42082,
+      "gateway_port": 65063,
+      "gateway_url": "http://127.0.0.1:65063",
+      "junit_path": "/tmp/opencode/t17-run2/enforce/bench-junit.xml",
+      "latency_path": "/tmp/opencode/t17-run2/enforce/bench-latency.json",
+      "mode": "enforce",
+      "probe_info": "/readyz:200",
+      "probe_ok": true,
+      "pytest_rc": 0,
+      "readme_table_path": "/tmp/opencode/t17-run2/enforce/bench-readme-table.md",
+      "report_path": "/tmp/opencode/t17-run2/enforce/bench-report.md",
+      "report_rc": 0,
+      "summary_path": "/tmp/opencode/t17-run2/enforce/bench-summary.json"
+    }
+  ],
+  "timestamp_utc": "2026-12-19T13:02:19Z"
+}

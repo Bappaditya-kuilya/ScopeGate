@@ -14,7 +14,7 @@
 
 - Runtime is partial: core primitives and gateway axum HTTP/MCP-dispatch scaffolding exist (in-memory store wiring by default), but production enforcement is incomplete.
 - Bench results: unconfigured baseline **38 passed, 7 xfailed**; configured local sqlite+stdio demo clean-gateway/data-dir capture **44 passed, 1 xfailed** (env-gated capability tests pass when configured; same-instance rerun stateful contamination caveat). Not enforce-mode/live enforcement proof against a fully wired, production-shaped gateway.
-- Audit chain primitives exist (`crates/core`, in-memory wiring) with **non-cryptographic FNV-1a** hashing; no cryptographic/durable append-before-return or persisted runtime `audit verify`.
+- Audit chain primitives exist (`crates/core`, in-memory wiring) with SHA-256 now the default (unkeyed; FNV-1a legacy opt-in); durable append-before-return proof and persisted runtime `audit verify` across all paths still incomplete.
 - Real deps/integrations remain blocked/incomplete: Biscuit, Cedar, full `rmcp` runtime/upstream execution, SQLx durable stores, secret adapters/broker guarantees, approvals persistence, and hardened M6 rate-limit/taint/observability enforcement. No live hosted demo, no S2 validation, no v0.1.0 sign-off.
 
 ## Evidence to capture before release claims

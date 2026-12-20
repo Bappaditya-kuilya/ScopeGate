@@ -359,6 +359,7 @@ async fn validate_approval_context(
     task_id: Option<&str>,
     method: &str,
     tool_name: &str,
+    args_hash: Option<&str>,
 ) -> Result<(), &'static str> {
     let Some(approval_id) = approval_id else {
         return Ok(());
@@ -368,6 +369,7 @@ async fn validate_approval_context(
         Ok(None) => return Err("approval_not_found"),
         Err(_) => return Err("approval_context_unavailable"),
     };
+    state.replay_store_approval_locally(&approval);
     if !matches!(approval.status, StoreApprovalStatus::Approved) {
         return Err("approval_not_granted");
     }
@@ -378,6 +380,21 @@ async fn validate_approval_context(
     }
     if !approval.tool.is_empty() && approval.tool != method && approval.tool != tool_name {
         return Err("approval_tool_mismatch");
+    }
+    // Broker semantics: a bound approval requires a matching request hash; an
+    // empty stored hash is an unbound (legacy) approval and remains allowed.
+    let bound = if approval.args_hash.is_empty() {
+        None
+    } else {
+        Some(approval.args_hash.as_str())
+    };
+    let hash_ok = match (bound, args_hash) {
+        (None, _) => true,
+        (Some(b), Some(p)) => b == p,
+        (Some(_), None) => false,
+    };
+    if !hash_ok {
+        return Err("approval_args_hash_mismatch");
     }
     Ok(())
 }
@@ -390,6 +407,7 @@ fn fail_closed_message_for_context(reason: &str) -> &'static str {
         "approval_not_granted" => "Approval not granted (fail-closed)",
         "approval_task_mismatch" => "Approval task mismatch (fail-closed)",
         "approval_tool_mismatch" => "Approval tool mismatch (fail-closed)",
+        "approval_args_hash_mismatch" => "Approval args hash mismatch (fail-closed)",
         "approval_context_unavailable" => "Approval context unavailable (fail-closed)",
         _ => "Task context unavailable (fail-closed)",
     }
@@ -398,6 +416,7 @@ fn fail_closed_message_for_context(reason: &str) -> &'static str {
 fn fail_closed_code_for_context(reason: &str) -> i64 {
     match reason {
         "task_context_unavailable" | "approval_context_unavailable" => -32002,
+        "approval_args_hash_mismatch" => -32003,
         _ => -32003,
     }
 }
@@ -900,7 +919,7 @@ fn dispatch_error_to_jsonrpc(e: &str) -> (i64, String) {
     }
 }
 
-fn extract_upstream_result(payload: &str) -> Result<Value, String> {
+fn extract_upstream_result(payload: &str, method: &str) -> Result<Value, String> {
     let v = serde_json::from_str::<Value>(payload)
         .map_err(|e| format!("upstream_response_parse_failed:{e}"))?;
     let obj = v
@@ -911,10 +930,27 @@ fn extract_upstream_result(payload: &str) -> Result<Value, String> {
             return Err(format!("upstream_error:{err}"));
         }
     }
-    if let Some(result) = obj.get("result") {
-        return Ok(result.clone());
+    let Some(result) = obj.get("result") else {
+        return Err("upstream_response_parse_failed:missing_result".to_string());
+    };
+    // Minimal method-aware shape check: no JSON Schema engine, just the field
+    // each supported method must return (fail-closed on anything else).
+    let required = match method {
+        "tools/list" => Some("tools"),
+        "tools/call" => Some("content"),
+        _ => None,
+    };
+    if let Some(field) = required {
+        let shape_ok = result
+            .as_object()
+            .is_some_and(|o| o.get(field).is_some_and(Value::is_array));
+        if !shape_ok {
+            return Err(format!(
+                "upstream_response_parse_failed:invalid_result_shape:{method}"
+            ));
+        }
     }
-    Err("upstream_response_parse_failed:missing_result".to_string())
+    Ok(result.clone())
 }
 
 fn selected_upstream_id(state: &AppState, req_upstream: Option<&str>) -> Option<String> {
@@ -1104,6 +1140,10 @@ pub async fn handle_mcp_request_async_with_context(
     let tool_name = tool_name_param.as_deref().unwrap_or(&method).to_string();
     let approval_id = params
         .get("approval_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let args_hash = params
+        .get("args_hash")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     let action = method.clone();
@@ -1535,6 +1575,7 @@ pub async fn handle_mcp_request_async_with_context(
         task_id.as_deref(),
         &method,
         &tool_name,
+        args_hash.as_deref(),
     )
     .await
     {
@@ -1721,7 +1762,7 @@ pub async fn handle_mcp_request_async_with_context(
                 )
                 .await
                 {
-                    Ok(payload) => extract_upstream_result(&payload),
+                    Ok(payload) => extract_upstream_result(&payload, "initialize"),
                     Err(e) => Err(e),
                 }
             } else {
@@ -1735,9 +1776,14 @@ pub async fn handle_mcp_request_async_with_context(
         "ping" => Ok(json!({})),
         "tools/list" => {
             // Preserve local capability surface when no upstream is configured; fail closed on
-            // upstream anomalies/invalid responses when an upstream is selected.
-            let upstream_available = stdio_transport_for_request(state, req.upstream.as_deref())
-                .is_some()
+            // upstream anomalies/invalid responses when an upstream is selected. An explicitly
+            // requested upstream must never fall back to the local tool surface.
+            let explicitly_requested_upstream = req
+                .upstream
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let upstream_available = explicitly_requested_upstream
+                || stdio_transport_for_request(state, req.upstream.as_deref()).is_some()
                 || state.has_mcp_runtime().await;
             if upstream_available {
                 emit(
@@ -1754,7 +1800,7 @@ pub async fn handle_mcp_request_async_with_context(
                 )
                 .await
                 {
-                    Ok(payload) => extract_upstream_result(&payload),
+                    Ok(payload) => extract_upstream_result(&payload, "tools/list"),
                     Err(e) => Err(e),
                 }
             } else {
@@ -1868,7 +1914,7 @@ pub async fn handle_mcp_request_async_with_context(
                     )
                     .await
                     {
-                        Ok(payload) => extract_upstream_result(&payload),
+                        Ok(payload) => extract_upstream_result(&payload, "tools/call"),
                         Err(e) => Err(e),
                     }
                 } else {
@@ -1889,7 +1935,7 @@ pub async fn handle_mcp_request_async_with_context(
                 )
                 .await
                 {
-                    Ok(payload) => extract_upstream_result(&payload),
+                    Ok(payload) => extract_upstream_result(&payload, &method),
                     Err(e) => Err(e),
                 }
             } else {
@@ -2211,6 +2257,234 @@ mod tests {
             .contains("Approval tool mismatch"));
     }
 
+    async fn state_with_hashed_approval(args_hash: &str) -> AppState {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        let store = state.store.clone().unwrap();
+        store
+            .upsert_task(TaskRecord {
+                id: "t-hash".into(),
+                token_id: "tok".into(),
+                scopes: "[]".into(),
+                budget: 1,
+                expires_at: "later".into(),
+                revoked: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .create_approval(ApprovalRecord {
+                id: "a-hash".into(),
+                task_id: "t-hash".into(),
+                tool: "gateway.health".into(),
+                args_hash: args_hash.into(),
+                status: ApprovalStatus::Approved,
+                created_at: "now".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        state
+    }
+
+    fn hashed_approval_call(args_hash: Option<&str>) -> McpRequest {
+        let mut params = json!({
+            "name":"gateway.health","task_id":"t-hash","approval_id":"a-hash"
+        });
+        if let Some(h) = args_hash {
+            params["args_hash"] = json!(h);
+        }
+        McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":700,"method":"tools/call","params":params
+            })
+            .to_string(),
+            upstream: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_args_hash_mismatch_is_denied() {
+        let state = state_with_hashed_approval("expected-hash").await;
+        let resp = handle_mcp_request_async(&state, hashed_approval_call(Some("wrong-hash"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Approval args hash mismatch"));
+    }
+
+    #[tokio::test]
+    async fn approval_matching_args_hash_is_allowed() {
+        let state = state_with_hashed_approval("expected-hash").await;
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["result"]["structuredContent"]["ok"], true);
+    }
+
+    async fn two_node_state_with_pending_approval() -> (AppState, Arc<dyn Store>) {
+        let store: Arc<dyn Store> = Arc::new(InMemoryStore::default());
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config = permit_all_config();
+        store
+            .upsert_task(TaskRecord {
+                id: "t-hash".into(),
+                token_id: "tok".into(),
+                scopes: "[]".into(),
+                budget: 1,
+                expires_at: "later".into(),
+                revoked: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .create_approval(ApprovalRecord {
+                id: "a-hash".into(),
+                task_id: "t-hash".into(),
+                tool: "gateway.health".into(),
+                args_hash: "expected-hash".into(),
+                status: ApprovalStatus::Pending,
+                created_at: "now".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Node A local queue holds the same approval as Pending.
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .create_with_binding(
+                broker::ApprovalRequest {
+                    id: "a-hash".into(),
+                    principal: "agent".into(),
+                    action: "gateway.health".into(),
+                    resource: "tool".into(),
+                    reason: None,
+                },
+                None,
+                Some("expected-hash".into()),
+            )
+            .unwrap();
+        (state, store)
+    }
+
+    fn local_approval_status(state: &AppState) -> Option<broker::ApprovalStatus> {
+        state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("a-hash")
+            .map(|r| r.status)
+    }
+
+    #[tokio::test]
+    async fn cross_node_denied_replays_before_dispatch_and_denies() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Pending)
+        );
+        // Node B resolves directly against the shared store.
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Denied,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Approval not granted"));
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Denied)
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_node_expired_replays_as_raw_timed_out_before_dispatch() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Expired,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let local = state
+            .approvals
+            .lock()
+            .expect("approvals lock")
+            .get("a-hash")
+            .cloned()
+            .expect("local record retained");
+        assert_eq!(local.status, broker::ApprovalStatus::TimedOut);
+        assert_eq!(local.status.effective(), broker::ApprovalStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn cross_node_approved_replays_before_dispatch_and_allows() {
+        let (state, store_b) = two_node_state_with_pending_approval().await;
+        store_b
+            .resolve_approval(
+                "a-hash",
+                ApprovalStatus::Approved,
+                Some("node-b".into()),
+                "2".into(),
+            )
+            .await
+            .unwrap();
+        let resp =
+            handle_mcp_request_async(&state, hashed_approval_call(Some("expected-hash"))).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        assert_eq!(
+            local_approval_status(&state),
+            Some(broker::ApprovalStatus::Approved)
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_missing_args_hash_on_bound_approval_is_denied() {
+        let state = state_with_hashed_approval("expected-hash").await;
+        let resp = handle_mcp_request_async(&state, hashed_approval_call(None)).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Approval args hash mismatch"));
+    }
+
+    #[tokio::test]
+    async fn approval_unbound_empty_args_hash_is_allowed() {
+        let state = state_with_hashed_approval("").await;
+        for provided in [None, Some("any-hash")] {
+            let resp = handle_mcp_request_async(&state, hashed_approval_call(provided)).await;
+            assert!(resp.ok, "{}", resp.payload_json);
+        }
+    }
+
     #[tokio::test]
     async fn tools_call_invalid_params_and_method_errors_are_clear() {
         let mut state = state_with_store();
@@ -2272,7 +2546,7 @@ mod tests {
             method: String::new(),
             payload_json: json!({
                 "jsonrpc":"2.0","id":6,"method":"tools/call",
-                "params":{"name":"gateway.health","task_id":"t-ok","approval_id":"a-ok","principal":"anonymous"}
+                "params":{"name":"gateway.health","task_id":"t-ok","approval_id":"a-ok","args_hash":"h","principal":"anonymous"}
             })
             .to_string(),
             upstream: None,
@@ -2790,11 +3064,12 @@ mod tests {
         ) -> store::StoreResult<store::ToolPinRecord> {
             Ok(record)
         }
-        async fn save_rate_limit_snapshot(
+        async fn save_rate_limit_snapshot_cas(
             &self,
-            snapshot: store::RateLimitSnapshotRecord,
+            snapshot: &store::RateLimitSnapshotRecord,
+            _expected_version: u32,
         ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-            Ok(snapshot)
+            Ok(snapshot.clone())
         }
         async fn load_rate_limit_snapshot(
             &self,
@@ -3012,7 +3287,7 @@ mod tests {
             method: String::new(),
             payload_json: json!({
                 "jsonrpc":"2.0","id":42,"method":"tools/call",
-                "params":{"name":"gateway.health","task_id":"tdur","approval_id":"adur","principal":"anonymous"}
+                "params":{"name":"gateway.health","task_id":"tdur","approval_id":"adur","args_hash":"h","principal":"anonymous"}
             })
             .to_string(),
             upstream: None,
@@ -3245,11 +3520,12 @@ mod tests {
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,
@@ -3508,11 +3784,12 @@ mod tests {
             ) -> store::StoreResult<store::ToolPinRecord> {
                 Ok(record)
             }
-            async fn save_rate_limit_snapshot(
+            async fn save_rate_limit_snapshot_cas(
                 &self,
-                snapshot: store::RateLimitSnapshotRecord,
+                snapshot: &store::RateLimitSnapshotRecord,
+                _expected_version: u32,
             ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
-                Ok(snapshot)
+                Ok(snapshot.clone())
             }
             async fn load_rate_limit_snapshot(
                 &self,
@@ -3653,7 +3930,7 @@ mod tests {
             method: String::new(),
             payload_json: json!({
                 "jsonrpc":"2.0","id":"req-a","method":"tools/call",
-                "params":{"name":"gateway.health","task_id":"task-a","approval_id":"ap-a","principal":"anonymous"}
+                "params":{"name":"gateway.health","task_id":"task-a","approval_id":"ap-a","args_hash":"h","principal":"anonymous"}
             })
             .to_string(),
             upstream: None,
@@ -3701,7 +3978,7 @@ mod tests {
             ),
             ("invalid-json", "not-json"),
         ] {
-            let err = extract_upstream_result(payload).expect_err(label);
+            let err = extract_upstream_result(payload, "ping").expect_err(label);
             assert!(
                 err.starts_with("upstream_response_parse_failed:"),
                 "{label}: {err}"
@@ -3710,13 +3987,45 @@ mod tests {
 
         let err = extract_upstream_result(
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}"#,
+            "tools/list",
         )
         .expect_err("upstream error");
         assert!(err.starts_with("upstream_error:"), "{err}");
 
-        let ok = extract_upstream_result(r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#)
-            .expect("result");
+        let ok = extract_upstream_result(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#,
+            "tools/list",
+        )
+        .expect("result");
         assert_eq!(ok, json!({"tools":[]}));
+
+        // Method-aware shape validation: missing or wrongly typed required arrays.
+        for (label, method, payload) in [
+            ("tools-list-empty-result", "tools/list", r#"{"result":{}}"#),
+            (
+                "tools-list-tools-not-array",
+                "tools/list",
+                r#"{"result":{"tools":{}}}"#,
+            ),
+            ("tools-call-empty-result", "tools/call", r#"{"result":{}}"#),
+        ] {
+            let err = extract_upstream_result(payload, method).expect_err(label);
+            assert_eq!(
+                err,
+                format!("upstream_response_parse_failed:invalid_result_shape:{method}"),
+                "{label}: {err}"
+            );
+        }
+
+        // tools/call rejects a result without a content array, but accepts a valid one.
+        let err = extract_upstream_result(r#"{"result":{}}"#, "tools/call").expect_err("shape");
+        assert_eq!(
+            err,
+            "upstream_response_parse_failed:invalid_result_shape:tools/call"
+        );
+        let ok = extract_upstream_result(r#"{"result":{"content":[]}}"#, "tools/call")
+            .expect("valid tools/call result");
+        assert_eq!(ok, json!({"content":[]}));
     }
 
     #[tokio::test]
@@ -3784,10 +4093,31 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn tools_list_explicit_unknown_upstream_fails_closed_no_local_fallback() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":222,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: Some("does-not-exist".into()),
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32002);
+        assert!(
+            !resp.payload_json.contains("gateway.health"),
+            "local tool surface leaked on explicit unknown upstream: {}",
+            resp.payload_json
+        );
+    }
+
     fn encoded_state() -> (AppState, BiscuitTokenEngine) {
         let mut state = state_with_store();
         state.config = permit_all_config();
-        let signer = BiscuitTokenEngine::new(biscuit_auth::KeyPair::new());
+        let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
         state.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
         (state, signer)
     }
@@ -3949,6 +4279,7 @@ mod tests {
         });
         if let Some(aid) = approval_id {
             params["approval_id"] = json!(aid);
+            params["args_hash"] = json!("h");
         }
         McpRequest {
             method: String::new(),
