@@ -23,8 +23,12 @@ pub const POSTGRES_003_RATE_LIMIT_SNAPSHOTS: &str =
     include_str!("../migrations/postgres/003_rate_limit_snapshots.sql");
 pub const SQLITE_004_RATE_LIMIT_SNAPSHOT_CAS: &str =
     include_str!("../migrations/sqlite/004_rate_limit_snapshot_cas.sql");
+pub const SQLITE_005_APPROVALS_DURABILITY: &str =
+    include_str!("../migrations/sqlite/005_approvals_durability.sql");
 pub const POSTGRES_004_RATE_LIMIT_SNAPSHOT_CAS: &str =
     include_str!("../migrations/postgres/004_rate_limit_snapshot_cas.sql");
+pub const POSTGRES_005_APPROVALS_DURABILITY: &str =
+    include_str!("../migrations/postgres/005_approvals_durability.sql");
 
 pub fn sqlite_migrations() -> &'static [Migration] {
     &[
@@ -47,6 +51,11 @@ pub fn sqlite_migrations() -> &'static [Migration] {
             version: 4,
             name: "004_rate_limit_snapshot_cas",
             sql: SQLITE_004_RATE_LIMIT_SNAPSHOT_CAS,
+        },
+        Migration {
+            version: 5,
+            name: "005_approvals_durability",
+            sql: SQLITE_005_APPROVALS_DURABILITY,
         },
     ]
 }
@@ -72,6 +81,11 @@ pub fn postgres_migrations() -> &'static [Migration] {
             version: 4,
             name: "004_rate_limit_snapshot_cas",
             sql: POSTGRES_004_RATE_LIMIT_SNAPSHOT_CAS,
+        },
+        Migration {
+            version: 5,
+            name: "005_approvals_durability",
+            sql: POSTGRES_005_APPROVALS_DURABILITY,
         },
     ]
 }
@@ -433,8 +447,8 @@ mod tests {
     fn embedded_migrations_present() {
         let sqlite = sqlite_migrations();
         let pg = postgres_migrations();
-        assert_eq!(sqlite.len(), 4);
-        assert_eq!(pg.len(), 4);
+        assert_eq!(sqlite.len(), 5);
+        assert_eq!(pg.len(), 5);
         assert!(sqlite[0]
             .sql
             .contains("CREATE TABLE IF NOT EXISTS audit_events"));
@@ -447,6 +461,9 @@ mod tests {
         assert!(sqlite[3]
             .sql
             .contains("ALTER TABLE rate_limit_snapshots ADD COLUMN version"));
+        assert!(sqlite[4]
+            .sql
+            .contains("ALTER TABLE approvals ADD COLUMN requested_by"));
         assert!(pg[0].sql.contains("hash BYTEA"));
         assert!(pg[0].sql.contains("labels_json TEXT"));
         assert!(pg[1].sql.contains("CREATE TABLE IF NOT EXISTS tool_pins"));
@@ -456,6 +473,9 @@ mod tests {
         assert!(pg[3]
             .sql
             .contains("ALTER TABLE rate_limit_snapshots ADD COLUMN version"));
+        assert!(pg[4]
+            .sql
+            .contains("ALTER TABLE approvals ADD COLUMN requested_by"));
     }
 
     #[test]
@@ -464,23 +484,27 @@ mod tests {
         validate_migrations(migrations).unwrap();
         assert_eq!(
             pending_migration_versions(migrations, &[]).unwrap(),
-            vec![1, 2, 3, 4]
+            vec![1, 2, 3, 4, 5]
         );
         assert_eq!(
             pending_migration_versions(migrations, &[1]).unwrap(),
-            vec![2, 3, 4]
+            vec![2, 3, 4, 5]
         );
         assert_eq!(
             pending_migration_versions(migrations, &[1, 2]).unwrap(),
-            vec![3, 4]
+            vec![3, 4, 5]
         );
         assert_eq!(
             pending_migration_versions(migrations, &[1, 2, 3]).unwrap(),
-            vec![4]
+            vec![4, 5]
         );
         assert_eq!(
-            pending_migration_versions(migrations, &[4]).unwrap(),
-            vec![1, 2, 3]
+            pending_migration_versions(migrations, &[1, 2, 3, 4]).unwrap(),
+            vec![5]
+        );
+        assert_eq!(
+            pending_migration_versions(migrations, &[5]).unwrap(),
+            vec![1, 2, 3, 4]
         );
 
         let bad = [Migration {
@@ -518,7 +542,7 @@ mod tests {
     async fn sqlite_apply_migrations_runs() {
         let url = "sqlite:file:mig_apply?mode=memory&cache=shared";
         let versions = apply_migrations(BackendKind::SqliteWal, url).await.unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5]);
     }
 
     #[cfg(feature = "sqlite-sqlx")]
@@ -529,7 +553,7 @@ mod tests {
         let url = "sqlite:file:mig_apply_idempotent?mode=memory&cache=shared";
         let mut _keeper = SqliteConnection::connect(url).await.unwrap();
         let first = apply_migrations(BackendKind::SqliteWal, url).await.unwrap();
-        assert_eq!(first, vec![1, 2, 3, 4]);
+        assert_eq!(first, vec![1, 2, 3, 4, 5]);
         let second = apply_migrations(BackendKind::SqliteWal, url).await.unwrap();
         assert!(second.is_empty());
 
@@ -538,6 +562,6 @@ mod tests {
             .fetch_one(&mut conn)
             .await
             .unwrap();
-        assert_eq!(count, 4);
+        assert_eq!(count, 5);
     }
 }

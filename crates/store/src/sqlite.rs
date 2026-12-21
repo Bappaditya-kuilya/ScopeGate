@@ -1732,7 +1732,7 @@ mod tests {
         .unwrap();
         store.connect().await.unwrap();
         let first_mig = store.migrate().await.unwrap();
-        assert_eq!(first_mig, vec![1, 2, 3, 4]);
+        assert_eq!(first_mig, vec![1, 2, 3, 4, 5]);
 
         store
             .upsert_policy(PolicyRecord {
