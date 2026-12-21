@@ -3,8 +3,8 @@
 # ecosystem. Add a license only after review.
 
 [advisories]
-# Known advisories are tracked in docs/SECURITY_AUDIT.md. Do not add ignores
-# here without documenting reachability and an upgrade plan.
+# Known advisories are tracked in SECURITY.md. Do not add ignores here without
+# documenting reachability and an upgrade plan.
 
 [licenses]
 confidence-threshold = 0.8

@@ -1534,15 +1534,56 @@ pub mod biscuit_adapter {
     }
 
     fn extract_sg_claims(biscuit: &biscuit_auth::Biscuit) -> Result<ExtractedClaims, TokenError> {
-        // Prefer the latest block containing SG claims (attenuation appends a new block).
+        // Attenuation appends new SG claim blocks. Trust the narrowing of ALL
+        // blocks, not just the last, so a forged appended block cannot widen
+        // scopes, budget, or expiry beyond any earlier (parent) block.
         let count = biscuit.block_count();
-        for idx in (0..count).rev() {
+        let mut found: Vec<ExtractedClaims> = Vec::new();
+        for idx in 0..count {
             let src = biscuit.print_block_source(idx).map_err(map_biscuit_error)?;
             if src.contains("sg_claims(\"v1\")") {
-                return parse_claims_from_source(&src);
+                if let Ok(claims) = parse_claims_from_source(&src) {
+                    found.push(claims);
+                }
             }
         }
-        Err(TokenError::MissingScopes)
+        let Some(first) = found.first() else {
+            return Err(TokenError::MissingScopes);
+        };
+        let last = found.last().expect("non-empty");
+        let scopes = found.iter().fold(first.scopes.clone(), |acc, claims| {
+            acc.into_iter()
+                .filter(|s| claims.scopes.iter().any(|cs| cs == s))
+                .collect()
+        });
+        let budget = found
+            .iter()
+            .fold(first.budget, |acc, claims| min_budget(acc, claims.budget));
+        let expires_at = found.iter().fold(first.expires_at, |acc, claims| {
+            match (acc, claims.expires_at) {
+                (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
+                (a, b) => a.or(b),
+            }
+        });
+        Ok(ExtractedClaims {
+            revocation_id: last.revocation_id.clone(),
+            scopes,
+            budget,
+            expires_at,
+        })
+    }
+
+    /// Narrow two budgets: effective limit is the smaller of the two, so an
+    // appended block cannot raise the call budget above any earlier block.
+    fn min_budget(a: Budget, b: Budget) -> Budget {
+        match (a.max_calls, b.max_calls) {
+            (Some(x), Some(y)) => Budget {
+                max_calls: Some(x.min(y)),
+            },
+            (Some(x), None) => Budget { max_calls: Some(x) },
+            (None, Some(y)) => Budget { max_calls: Some(y) },
+            (None, None) => Budget { max_calls: None },
+        }
     }
 
     fn parse_claims_from_source(src: &str) -> Result<ExtractedClaims, TokenError> {
@@ -2958,6 +2999,46 @@ mod biscuit_tests {
             10,
         );
         assert_eq!(widen_expiry, Err(TokenError::ExpiryWidened));
+    }
+
+    #[test]
+    fn appended_block_cannot_widen_scopes_budget_or_expiry() {
+        let engine = engine();
+        let parent = sample_token(); // scopes [read, write], budget 5, expiry 1000
+        let parent_encoded = engine.issue(&parent).expect("issue parent");
+
+        // Forge an unsigned appended block that widens scope, budget, and expiry.
+        let biscuit = biscuit_auth::Biscuit::from_base64(&parent_encoded, engine.root_public_key())
+            .expect("parse parent biscuit");
+        let mut block = biscuit_auth::builder::BlockBuilder::new();
+        block = block
+            .code(
+                "sg_claims(\"v1\");\n\
+                 sg_scope(\"tool:read\");\n\
+                 sg_scope(\"tool:write\");\n\
+                 sg_scope(\"tool:delete\");\n\
+                 sg_budget(999);\n\
+                 sg_expiry(9999);\n",
+            )
+            .expect("build forged block");
+        let forged = biscuit.append(block).expect("append forged block");
+        let forged_encoded = forged.to_base64().expect("encode forged token");
+
+        let ctx = VerificationContext::new(10, &[]);
+        let verified = engine
+            .verify(&forged_encoded, &ctx)
+            .expect("forged token verifies but is narrowed");
+
+        // Forgery must NOT widen scopes: "tool:delete" absent.
+        assert!(!verified.scopes.iter().any(|s| s.as_str() == "tool:delete"));
+        assert_eq!(
+            verified.scopes,
+            vec![Scope::new("tool:read"), Scope::new("tool:write")]
+        );
+        // Forgery must NOT widen budget: stays 5.
+        assert_eq!(verified.budget, Budget::limited(5));
+        // Forgery must NOT extend expiry: stays 1000.
+        assert_eq!(verified.expires_at, Some(Expiry(1_000)));
     }
 
     #[test]

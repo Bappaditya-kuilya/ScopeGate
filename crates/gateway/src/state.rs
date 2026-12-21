@@ -1564,13 +1564,16 @@ impl AppState {
         let cfg = self.effective_config_for_lifecycle();
         let __t0 = std::time::Instant::now();
         let (out, audit_log) = {
-            let mut approvals = self.approvals.lock().expect("approvals lock");
-            let mut rate_tracker = self.rate_tracker.lock().expect("rate tracker lock");
+            let mut approvals = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rate_tracker = self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
             let rate_mut_before = rate_tracker.as_ref().map(|t| t.mutation_count());
 
             // Get engine and cache if Cedar is configured
-            let engine_guard = self.cedar_engine.lock().expect("cedar engine lock");
-            let mut cache_guard = self.decision_cache.lock().expect("decision cache lock");
+            let engine_guard = self.cedar_engine.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache_guard = self
+                .decision_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let engine_ref = engine_guard.as_ref();
             let cache_ref = Some(&mut *cache_guard);
 
@@ -1578,7 +1581,7 @@ impl AppState {
             let broker_guard = self
                 .credential_broker
                 .lock()
-                .expect("credential broker lock");
+                .unwrap_or_else(|e| e.into_inner());
             let broker_ref = broker_guard.as_deref();
 
             let (out, audit_log) = match rate_tracker.as_mut() {

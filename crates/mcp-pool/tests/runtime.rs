@@ -315,6 +315,7 @@ async fn rmcp_stdio_pool_dispatches_s1_with_demo_server() {
 /// This keeps default test runs hermetic while still proving the live handshake
 /// path when explicitly requested.
 #[cfg(feature = "rmcp")]
+#[ignore = "requires MCP_POOL_LIVE_RMCP=1"]
 #[tokio::test]
 async fn rmcp_stdio_live_handshake_with_demo_server_env_gated() {
     use mcp_pool::runtime::RmcpStdioConnectionManager;

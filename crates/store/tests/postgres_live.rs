@@ -84,6 +84,7 @@ async fn connected_store() -> Option<(PostgresStore, String, tokio::sync::MutexG
     Some((store, url, guard))
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_connect_migrate_remigrate_audit_and_restart_continuity() {
     let (store, url, _pg_guard) = match connected_store().await {
@@ -176,6 +177,7 @@ async fn pg_live_connect_migrate_remigrate_audit_and_restart_continuity() {
     assert_eq!(report.checked_events, 2);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_tasks_upsert_get_list() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -262,6 +264,7 @@ async fn pg_live_tasks_upsert_get_list() {
     );
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_approvals_create_get_list_resolve_and_duplicate_conflict() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -334,6 +337,7 @@ async fn pg_live_approvals_create_get_list_resolve_and_duplicate_conflict() {
     assert_eq!(got.status, ApprovalStatus::Approved);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_policies_upsert_get_active_deactivates_prior() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -391,6 +395,7 @@ async fn pg_live_policies_upsert_get_active_deactivates_prior() {
     assert_eq!(active.body, "b");
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_revocations_record_list() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -455,6 +460,7 @@ async fn pg_live_revocations_record_list() {
     assert!(none.is_empty());
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_taint_snapshots_record_list() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -521,6 +527,7 @@ async fn pg_live_taint_snapshots_record_list() {
     assert_eq!(snaps[1].labels.len(), 2);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_tool_pins_upsert_get() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -575,6 +582,7 @@ async fn pg_live_tool_pins_upsert_get() {
     assert_eq!(got, updated);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_rate_limit_snapshot_save_load_roundtrip() {
     let (store, url, _pg_guard) = match connected_store().await {
@@ -631,6 +639,7 @@ async fn pg_live_rate_limit_snapshot_save_load_roundtrip() {
     assert_eq!(loaded2, rec);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_audit_query_filters_pagination() {
     let (store, _url, _pg_guard) = match connected_store().await {
@@ -700,6 +709,7 @@ async fn pg_live_audit_query_filters_pagination() {
     assert_eq!(first_two[1].seq, 2);
 }
 
+#[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_audit_tamper_fails_verify() {
     let (store, url, _pg_guard) = match connected_store().await {

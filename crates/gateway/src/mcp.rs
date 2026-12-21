@@ -397,6 +397,22 @@ async fn policy_allows_mcp(
     false
 }
 
+/// Return only the tools the verified principal is permitted to call (F-19).
+/// Fail-closed per tool: a policy evaluation error excludes that tool.
+async fn filter_visible_tools(state: &AppState, principal: &str, tools: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(tools.len());
+    for t in tools {
+        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        if policy_allows_mcp(state, principal, "tools/call", name).await {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
 async fn load_task_for_mcp(state: &AppState, task_id: &str) -> Result<Option<TaskRecord>, String> {
     let Some(store) = &state.store else {
         return Err("store_unavailable".into());
@@ -1182,15 +1198,10 @@ pub async fn handle_mcp_request_async_with_context(
         .map(|s| s.to_string());
     let action = method.clone();
     let resource = tool_name.clone();
-    let now = params
-        .get("now")
-        .and_then(|v| v.as_u64())
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-        });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let operation = parse_operation_target(params.get("operation").and_then(|v| v.as_str()));
     let mut taint = taint_from_params(&params);
     let (rate_hint, budget_hint, call_count_hint) = parse_hints(&params);
@@ -1837,13 +1848,27 @@ pub async fn handle_mcp_request_async_with_context(
                 )
                 .await
                 {
-                    Ok(payload) => extract_upstream_result(&payload, "tools/list"),
+                    Ok(payload) => match extract_upstream_result(&payload, "tools/list") {
+                        Ok(result) => {
+                            let tools = result
+                                .get("tools")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let permitted = filter_visible_tools(state, &principal, &tools).await;
+                            Ok(json!({"tools": permitted}))
+                        }
+                        Err(e) => Err(e),
+                    },
                     Err(e) => Err(e),
                 }
             } else {
-                Ok(
-                    json!({"tools":[{"name":"gateway.health","description":"Gateway MCP dispatch health probe","inputSchema":{"type":"object"}}]}),
-                )
+                let tools: Vec<Value> = json!([{"name":"gateway.health","description":"Gateway MCP dispatch health probe","inputSchema":{"type":"object"}}])
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let permitted = filter_visible_tools(state, &principal, &tools).await;
+                Ok(json!({"tools": permitted}))
             }
         }
         "tools/call" => {
@@ -3799,6 +3824,55 @@ mod tests {
         assert!(pin.approved);
         assert!(!pin.descriptor_hash.is_empty());
         assert!(pin.descriptor_json.contains("gateway.health"));
+    }
+
+    #[tokio::test]
+    async fn tools_list_excludes_policy_denied_tools() {
+        // Default config is deny-all: no tool should be visible via tools/list.
+        let state = state_with_store();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":220,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        let tools: Vec<Value> = v
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(tools.is_empty(), "deny-all must expose no tools: {tools:?}");
+
+        // Permit-all config exposes the local health tool.
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        assert!(
+            policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await,
+            "permit-all must permit gateway.health"
+        );
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":221,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        let tools: Vec<Value> = v
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(!tools.is_empty());
+        assert!(tools
+            .iter()
+            .any(|t| t.get("name").and_then(|n| n.as_str()) == Some("gateway.health")));
     }
 
     #[tokio::test]

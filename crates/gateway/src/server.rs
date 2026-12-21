@@ -117,9 +117,18 @@ async fn admin_auth_middleware(
     next.run(request).await
 }
 
+/// Per-request timeout middleware so slow clients cannot hold the gateway
+/// thread indefinitely (F-11). Returns 408 when the deadline passes.
+async fn timeout_middleware(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(Duration::from_secs(30), next.run(request)).await {
+        Ok(resp) => resp,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
 pub fn router(state: SharedState) -> Router {
     let admin_token_sha256 = state.config.admin_token_sha256.clone();
-    let app: Router<SharedState> = Router::new()
+    let app = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
         .route(routes::METRICS, get(metrics))
@@ -146,7 +155,8 @@ pub fn router(state: SharedState) -> Router {
             let admin_token_sha256 = admin_token_sha256.clone();
             async move { admin_auth_middleware(admin_token_sha256, request, next).await }
         }))
-        .fallback(fail_closed_fallback);
+        .fallback(fail_closed_fallback)
+        .route_layer(middleware::from_fn(timeout_middleware));
     app.with_state(state)
 }
 
@@ -932,6 +942,44 @@ mod tests {
         for uri in ["/healthz", "/metrics"] {
             let res = app.clone().oneshot(admin_auth(uri)).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK, "expected {uri} to be open");
+        }
+    }
+
+    #[tokio::test]
+    async fn route_enumeration_requires_admin_auth_on_v1() {
+        // Public routes stay open without credentials; every /v1/* route
+        // requires the admin bearer token (401). Auth is checked before body
+        // validation, so an invalid/empty body still yields 401, not 400.
+        let app = router(app_state());
+        for uri in routes::ALL {
+            let is_public =
+                *uri == routes::HEALTHZ || *uri == routes::READYZ || *uri == routes::METRICS;
+            let method = if is_public { "GET" } else { "POST" };
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(*uri)
+                        .header("content-type", "application/json")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if is_public {
+                assert_ne!(
+                    res.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "expected public route {uri} to not be admin-gated"
+                );
+            } else {
+                assert_eq!(
+                    res.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "expected /v1/* route {uri} to require admin auth"
+                );
+            }
         }
     }
 
