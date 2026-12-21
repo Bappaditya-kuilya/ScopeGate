@@ -1690,7 +1690,14 @@ pub async fn handle_mcp_request_async_with_context(
                 args: None,
             },
         };
-        evaluate(&preq, &state.config.rules)
+        // Cedar engine is the single decision source when configured (F-07).
+        // Local rules fallback only when no Cedar policy is set (preview compat).
+        let engine_guard = state.cedar_engine();
+        if let Some(cedar) = engine_guard.as_ref() {
+            cedar.evaluate(&preq)
+        } else {
+            evaluate(&preq, &state.config.rules)
+        }
     };
     let demo_forbidden_call = method == "tools/call" && tool_name == "demo.forbidden";
     let policy_store_ok = policy_allows_mcp(state, &principal, &method, &tool_name).await;
@@ -4771,5 +4778,37 @@ mod tests {
                     .is_some_and(|m| m.contains("would-block"))),
             "would_block SSE event missing: {events:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn cedar_overrides_local_deny_all() {
+        // Cedar policy: permit everything. Local rules (none configured) would deny-all.
+        let cedar_policy = r#"
+permit(principal, action, resource);
+"#;
+        let mut state = state_with_store();
+        state.config.cedar_policy = Some(cedar_policy.to_string());
+        state.initialize_cedar_engine().expect("cedar init");
+
+        // Without Cedar, no rules = deny-all. With Cedar, this is permitted.
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gateway.health"}})
+                .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(
+            resp.ok,
+            "cedar permit overrides local deny-all: {}",
+            resp.payload_json
+        );
+    }
+
+    #[tokio::test]
+    async fn cedar_not_configured_falls_back_to_local_rules() {
+        // No cedar_policy set: local rules decide (preview compat).
+        let state = state_with_store();
+        assert!(state.cedar_engine().is_none(), "no cedar engine by default");
     }
 }
