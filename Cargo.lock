@@ -3401,11 +3401,15 @@ dependencies = [
 name = "scopegate-ctl"
 version = "0.1.0"
 dependencies = [
+ "biscuit-auth",
  "clap",
+ "core",
  "crossterm",
+ "hex",
  "ratatui",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
 ]
 

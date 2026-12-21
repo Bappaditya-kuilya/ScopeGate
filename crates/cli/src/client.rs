@@ -84,7 +84,7 @@ impl Client {
         parse_envelope(&body, status)
     }
 
-    fn post_envelope<T: DeserializeOwned>(
+    pub fn post_envelope<T: DeserializeOwned>(
         &self,
         path: &str,
         payload: &Value,

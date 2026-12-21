@@ -47,6 +47,18 @@ enum Command {
     },
     /// Show the active policy
     Policies,
+    /// Initialize config: generate root key, write scopegate.toml, create admin token
+    Init {
+        #[arg(long, default_value = "scopegate.toml")]
+        config: String,
+        #[arg(long, default_value = ".scopegate/root.key")]
+        key: String,
+    },
+    /// Token lifecycle: issue, attenuate, revoke, inspect (offline signing)
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -75,6 +87,42 @@ enum AuditAction {
     Verify,
 }
 
+#[derive(Subcommand, Debug)]
+enum TokenAction {
+    /// Issue a signed Biscuit task token (offline, uses root key)
+    Issue {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        ttl_secs: u64,
+        #[arg(long, default_value = "1")]
+        max_calls: u32,
+    },
+    /// Attenuate (narrow) an existing token's scopes/budget/expiry
+    Attenuate {
+        #[arg(long)]
+        parent: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long, default_value = "1")]
+        max_calls: u32,
+        #[arg(long)]
+        ttl_secs: u64,
+    },
+    /// Revoke a token via admin API
+    Revoke {
+        #[arg(long)]
+        token_id: String,
+    },
+    /// Decode and print a token's claims
+    Inspect {
+        #[arg(long)]
+        token: String,
+    },
+}
+
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
     let client = Client::new(&cli.url, cli.token.clone());
@@ -92,6 +140,23 @@ fn run() -> Result<(), String> {
             AuditAction::Verify => commands::audit_verify(&client),
         },
         Command::Policies => commands::policy(&client),
+        Command::Init { config, key } => commands::init(&config, &key),
+        Command::Token { action } => match action {
+            TokenAction::Issue {
+                agent,
+                scope,
+                ttl_secs,
+                max_calls,
+            } => commands::token_issue(&agent, &scope, ttl_secs, max_calls),
+            TokenAction::Attenuate {
+                parent,
+                scope,
+                max_calls,
+                ttl_secs,
+            } => commands::token_attenuate(&parent, &scope, max_calls, ttl_secs),
+            TokenAction::Revoke { token_id } => commands::token_revoke(&client, &token_id),
+            TokenAction::Inspect { token } => commands::token_inspect(&token),
+        },
     }
 }
 
