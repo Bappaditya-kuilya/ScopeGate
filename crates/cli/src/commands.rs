@@ -266,3 +266,139 @@ pub fn policy(client: &Client) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Validate config and fail nonzero on unsafe settings (doctor gate).
+pub fn doctor(config: &str) -> Result<(), String> {
+    let contents = fs::read_to_string(config).map_err(|e| format!("cannot read {config}: {e}"))?;
+
+    let mut problems: Vec<String> = Vec::new();
+
+    let has = |key: &str| contents.lines().any(|l| l.trim_start().starts_with(key));
+    let val = |key: &str| -> Option<String> {
+        contents
+            .lines()
+            .find(|l| l.trim_start().starts_with(key))
+            .and_then(|l| l.split_once('='))
+            .map(|(_, v)| v.trim().trim_matches('"').to_string())
+    };
+
+    // fail_closed must be true (or unset defaults true).
+    if val("fail_closed").as_deref() == Some("false") {
+        problems.push("fail_closed=false: gateway will not deny on errors".to_string());
+    }
+    // dry_run must not be true in production.
+    if val("dry_run").as_deref() == Some("true") {
+        problems.push("dry_run=true: denials are only logged, not enforced".to_string());
+    }
+    // require_token_scope_for_action must be true.
+    if val("require_token_scope_for_action").as_deref() == Some("false") {
+        problems.push(
+            "require_token_scope_for_action=false: tokens not required for calls".to_string(),
+        );
+    }
+    // Admin token must be configured.
+    if !has("admin_token_sha256") || val("admin_token_sha256").as_deref() == Some("") {
+        problems
+            .push("admin_token_sha256 not set: /v1/* admin plane is unauthenticated".to_string());
+    }
+    // Bind address must be loopback.
+    if let Some(addr) = val("gateway_addr") {
+        if !addr.starts_with("127.0.0.1")
+            && !addr.starts_with("localhost")
+            && !addr.starts_with("[::1]")
+        {
+            problems.push(format!(
+                "gateway_addr={addr}: not loopback; admin API may be reachable on network"
+            ));
+        }
+    }
+    // Admin listen addr must be loopback.
+    if let Some(addr) = val("admin_listen_addr") {
+        if !addr.starts_with("127.0.0.1")
+            && !addr.starts_with("localhost")
+            && !addr.starts_with("[::1]")
+        {
+            problems.push(format!(
+                "admin_listen_addr={addr}: not loopback; admin API may be reachable on network"
+            ));
+        }
+    }
+    // Audit algorithm should be sha256.
+    if val("audit_algorithm").as_deref() == Some("fnv") {
+        problems.push("audit_algorithm=fnv: non-cryptographic hash chain".to_string());
+    }
+
+    if problems.is_empty() {
+        println!("doctor: {config} is safe (fail-closed)");
+        Ok(())
+    } else {
+        println!("doctor: {config} is UNSAFE:");
+        for p in &problems {
+            println!("  - {p}");
+        }
+        Err(format!("doctor found {} unsafe setting(s)", problems.len()))
+    }
+}
+
+/// Run a 5-minute blocked-attack demo flow against a running gateway.
+pub fn demo(url: &str, token_env: &str) -> Result<(), String> {
+    println!("demo: ScopeGate blocked-attack flow against {url}");
+
+    // 1. Health check (public, no auth required).
+    let health = Client::new(url, None)
+        .health()
+        .map_err(|e| format!("healthz check failed: {e}"))?;
+    println!("  [1/4] /healthz -> {} (public, OK)", health.status);
+
+    // 2. Readiness check (public).
+    let ready = Client::new(url, None)
+        .ready()
+        .map_err(|e| format!("readyz check failed: {e}"))?;
+    println!(
+        "  [2/4] /readyz -> {} ({})",
+        if ready.ready { "yes" } else { "no" },
+        ready.reason.as_deref().unwrap_or("")
+    );
+    if !ready.ready {
+        return Err("gateway is not ready".to_string());
+    }
+
+    // 3. Unauthenticated /v1/tasks must be rejected (401).
+    let client = Client::new(url, None);
+    let payload = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gateway.health","arguments":{}}});
+    let result: Result<crate::model::Envelope<serde_json::Value>, String> =
+        client.post_envelope("/v1/tasks", &payload);
+    match result {
+        Ok(env) => {
+            let status = env.fail_closed;
+            println!("  [3/4] POST /v1/tasks (no token) -> fail_closed={status}");
+            if !status {
+                return Err(
+                    "demo failed: unauthenticated /v1/tasks was not fail-closed".to_string()
+                );
+            }
+        }
+        Err(e) => {
+            // HTTP error from client means the gateway rejected it (good for demo).
+            println!("  [3/4] POST /v1/tasks (no token) -> HTTP error (expected): {e}");
+        }
+    }
+
+    // 4. Audit log records decisions (may require admin token; best-effort).
+    match client.audit(5) {
+        Ok(audit) => {
+            println!(
+                "  [4/4] /v1/audit -> {} events, chain_verified={}",
+                audit.events.len(),
+                audit.chain_verified
+            );
+        }
+        Err(e) => {
+            println!("  [4/4] /v1/audit -> {e} (admin token may be required)");
+        }
+    }
+
+    let token_set = std::env::var(token_env).is_ok();
+    println!("demo: complete. Set {token_env}={token_set} to operate the admin plane.",);
+    Ok(())
+}

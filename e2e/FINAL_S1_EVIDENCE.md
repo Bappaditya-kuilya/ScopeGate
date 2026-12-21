@@ -1,6 +1,11 @@
 # FINAL S1 Evidence (fast pass)
 
-Scope: `e2e/logs/**` artifacts reviewed; concise summary of captured S1/restart evidence.
+Scope: `e2e/logs/**` artifacts reviewed. Note: `e2e/logs/` is gitignored and
+not present in the repository, so the evidence captures below cannot be
+reproduced from a clean clone. They are retained as historical records only,
+not as release sign-off. See SECURITY.md for the factual posture.
+
+Concise summary of captured S1/restart evidence.
 
 ## Key captures
 

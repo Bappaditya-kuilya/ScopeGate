@@ -54,6 +54,18 @@ enum Command {
         #[arg(long, default_value = ".scopegate/root.key")]
         key: String,
     },
+    /// Doctor: validate config and fail nonzero on unsafe settings
+    Doctor {
+        #[arg(long, default_value = "scopegate.toml")]
+        config: String,
+    },
+    /// Demo: run a 5-minute blocked-attack flow (requires gateway running)
+    Demo {
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        url: String,
+        #[arg(long, default_value = "SCOPEGATE_TOKEN")]
+        token_env: String,
+    },
     /// Token lifecycle: issue, attenuate, revoke, inspect (offline signing)
     Token {
         #[command(subcommand)]
@@ -141,6 +153,8 @@ fn run() -> Result<(), String> {
         },
         Command::Policies => commands::policy(&client),
         Command::Init { config, key } => commands::init(&config, &key),
+        Command::Doctor { config } => commands::doctor(&config),
+        Command::Demo { url, token_env } => commands::demo(&url, &token_env),
         Command::Token { action } => match action {
             TokenAction::Issue {
                 agent,
