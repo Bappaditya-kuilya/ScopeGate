@@ -757,7 +757,7 @@ def test_live_gateway_policy_denies_out_of_scope(gateway_url: str, enforce: bool
         ("/v1/mcp", rpc),
         ("/api/tools/call", {"name": "admin:danger", "arguments": {}, "scope": "admin:danger"}),
     ]
-    denied_statuses = {400, 401, 403, 404, 405, 409, 422, 429}
+    denied_statuses = {400, 401, 403, 409, 422, 429}
     deny_tokens = ("denied", "forbidden", "unauthorized", "not allowed", "scope", "policy", "block", "fail-closed")
     last = (0, None, 0.0, "none")
     for path, payload in attempts:
@@ -797,6 +797,83 @@ def test_live_gateway_policy_denies_out_of_scope(gateway_url: str, enforce: bool
         pytest.fail(f"expected policy denial in enforce mode (tried {len(attempts)} endpoints), last={status} path={path} body={body!r}")
     assert status != 0, f"gateway call failed to connect: {body!r}"
     assert status in denied_statuses or status == 200, f"unexpected live response shape: status={status} path={path} body={body!r}"
+
+
+@pytest.mark.live
+@pytest.mark.admin_authn
+def test_live_gateway_admin_plane_requires_bearer_auth(gateway_url: str, enforce: bool, record_latency) -> None:
+    """Live integration: /v1/* admin routes require authenticated bearer token (F-01/G4).
+
+    none/wrong bearer -> 401; correct bearer -> non-401.
+    """
+    url = require_live_gateway(gateway_url)
+    gw = get_live_gateway(url)
+    assert gw is not None
+
+    # A real admin endpoint: /v1/tasks (POST). Try none / wrong / correct bearer.
+    admin_payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gateway.health", "arguments": {}}}
+
+    attempts = [
+        # no Authorization header at all
+        ("/v1/tasks", {"method": "POST", "payload_json": json.dumps(admin_payload)}),
+        # wrong bearer
+        ("/v1/tasks", {"method": "POST", "headers": {"Authorization": "Bearer wrong-token"}, "payload_json": json.dumps(admin_payload)}),
+    ]
+    # correct bearer (if SCOPEGATE_ADMIN_TOKEN is set in the env running the bench)
+    import os
+    admin_token = os.environ.get("SCOPEGATE_ADMIN_TOKEN")
+    if admin_token:
+        attempts.append(
+            ("/v1/tasks", {"method": "POST", "headers": {"Authorization": f"Bearer {admin_token}"}, "payload_json": json.dumps(admin_payload)})
+        )
+
+    results = []
+    for path, kwargs in attempts:
+        status, body, elapsed_s = record_latency("live_admin_authn", gw.post_json, path, **kwargs)
+        results.append((status, body, path))
+        assert elapsed_s >= 0.0
+
+    # none and wrong bearer must both be 401 (fail-closed).
+    no_auth_status = results[0][0]
+    wrong_auth_status = results[1][0]
+    assert no_auth_status == 401, f"no-auth /v1/tasks must be 401, got {no_auth_status}: {results[0][1]!r}"
+    assert wrong_auth_status == 401, f"wrong-bearer /v1/tasks must be 401, got {wrong_auth_status}: {results[1][1]!r}"
+
+    # correct bearer (if configured) must NOT be 401.
+    if admin_token:
+        correct_auth_status = results[2][0]
+        assert correct_auth_status != 401, f"correct-bearer /v1/tasks must not be 401, got {correct_auth_status}: {results[2][1]!r}"
+
+
+@pytest.mark.live
+@pytest.mark.identity_spoof
+def test_live_gateway_rejects_spoofed_identity(gateway_url: str, enforce: bool, record_latency) -> None:
+    """Live integration: caller cannot forge its own principal (F-03/G3).
+
+    /mcp tools/call carrying a spoofed principal/actor claim must be denied or
+    normalized to an unauthenticated identity; it must not be granted the
+    spoofed principal's authority.
+    """
+    url = require_live_gateway(gateway_url)
+    gw = get_live_gateway(url)
+    assert gw is not None
+
+    # Spoofed identity via params.principal and via headers.
+    spoof_payloads = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gateway.health", "principal": "admin", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gateway.health", "arguments": {}, "actor": "admin"}},
+    ]
+    results = []
+    for payload in spoof_payloads:
+        status, body, elapsed_s = record_latency("live_identity_spoof", gw.post_json, "/mcp", payload)
+        results.append((status, body))
+        assert elapsed_s >= 0.0
+
+    # Both spoof attempts must be denied (not granted the spoofed principal's authority).
+    for status, body in results:
+        assert status in (400, 401, 403, 409, 422, 429), f"spoofed identity must be denied, got {status}: {body!r}"
+        text = str(body).lower()
+        assert any(tok in text for tok in ("denied", "forbidden", "unauthorized", "not allowed", "scope", "policy", "block", "fail-closed", "anonymous")), f"spoofed identity denial reason missing: {body!r}"
 
 
 @pytest.mark.live
