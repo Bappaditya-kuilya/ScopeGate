@@ -1456,6 +1456,46 @@ pub async fn handle_mcp_request_async_with_context(
     }
     if let Some(tok) = &provided_token {
         let token_key = tok.revocation_id.0.clone();
+        // Ensure rate tracker is initialized before budget check.
+        state.configure_rate_limit_state();
+        // Enforce per-token max_calls budget (sg_budget) at dispatch.
+        // Token budget is a hard cap: once reached, the token is exhausted.
+        if let Some(max_calls) = tok.budget.max_calls {
+            let already = {
+                let guard = state.rate_tracker.lock();
+                match guard {
+                    Ok(rt) => rt
+                        .as_ref()
+                        .map(|t| t.token_total_calls(&token_key))
+                        .unwrap_or(0),
+                    Err(_) => 0,
+                }
+            };
+            if already >= max_calls {
+                emit(
+                    state,
+                    "mcp.denied",
+                    "Token budget exhausted (fail-closed)",
+                    task_id.clone(),
+                );
+                if append_mcp_audit(
+                    state,
+                    task_id.clone(),
+                    &method,
+                    "deny",
+                    Some("token_budget_exhausted".into()),
+                    Some(digest(&parsed.to_string())),
+                    None,
+                )
+                .await
+                .is_err()
+                    && state.config.fail_closed
+                {
+                    return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
+                }
+                return jsonrpc_error(id, -32003, "Token budget exhausted (fail-closed)");
+            }
+        }
         let units = budget_hint.as_ref().map(|b| b.used.min(1)).unwrap_or(0);
         if let Err(reason) = apply_rate_tracker(state, &token_key, &action, now, units).await {
             emit(
@@ -4810,5 +4850,55 @@ permit(principal, action, resource);
         // No cedar_policy set: local rules decide (preview compat).
         let state = state_with_store();
         assert!(state.cedar_engine().is_none(), "no cedar engine by default");
+    }
+
+    #[tokio::test]
+    async fn token_max_calls_budget_enforced_at_dispatch() {
+        // Token with max_calls=0: budget exhausted immediately, first call denied by budget.
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+
+        let key = biscuit_auth::PrivateKey::new();
+        let pub_key = key.public();
+        state.config.biscuit_root_public_key = Some(pub_key.to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("budget-token"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(0),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue budget token");
+
+        // max_calls=0: budget exhausted immediately, first call denied by budget check.
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"gateway.health","token":encoded}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(
+            !resp.ok,
+            "budget-exhausted token denied: {}",
+            resp.payload_json
+        );
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("budget exhausted"),
+            "budget exhausted reason: {}",
+            v["error"]["message"]
+        );
     }
 }
