@@ -119,6 +119,9 @@ pub struct GatewayConfig {
     pub fail_closed: bool,
     /// Optional bind address override (parsed by main/server callers).
     pub listen_addr: Option<String>,
+    /// Optional admin bind address override (parsed by main/server callers).
+    /// Admin listener serves /v1/* and /metrics; defaults to 127.0.0.1:8081.
+    pub admin_listen_addr: Option<String>,
     /// MCP upstreams for front→pool→upstream dispatch.
     pub mcp_upstreams: Vec<McpUpstreamConfig>,
     /// Default upstream id when request does not specify one.
@@ -182,6 +185,7 @@ impl Default for GatewayConfig {
             require_token_scope_for_action: true,
             fail_closed: true,
             listen_addr: None,
+            admin_listen_addr: None,
             mcp_upstreams: Vec::new(),
             mcp_default_upstream: None,
             mcp_mode: McpMode::Http,

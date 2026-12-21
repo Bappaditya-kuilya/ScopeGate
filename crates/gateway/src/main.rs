@@ -184,7 +184,7 @@ fn finalize_startup_config(cfg: &mut config::GatewayConfig) {
 // (URL heuristics handled in config; startup honors explicit store selection)
 
 async fn async_main() -> anyhow::Result<()> {
-    let (mode, state, store_kind, addr) = {
+    let (mode, state, store_kind, agent_addr, admin_addr) = {
         let _startup = tracing::info_span!("gateway.startup").entered();
         // Load config from scopegate.toml if present, else env/defaults; keep fail-closed.
         let path = std::env::var("GATEWAY_CONFIG")
@@ -249,6 +249,7 @@ async fn async_main() -> anyhow::Result<()> {
 
         let mut app = AppState::fail_closed().with_store(store);
         let listen_addr = cfg.listen_addr.clone();
+        let admin_listen_addr = cfg.admin_listen_addr.clone();
         app.config = cfg;
         app.configure_mcp_runtime();
         // Fail closed when MCP upstreams are configured but runtime wiring is unavailable.
@@ -284,20 +285,27 @@ async fn async_main() -> anyhow::Result<()> {
         let state = Arc::new(app);
         state.spawn_health_poller();
         state.spawn_approval_poller();
-        let addr_str = std::env::var("GATEWAY_ADDR")
+        let agent_addr_str = std::env::var("GATEWAY_ADDR")
             .ok()
             .or_else(|| listen_addr.clone())
             .unwrap_or_else(|| "127.0.0.1:8080".to_string());
-        let addr: SocketAddr = addr_str
+        let agent_addr: SocketAddr = agent_addr_str
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8080)));
+        let admin_addr_str = std::env::var("GATEWAY_ADMIN_ADDR")
+            .ok()
+            .or_else(|| admin_listen_addr.clone())
+            .unwrap_or_else(|| "127.0.0.1:8081".to_string());
+        let admin_addr: SocketAddr = admin_addr_str
+            .parse()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8081)));
         // Fail closed before serving: no unauthenticated admin API on a public interface.
         enforce_admin_token_for_bind(
             mode == config::McpMode::Http,
-            addr,
+            admin_addr,
             state.config.admin_token_sha256.is_some(),
         )?;
-        (mode, state, store_kind, addr)
+        (mode, state, store_kind, agent_addr, admin_addr)
     };
 
     match mode {
@@ -307,9 +315,9 @@ async fn async_main() -> anyhow::Result<()> {
         }
         config::McpMode::Http => {
             let _serve =
-                tracing::info_span!("gateway.serve.http", %addr, store = %store_kind).entered();
-            tracing::info!(%addr, store = %store_kind, "starting gateway HTTP server (store wired, fail-closed defaults)");
-            server::serve(addr, state).await
+                tracing::info_span!("gateway.serve.http", %agent_addr, admin = %admin_addr, store = %store_kind).entered();
+            tracing::info!(%agent_addr, admin = %admin_addr, store = %store_kind, "starting gateway HTTP server (store wired, fail-closed defaults)");
+            server::serve_split(agent_addr, admin_addr, state).await
         }
     }
 }

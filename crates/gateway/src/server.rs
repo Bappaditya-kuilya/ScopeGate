@@ -126,6 +126,55 @@ async fn timeout_middleware(request: Request, next: Next) -> Response {
     }
 }
 
+/// Agent-plane router: public health/readyz plus MCP dispatch.
+/// /v1/* admin routes are NOT present here.
+pub fn agent_router(state: SharedState) -> Router {
+    let app = Router::new()
+        .route(routes::HEALTHZ, get(healthz))
+        .route(routes::READYZ, get(readyz))
+        .route(mcp::McpEndpoint::PATH, any(mcp_handler))
+        .fallback(fail_closed_fallback)
+        .route_layer(middleware::from_fn(timeout_middleware));
+    app.with_state(state)
+}
+
+/// Admin-plane router: /v1/* admin routes plus /metrics.
+/// Requires admin bearer token on all /v1/* routes.
+/// /mcp is NOT present here.
+pub fn admin_router(state: SharedState) -> Router {
+    let admin_token_sha256 = state.config.admin_token_sha256.clone();
+    let app = Router::new()
+        .route(routes::METRICS, get(metrics))
+        .route(routes::V1_TASKS, post(v1_tasks).get(v1_tasks_list))
+        .route(routes::V1_TASKS_REVOKE, post(v1_task_revoke))
+        .route(routes::V1_TASKS_ATTENUATE, post(v1_task_attenuate))
+        .route(routes::V1_TASKS_ID, get(v1_task_get))
+        .route(routes::V1_AUDIT, get(v1_audit_get).post(v1_audit_post))
+        .route(routes::V1_AUDIT_VERIFY, get(v1_audit_verify))
+        .route(routes::V1_AUDIT_ANCHOR, get(v1_audit_anchor))
+        .route(
+            routes::V1_APPROVALS,
+            get(v1_approvals_list).post(v1_approvals),
+        )
+        .route(routes::V1_APPROVALS_ID, get(v1_approval_get))
+        .route(routes::V1_APPROVALS_RESOLVE, post(v1_approval_resolve))
+        .route(
+            routes::V1_POLICIES,
+            get(v1_policies_get).post(v1_policies_post),
+        )
+        .route(routes::V1_STREAM, get(v1_stream))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let admin_token_sha256 = admin_token_sha256.clone();
+            async move { admin_auth_middleware(admin_token_sha256, request, next).await }
+        }))
+        .fallback(fail_closed_fallback)
+        .route_layer(middleware::from_fn(timeout_middleware));
+    app.with_state(state)
+}
+
+/// Backward-compatible combined router (single listener).
+/// Used by tests and existing callers; new deployments should use
+/// agent_router + admin_router on separate addresses.
 pub fn router(state: SharedState) -> Router {
     let admin_token_sha256 = state.config.admin_token_sha256.clone();
     let app = Router::new()
@@ -163,6 +212,28 @@ pub fn router(state: SharedState) -> Router {
 pub async fn serve(addr: SocketAddr, state: SharedState) -> anyhow::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, router(state)).await?;
+    Ok(())
+}
+
+/// Serve agent and admin planes on separate addresses.
+/// Admin listener should be loopback-only; agent listener is the public MCP plane.
+pub async fn serve_split(
+    agent_addr: SocketAddr,
+    admin_addr: SocketAddr,
+    state: SharedState,
+) -> anyhow::Result<()> {
+    let agent_state = state.clone();
+    let admin_state = state;
+    let agent_handle = tokio::spawn(async move {
+        let listener = TcpListener::bind(agent_addr).await?;
+        axum::serve(listener, agent_router(agent_state)).await
+    });
+    let admin_handle = tokio::spawn(async move {
+        let listener = TcpListener::bind(admin_addr).await?;
+        axum::serve(listener, admin_router(admin_state)).await
+    });
+    // Wait for either server to fail.
+    tokio::try_join!(agent_handle, admin_handle).map(|_| ())?;
     Ok(())
 }
 
