@@ -76,6 +76,22 @@ fn healthcheck_status_ok(status_line: &str) -> bool {
         .is_some_and(|code| code == "200")
 }
 
+/// Refuse to expose the admin HTTP API on a non-loopback address without an
+/// admin bearer token. The `/v1/*` routes are admin-only; binding them to a
+/// publicly reachable interface without a token would make them unauthenticated.
+fn enforce_admin_token_for_bind(
+    is_http: bool,
+    addr: SocketAddr,
+    has_admin_token: bool,
+) -> anyhow::Result<()> {
+    if is_http && !addr.ip().is_loopback() && !has_admin_token {
+        anyhow::bail!(
+            "refusing to bind admin HTTP API to non-loopback address {addr} without SCOPEGATE_ADMIN_TOKEN (fail-closed)"
+        );
+    }
+    Ok(())
+}
+
 fn run_healthcheck() -> anyhow::Result<()> {
     let addr = healthcheck_socket_addr();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
@@ -153,6 +169,18 @@ async fn serve_stdio(state: Arc<AppState>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Apply startup-only config overrides.
+///
+/// Deliberately injects no permissive default rules: a gateway started without
+/// configured rules keeps an empty rule set, which policy evaluation treats as
+/// deny-all (fail-closed, F-06).
+fn finalize_startup_config(cfg: &mut config::GatewayConfig) {
+    // CLI override for stdio proof/source runs.
+    if stdio_mode_requested(std::env::args()) {
+        cfg.mcp_mode = config::McpMode::Stdio;
+    }
+}
+
 // (URL heuristics handled in config; startup honors explicit store selection)
 
 async fn async_main() -> anyhow::Result<()> {
@@ -163,39 +191,7 @@ async fn async_main() -> anyhow::Result<()> {
             .or_else(|_| std::env::var("SCOPEGATE_CONFIG"))
             .unwrap_or_else(|_| "scopegate.toml".to_string());
         let mut cfg = config::load_gateway_config_from_path(&path);
-        if cfg.rules.is_empty() {
-            // Safe default demo/dev rule set can be overridden by config; still fail-closed otherwise.
-            cfg = cfg.with_rules(vec![
-                scopegate_core::policy::Rule::exact(
-                    "agent",
-                    "tool.invoke",
-                    "tool",
-                    scopegate_core::policy::PolicyDecision::Permit,
-                ),
-                scopegate_core::policy::Rule::exact(
-                    "anonymous",
-                    "tools/list",
-                    "tools/list",
-                    scopegate_core::policy::PolicyDecision::Permit,
-                ),
-                scopegate_core::policy::Rule::exact(
-                    "anonymous",
-                    "tools/call",
-                    "gateway.health",
-                    scopegate_core::policy::PolicyDecision::Permit,
-                ),
-                scopegate_core::policy::Rule::exact(
-                    "anonymous",
-                    "tools/call",
-                    "tools/call",
-                    scopegate_core::policy::PolicyDecision::Permit,
-                ),
-            ]);
-        }
-        // CLI override for stdio proof/source runs.
-        if stdio_mode_requested(std::env::args()) {
-            cfg.mcp_mode = config::McpMode::Stdio;
-        }
+        finalize_startup_config(&mut cfg);
 
         // Attach store by explicit selection; durable backends fail closed on
         // init/connect/migrate/health errors.
@@ -295,6 +291,12 @@ async fn async_main() -> anyhow::Result<()> {
         let addr: SocketAddr = addr_str
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8080)));
+        // Fail closed before serving: no unauthenticated admin API on a public interface.
+        enforce_admin_token_for_bind(
+            mode == config::McpMode::Http,
+            addr,
+            state.config.admin_token_sha256.is_some(),
+        )?;
         (mode, state, store_kind, addr)
     };
 
@@ -315,9 +317,44 @@ async fn async_main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        healthcheck_socket_addr_from, healthcheck_status_ok, redact_url_password,
-        sqlite_database_url_or_default, stdio_mode_requested,
+        enforce_admin_token_for_bind, finalize_startup_config, healthcheck_socket_addr_from,
+        healthcheck_status_ok, redact_url_password, sqlite_database_url_or_default,
+        stdio_mode_requested,
     };
+    use gateway::config;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn startup_config_without_rules_stays_deny_all() {
+        // F-06: no implicit demo permit rules may be injected for an
+        // unconfigured gateway; an empty rule set must deny.
+        let mut cfg = config::GatewayConfig::default();
+        cfg.rules.clear();
+        finalize_startup_config(&mut cfg);
+        assert!(cfg.rules.is_empty());
+        let req =
+            scopegate_core::policy::PolicyRequest::new("anonymous", "tools/call", "gateway.health");
+        let eval = scopegate_core::policy::evaluate(&req, &cfg.rules);
+        assert_ne!(
+            eval.decision,
+            scopegate_core::policy::PolicyDecision::Permit
+        );
+    }
+
+    #[test]
+    fn admin_token_guard_blocks_public_http_bind_without_token() {
+        let public: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+        assert!(enforce_admin_token_for_bind(true, public, false).is_err());
+        assert!(enforce_admin_token_for_bind(true, public, true).is_ok());
+    }
+
+    #[test]
+    fn admin_token_guard_allows_loopback_and_stdio() {
+        let loopback: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        assert!(enforce_admin_token_for_bind(true, loopback, false).is_ok());
+        let public: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+        assert!(enforce_admin_token_for_bind(false, public, false).is_ok());
+    }
 
     #[test]
     fn stdio_mode_requested_accepts_flag_and_subcommand() {

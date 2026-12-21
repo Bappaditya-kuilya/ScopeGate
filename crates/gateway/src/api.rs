@@ -304,6 +304,8 @@ pub struct ApprovalPathResolveRequest {
     pub principal: Option<String>,
     #[serde(default)]
     pub now: Option<u64>,
+    #[serde(default)]
+    pub args_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1182,6 +1184,13 @@ pub async fn handle_v1_approvals(
         let expected_task_id = req.resource.clone().unwrap_or_else(|| req.id.clone());
         let expected_tool = areq.action.clone();
         let expected_args_hash = req.args_hash.clone().unwrap_or_default();
+        // Approval integrity (F-04): every approval must be bound to the exact
+        // request arguments hash so it cannot be replayed for different args.
+        if expected_args_hash.trim().is_empty() {
+            return ApiResponse::bad_request(
+                "args_hash required for approval binding (fail-closed)",
+            );
+        }
 
         let create_res = {
             let mut approvals = state.approvals.lock().expect("approvals lock");
@@ -1252,6 +1261,49 @@ pub async fn handle_v1_approvals(
     else {
         return ApiResponse::bad_request("decision/action must be create|approve|deny|timeout");
     };
+    // Resolver identity is required for accountability and four-eyes separation (F-04).
+    let resolver = req
+        .principal
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(resolver) = resolver else {
+        return ApiResponse::bad_request("resolver principal required (fail-closed)");
+    };
+    // Four-eyes: the principal resolving an approval must not be its requester.
+    {
+        let approvals = state.approvals.lock().expect("approvals lock");
+        if let Some(rec) = approvals.get(&req.id) {
+            let requester = rec.request.principal.trim();
+            if !requester.is_empty()
+                && !requester.eq_ignore_ascii_case("rehydrated")
+                && !requester.eq_ignore_ascii_case("unknown")
+                && requester.eq_ignore_ascii_case(resolver)
+            {
+                return ApiResponse::fail(
+                    HttpStatus::Forbidden,
+                    "resolver must differ from requester (four-eyes, fail-closed)",
+                );
+            }
+        }
+    }
+    // If a hash is supplied at resolution, it must match the durable binding.
+    if let Some(provided_hash) = req
+        .args_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match store.get_approval(&req.id).await {
+            Ok(Some(existing)) => {
+                if existing.args_hash.is_empty() || existing.args_hash != provided_hash {
+                    return ApiResponse::conflict("approval args_hash mismatch (fail-closed)");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => return map_store_err(e),
+        }
+    }
     let store_status = match decision {
         ApprovalStatus::Approved => store::ApprovalStatus::Approved,
         ApprovalStatus::Denied => store::ApprovalStatus::Denied,
@@ -1264,7 +1316,7 @@ pub async fn handle_v1_approvals(
         .resolve_approval(
             &req.id,
             store_status,
-            req.principal.clone(),
+            Some(resolver.to_string()),
             now.to_string(),
         )
         .await
@@ -1275,7 +1327,16 @@ pub async fn handle_v1_approvals(
                 .approvals
                 .lock()
                 .expect("approvals lock")
-                .resolve(&req.id, decision, now);
+                .resolve_with_meta(
+                    &req.id,
+                    decision,
+                    now,
+                    broker::ApprovalDecisionMeta {
+                        resolver: Some(resolver.to_string()),
+                        args_hash: req.args_hash.clone(),
+                        enforce_args_hash_binding: req.args_hash.is_some(),
+                    },
+                );
             let hasher = audit_hasher(&state.config);
             let audit = AuditEvent {
                 seq: 0,
@@ -1500,7 +1561,7 @@ pub async fn handle_v1_approval_resolve(
             reason: None,
             expires_at: None,
             now: req.now,
-            args_hash: None,
+            args_hash: req.args_hash,
         },
     )
     .await
@@ -1812,6 +1873,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("res".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -1822,6 +1884,7 @@ mod tests {
                 ApprovalDecisionRequest {
                     id: "a1".into(),
                     action: Some("approve".into()),
+                    principal: Some("admin".into()),
                     now: Some(2),
                     ..Default::default()
                 },
@@ -1845,6 +1908,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-x".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -1854,6 +1918,7 @@ mod tests {
                 "a-idem",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
+                    principal: Some("admin".into()),
                     now: Some(2),
                     ..Default::default()
                 },
@@ -1865,6 +1930,7 @@ mod tests {
                 "a-idem",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
+                    principal: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },
@@ -1907,6 +1973,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-a".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -1920,6 +1987,7 @@ mod tests {
                     tool: Some("act2".into()),
                     resource: Some("task-b".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2208,6 +2276,111 @@ mod tests {
     }
 
     #[test]
+    fn approval_create_requires_args_hash_binding() {
+        rt().block_on(async {
+            let st = state_with_store();
+            let resp = handle_v1_approvals(
+                &st,
+                ApprovalDecisionRequest {
+                    id: "a-unbound".into(),
+                    action: Some("create".into()),
+                    principal: Some("u".into()),
+                    tool: Some("act".into()),
+                    resource: Some("task-x".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(resp.status, HttpStatus::BadRequest);
+            assert!(resp.fail_closed);
+            assert!(resp
+                .error
+                .unwrap_or_default()
+                .contains("args_hash required"));
+        });
+    }
+
+    #[test]
+    fn approval_resolve_requires_distinct_resolver_and_matching_hash() {
+        rt().block_on(async {
+            let st = state_with_store();
+            let created = handle_v1_approvals(
+                &st,
+                ApprovalDecisionRequest {
+                    id: "a-feyes".into(),
+                    action: Some("create".into()),
+                    principal: Some("requester".into()),
+                    tool: Some("act".into()),
+                    resource: Some("task-f".into()),
+                    args_hash: Some("hash-1".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(created.status, HttpStatus::Ok);
+
+            // Missing resolver fails closed.
+            let no_resolver = handle_v1_approval_resolve(
+                &st,
+                "a-feyes",
+                ApprovalPathResolveRequest {
+                    action: Some("approve".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(no_resolver.status, HttpStatus::BadRequest);
+            assert!(no_resolver.fail_closed);
+
+            // Self-approval (resolver == requester) is forbidden (four-eyes).
+            let self_approve = handle_v1_approval_resolve(
+                &st,
+                "a-feyes",
+                ApprovalPathResolveRequest {
+                    action: Some("approve".into()),
+                    principal: Some("requester".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(self_approve.status, HttpStatus::Forbidden);
+            assert!(self_approve.fail_closed);
+
+            // Resolver presenting a different args hash is rejected.
+            let wrong_hash = handle_v1_approval_resolve(
+                &st,
+                "a-feyes",
+                ApprovalPathResolveRequest {
+                    action: Some("approve".into()),
+                    principal: Some("reviewer".into()),
+                    args_hash: Some("hash-2".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(wrong_hash.status, HttpStatus::Conflict);
+            assert!(wrong_hash.fail_closed);
+
+            // Correct resolver + matching hash succeeds and records resolver.
+            let ok = handle_v1_approval_resolve(
+                &st,
+                "a-feyes",
+                ApprovalPathResolveRequest {
+                    action: Some("approve".into()),
+                    principal: Some("reviewer".into()),
+                    args_hash: Some("hash-1".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(ok.status, HttpStatus::Ok);
+            let rec = handle_v1_approval_get(&st, "a-feyes").await.body.unwrap();
+            assert_eq!(rec.status, store::ApprovalStatus::Approved);
+            assert_eq!(rec.resolver.as_deref(), Some("reviewer"));
+        });
+    }
+
+    #[test]
     fn approval_create_conflict_is_store_backed_and_timeout_maps_to_expired() {
         rt().block_on(async {
             let st = state_with_store();
@@ -2220,6 +2393,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-x".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2239,6 +2413,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-x".into()),
                     now: Some(2),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2256,6 +2431,7 @@ mod tests {
                     tool: Some("different-tool".into()),
                     resource: Some("task-x".into()),
                     now: Some(2),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2297,6 +2473,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-x".into()),
                     now: Some(4),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2466,6 +2643,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-r".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2481,6 +2659,7 @@ mod tests {
                     tool: Some("act".into()),
                     resource: Some("task-t".into()),
                     now: Some(1),
+                    args_hash: Some("h".into()),
                     ..Default::default()
                 },
             )
@@ -2517,6 +2696,7 @@ mod tests {
                 "a-restart",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
+                    principal: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },
@@ -2529,6 +2709,7 @@ mod tests {
                 "a-restart-timeout",
                 ApprovalPathResolveRequest {
                     action: Some("timeout".into()),
+                    principal: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },

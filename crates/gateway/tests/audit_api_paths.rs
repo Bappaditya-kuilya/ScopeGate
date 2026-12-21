@@ -263,6 +263,7 @@ async fn approval_resolve_appends_audit_and_chain_verifies() {
             tool: Some("act".into()),
             resource: Some("task-a".into()),
             now: Some(1),
+            args_hash: Some("h".into()),
             ..Default::default()
         },
     )
@@ -300,7 +301,7 @@ async fn approval_resolve_fails_closed_when_audit_append_fails() {
             id: "a1".into(),
             task_id: "task-a".into(),
             tool: "act".into(),
-            args_hash: String::new(),
+            args_hash: "h".into(),
             status: store::ApprovalStatus::Pending,
             created_at: "1".into(),
             resolved_at: None,
@@ -343,6 +344,7 @@ async fn approval_create_emits_no_create_audit_event() {
             tool: Some("act".into()),
             resource: Some("task-a".into()),
             now: Some(1),
+            args_hash: Some("h".into()),
             ..Default::default()
         },
     )
@@ -434,6 +436,7 @@ async fn mutation_audit_chain_remains_verifiable_across_paths() {
             tool: Some("act".into()),
             resource: Some("task-a".into()),
             now: Some(1),
+            args_hash: Some("h".into()),
             ..Default::default()
         },
     )
@@ -443,6 +446,7 @@ async fn mutation_audit_chain_remains_verifiable_across_paths() {
         "a1",
         ApprovalPathResolveRequest {
             action: Some("deny".into()),
+            principal: Some("admin".into()),
             now: Some(2),
             ..Default::default()
         },

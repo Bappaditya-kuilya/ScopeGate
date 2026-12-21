@@ -7,6 +7,10 @@ use serde_json::json;
 use store::InMemoryStore;
 use tower::ServiceExt;
 
+const TEST_ADMIN_TOKEN: &str = "test-admin-token";
+const TEST_ADMIN_TOKEN_SHA256: &str =
+    "17d6bfe05d1b1fb7bc499f8e3f639c7b3eda4c40f321eef8887a0c04c89a99c5";
+
 fn app_state() -> Arc<AppState> {
     let store = Arc::new(InMemoryStore::default()) as Arc<dyn store::Store>;
     let mut cfg = config::GatewayConfig::default().with_rules(vec![
@@ -30,6 +34,7 @@ fn app_state() -> Arc<AppState> {
         ),
     ]);
     cfg.mcp_default_upstream = None;
+    cfg.admin_token_sha256 = Some(TEST_ADMIN_TOKEN_SHA256.to_string());
     // Disable broker injection for this test since no broker is configured.
     cfg.runtime_hooks.enable_broker_injection = false;
     let mut app = AppState::fail_closed().with_store(store);
@@ -96,6 +101,7 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
             Request::builder()
                 .method("POST")
                 .uri("/v1/policies")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(policy_req.to_string()))
                 .unwrap(),
@@ -156,6 +162,7 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
             Request::builder()
                 .method("POST")
                 .uri("/v1/audit")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from("{}"))
                 .unwrap(),
@@ -182,6 +189,7 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
             Request::builder()
                 .method("POST")
                 .uri("/v1/tasks")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(task.to_string()))
                 .unwrap(),
@@ -191,13 +199,14 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
     assert_eq!(res.status(), StatusCode::OK);
 
     // approvals store-backed flow
-    let create = json!({"id":"a-int","action":"create","principal":"u","tool":"tools/call","resource":"r","now":1});
+    let create = json!({"id":"a-int","action":"create","principal":"u","tool":"tools/call","resource":"r","now":1,"args_hash":"h"});
     let res = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/v1/approvals")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(create.to_string()))
                 .unwrap(),
@@ -205,12 +214,13 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let resolve = json!({"id":"a-int","action":"approve","now":2});
+    let resolve = json!({"id":"a-int","action":"approve","principal":"admin","now":2});
     let res = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/v1/approvals")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .header("content-type", "application/json")
                 .body(Body::from(resolve.to_string()))
                 .unwrap(),

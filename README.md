@@ -2,7 +2,7 @@
 
 Least-privilege MCP gateway for AI agents (Rust workspace). **Preview core merged to `main`; not production-ready and no security/release sign-off.**
 
-ScopeGate sits between AI agents and upstream MCP tools. It verifies Biscuit capability tokens, evaluates Cedar policy, runs taint checks, enforces approvals, injects/redacts secrets through a credential broker, and appends hash-chained audit entries before returning results.
+ScopeGate sits between AI agents and upstream MCP tools. It verifies signed Biscuit task tokens (when configured), evaluates typed permit/forbid policy rules from config or the active store policy, runs taint checks, enforces approvals, injects/redacts secrets through a credential broker, and appends hash-chained audit entries before returning results.
 
 > **Status:** Preview. See `SECURITY.md` — do not treat this repository as production-hardened or security-audited. Enforcement, durable audit, and S2/HA are incomplete.
 
@@ -27,16 +27,19 @@ Binary: `target/release/gateway`, `target/release/scopegatectl`.
 ### 2. Run the gateway (local, SQLite preview)
 
 ```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export SCOPEGATE_TOKEN="$SCOPEGATE_ADMIN_TOKEN"   # used by scopegatectl
 ./scripts/run_sqlite_demo.sh
 ```
 
-Gateway: `http://127.0.0.1:8080`. Stop with `Ctrl+C`.
+Gateway: `http://127.0.0.1:8080`. Stop with `Ctrl+C`. All `/v1/*` admin routes require `Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN`; without a configured token they return 503, and the gateway refuses to start on a non-loopback address without a token.
 
 Manual equivalent:
 
 ```bash
 GATEWAY_STORE_BACKEND=sqlite_wal \
 GATEWAY_DATABASE_URL=sqlite://./.scopegate/scopegate.db \
+SCOPEGATE_ADMIN_TOKEN=<token> \
 cargo run -p gateway
 ```
 
@@ -59,22 +62,23 @@ curl -s http://127.0.0.1:8080/metrics | head
 ./target/debug/scopegatectl tui   # interactive terminal; q to quit
 ```
 
-Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--token` / `SCOPEGATE_TOKEN`. The CLI is a client only — it talks to the v1 HTTP API.
+Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--token` / `SCOPEGATE_TOKEN` (the admin bearer token from `SCOPEGATE_ADMIN_TOKEN`). The CLI is a client only — it talks to the v1 HTTP API.
 
 ### 5. Docker (optional)
 
 ```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"   # required for /v1/* and container bind
 docker compose -f docker/compose.yml up --build
-# gateway → http://localhost:8080  dashboard → http://localhost:3000
+# gateway → http://127.0.0.1:8080  dashboard → http://localhost:3000
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules/Cedar are configured). Postgres + Redis run only under `--profile s2`.
+Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules are configured). The gateway host port is bound to `127.0.0.1` only; put a TLS reverse proxy in front for remote access. Postgres + Redis run only under `--profile s2`. The compose default audit hash algorithm is `sha256`. The dashboard image is a static preview: its `/v1/*` calls now need an `Authorization: Bearer` header, so use an auth-injecting reverse proxy (tokens are deliberately not baked into the dashboard image).
 
 ## What's in the box
 
 - `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`)
-- `crates/core` — Biscuit tokens, Cedar policy, taint, audit, rate-limit primitives
+- `crates/core` — Biscuit tokens, typed policy rules, taint, audit, rate-limit primitives
 - `crates/broker` — credential broker (upstream secrets injected at call time, never exposed to the agent)
 - `crates/store` — SQLite WAL (default), Postgres, in-memory store adapters
 - `crates/mcp-pool` / `crates/mcp-front` — MCP client pool and dispatch front

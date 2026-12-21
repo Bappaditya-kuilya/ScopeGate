@@ -26,6 +26,7 @@ biscuit-auth.workspace = true
 base64 = "0.22"
 futures-core = "0.3"
 hex.workspace = true
+sha2 = { workspace = true }
 mcp-pool = { path = "../mcp-pool" }
 serde.workspace = true
 serde_json.workspace = true

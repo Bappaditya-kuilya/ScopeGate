@@ -8,8 +8,8 @@
 
 ## What is included (S1 preview core)
 
-- Biscuit capability tokens (attenuation, expiry, call budget) — `crates/core`
-- Cedar policy engine (allow / deny / require-approval) — `crates/core`
+- Biscuit task tokens (signed encoded verification; attenuation/expiry/call budget primitives) — `crates/core`
+- Typed policy rule engine (permit / forbid / require-approval; Cedar types exist but Cedar evaluation is not wired into the gateway runtime) — `crates/core`
 - Hash-chained audit log, queryable and exportable (`GET /v1/audit`, `GET /v1/audit/verify`) — `crates/core`
 - Credential broker (upstream secrets injected at call time, never exposed to the agent) — `crates/broker`
 - Dry-run mode (log what would be blocked without blocking) — PRD F13
@@ -18,7 +18,7 @@
 - Gateway HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`) — `crates/gateway`
 - Docker images (`docker/Dockerfile.gateway`, distroless; `docker/Dockerfile.dashboard`, nginx-unprivileged) and production compose (`docker/compose.yml`, SQLite default with `s2` profile for Postgres/Redis)
 
-Current implementation is partial wiring; runtime enforcement (full Biscuit/Cedar/`rmcp` execution, durable append-before-return audit, fail-closed across all paths) is not proven end-to-end. Do not treat this as a production or security sign-off.
+Current implementation is partial wiring; runtime enforcement (Cedar evaluation, full `rmcp` execution, durable append-before-return audit across every path) is not proven end-to-end. Do not treat this as a production or security sign-off.
 
 ## Build from source
 
@@ -42,7 +42,7 @@ Run `cargo test --all` before release (must be green).
 docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .
 ```
 
-The gateway image is a multi-stage distroless build with no placeholder fallback: the build fails if the `gateway` binary is not produced. It runs as UID 65534, stores SQLite state under `/data`, and health-checks via the binary's own `--healthcheck` mode (`GET /healthz`). Smoke-check with `docker run --rm -p 8080:8080 scopegate-gateway:v0.1.0` and `curl http://127.0.0.1:8080/healthz`.
+The gateway image is a multi-stage distroless build with no placeholder fallback: the build fails if the `gateway` binary is not produced. It runs as UID 65534, stores SQLite state under `/data`, and health-checks via the binary's own `--healthcheck` mode (`GET /healthz`). Smoke-check with `docker run --rm -p 127.0.0.1:8080:8080 -e SCOPEGATE_ADMIN_TOKEN=<token> scopegate-gateway:v0.1.0` and `curl http://127.0.0.1:8080/healthz`. The gateway refuses to bind a non-loopback address without `SCOPEGATE_ADMIN_TOKEN`.
 
 Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-dashboard:v0.1.0` build; default Compose stack reaches healthy (gateway `/healthz` OK, dashboard HTTP 200); `--profile s2` stack boots the gateway against Postgres (`store=postgres`, healthy). v0.1.0 is a preview, not a production sign-off.
 
@@ -52,9 +52,9 @@ Verified 2026-12-17 (local Docker): `scopegate-gateway:v0.1.0` and `scopegate-da
 docker compose -f docker/compose.yml up --build
 ```
 
-- Gateway: `http://localhost:8080` (HTTP API, MCP dispatch, ops endpoints)
+- Gateway: `http://127.0.0.1:8080` (HTTP API, MCP dispatch, ops endpoints; host loopback only, admin token required)
 - Dashboard: `http://localhost:3000`
-- State: SQLite WAL volume at `/data` (mounted `gateway-data`), config from `docker/scopegate.toml` (secure-by-default: permits nothing until rules/Cedar are configured)
+- State: SQLite WAL volume at `/data` (mounted `gateway-data`), config from `docker/scopegate.toml` (secure-by-default: permits nothing until rules are configured)
 - S2 profile (`--profile s2`): Postgres + Redis for multi-node work (scaffold)
 
 Single-node SQLite is the default preview topology, not production proof.

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - ScopeGate Rust workspace: gateway, core, broker, store, mcp-pool, mcp-front, cli crates
-- Least-privilege MCP gateway with Biscuit token verification, Cedar policy, taint checks, approvals, credential broker, and hash-chained audit
+- Least-privilege MCP gateway with signed Biscuit token verification, typed policy rules, taint checks, approvals, credential broker, and hash-chained audit
 - Operator CLI `scopegatectl` with one-shot commands and ratatui TUI
 - Vite + React + TypeScript dashboard
 - Python and TypeScript SDKs
@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Sanitized repository for public v1: removed internal planning docs (PRD, architecture, ADRs, threat model, audit, runbook, status, readiness, security-review packet, T14c design, migration references) and added CODE_OF_CONDUCT, CHANGELOG, VERSION, CODEOWNERS, issue/PR templates
+
+### Security
+- `/v1/*` admin HTTP API now requires an admin bearer token (`SCOPEGATE_ADMIN_TOKEN`, SHA-256 digest only); gateway refuses non-loopback bind without one
+- MCP principal identity derives only from a verified signed Biscuit token (or `anonymous`); client-supplied `principal` params and unverified bearer headers are ignored
+- Store-backed policy bodies are parsed as typed JSON with deny precedence; substring matching on free-form text removed
+- Unsigned plain-JSON token objects are rejected by MCP; only signed encoded Biscuit tokens are accepted
+- Approvals require an args-hash binding on creation, resolution requires a resolver distinct from the requester, and MCP rejects unbound approvals
+- Startup no longer injects demo permit rules when no rules are configured (empty rules = deny-all)
+- Compose publishes the gateway on host loopback only and defaults audit hashing to `sha256`
 
 ## [0.1.0] - 2026-12-20
 

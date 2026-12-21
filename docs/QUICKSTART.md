@@ -1,6 +1,6 @@
 # ScopeGate — 5-minute quickstart (v0.1.0 preview)
 
-> ScopeGate is a **preview**, not production-ready. There is **no security sign-off** and no release artifacts. Enforcement, Biscuit/Cedar/`rmcp` runtime, durable audit, and S2/HA are incomplete. Use for local evaluation only.
+> ScopeGate is a **preview**, not production-ready. There is **no security sign-off** and no release artifacts. Cedar runtime evaluation, `rmcp` upstream execution, durable audit across every path, and S2/HA remain incomplete. Use for local evaluation only.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@
 ## 1. Build
 
 ```bash
-cd /teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent
+cd Multi-tool_Orchestrator_Agent
 cargo build -p gateway --release
 ```
 
@@ -24,16 +24,19 @@ Binary: `target/release/gateway` (debug: `cargo build -p gateway` → `target/de
 Terminal 1:
 
 ```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export SCOPEGATE_TOKEN="$SCOPEGATE_ADMIN_TOKEN"
 ./scripts/run_sqlite_demo.sh
 ```
 
-This starts the gateway on `http://127.0.0.1:8080` with SQLite WAL at `.scopegate/scopegate.db` and a generated stdio demo upstream. Stop with `Ctrl+C`.
+This starts the gateway on `http://127.0.0.1:8080` with SQLite WAL at `.scopegate/scopegate.db` and a generated stdio demo upstream. Stop with `Ctrl+C`. `/v1/*` requires `Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN`.
 
 Manual equivalent:
 
 ```bash
 GATEWAY_STORE_BACKEND=sqlite_wal \
 GATEWAY_DATABASE_URL=sqlite://./.scopegate/scopegate.db \
+SCOPEGATE_ADMIN_TOKEN=<token> \
 cargo run -p gateway
 ```
 
@@ -57,17 +60,19 @@ cargo build -p scopegate-ctl
 ./target/debug/scopegatectl tui        # interactive terminal only; q to quit
 ```
 
-Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--token` / `SCOPEGATE_TOKEN`. The CLI is a client only — it talks to the v1 HTTP API and cannot bypass a fail-closed check.
+Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--token` / `SCOPEGATE_TOKEN` (admin bearer token). The CLI is a client only — it talks to the v1 HTTP API and cannot bypass a fail-closed check.
 
 ## 5. Docker quickstart (optional)
 
 ```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export SCOPEGATE_TOKEN="$SCOPEGATE_ADMIN_TOKEN"
 docker compose -f docker/compose.yml up --build
-# gateway → http://localhost:8080  dashboard → http://localhost:3000
+# gateway → http://127.0.0.1:8080  dashboard → http://localhost:3000
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules/Cedar are configured); persists SQLite state in the `gateway-data` volume. Postgres + Redis run only under `--profile s2`.
+Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules are configured); persists SQLite state in the `gateway-data` volume. The gateway port is published on host loopback only and requires `SCOPEGATE_ADMIN_TOKEN` (the gateway refuses a non-loopback bind without it). Postgres + Redis run only under `--profile s2`. The dashboard is a static preview without the admin token; route its `/v1/*` calls through an auth-injecting proxy.
 
 ## 6. First blocked attack (under 5 minutes)
 

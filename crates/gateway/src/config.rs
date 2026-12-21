@@ -162,6 +162,10 @@ pub struct GatewayConfig {
     /// evidence when the published anchor is kept where the chain writer cannot rewrite it.
     /// See scopegate_core::audit module docs for limits.
     pub audit_algorithm: Option<String>,
+    /// SHA-256 hex digest of the admin bearer token required for all `/v1/*` admin API calls.
+    /// Set via `SCOPEGATE_ADMIN_TOKEN` env var. When `None`, all `/v1/*` admin routes fail closed
+    /// with 503 unless bound to loopback only (startup guard). Never stored plaintext.
+    pub admin_token_sha256: Option<String>,
     /// Credential broker configuration for secret resolution and injection.
     pub broker: BrokerConfig,
     /// Enable Prometheus-style hot-path metrics emission at `/metrics`.
@@ -195,6 +199,7 @@ impl Default for GatewayConfig {
             cedar_policy: None,
             cedar_policy_path: None,
             audit_algorithm: Some("sha256".to_string()),
+            admin_token_sha256: None,
             broker: BrokerConfig::default(),
             metrics_enabled: true,
         }
@@ -622,6 +627,15 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
     if let Ok(v) = std::env::var("GATEWAY_AUDIT_ALGORITHM") {
         if !v.trim().is_empty() {
             cfg.audit_algorithm = Some(v.trim().to_lowercase());
+        }
+    }
+    // Admin bearer token for /v1/* admin API. SHA-256 digest is stored; raw token never touches disk.
+    if let Ok(v) = std::env::var("SCOPEGATE_ADMIN_TOKEN") {
+        if !v.trim().is_empty() {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(v.trim().as_bytes());
+            cfg.admin_token_sha256 = Some(format!("{:x}", hasher.finalize()));
         }
     }
     // Broker config from env

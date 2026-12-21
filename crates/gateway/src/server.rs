@@ -3,14 +3,18 @@
 use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::body::Bytes;
+use axum::extract::Request;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::middleware;
+use axum::middleware::Next;
 use axum::response::{
     sse::{Event, KeepAlive, Sse},
-    IntoResponse, Response,
+    IntoResponse, Json, Response,
 };
 use axum::routing::{any, get, post};
-use axum::{Json, Router};
+use axum::Router;
+use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
@@ -20,7 +24,101 @@ use crate::state::AppState;
 
 pub type SharedState = Arc<AppState>;
 
+/// Constant-time byte comparison for secret digests.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Admin bearer-token middleware for all `/v1/*` routes.
+///
+/// Rejects with 401 unless `Authorization: Bearer <token>` matches the
+/// SHA-256 digest stored in `state.config.admin_token_sha256`.
+/// When no admin token is configured, all `/v1/*` requests fail closed
+/// with 503 (startup guard should prevent this on non-loopback binds).
+/// Non-`/v1/*` routes (healthz, readyz, metrics, /mcp) pass through
+/// unauthenticated — `/mcp` has its own token-based enforcement.
+async fn admin_auth_middleware(
+    admin_token_sha256: Option<String>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    if !path.starts_with("/v1/") {
+        return next.run(request).await;
+    }
+
+    let Some(expected_hash) = &admin_token_sha256 else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "admin token not configured (fail-closed)",
+                "fail_closed": true
+            })),
+        )
+            .into_response();
+    };
+
+    let Some(auth_header) = request.headers().get(header::AUTHORIZATION) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "authorization required (fail-closed)",
+                "fail_closed": true
+            })),
+        )
+            .into_response();
+    };
+
+    let Ok(auth_str) = auth_header.to_str() else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid authorization header (fail-closed)",
+                "fail_closed": true
+            })),
+        )
+            .into_response();
+    };
+
+    let Some(token) = auth_str.strip_prefix("Bearer ") else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "bearer token required (fail-closed)",
+                "fail_closed": true
+            })),
+        )
+            .into_response();
+    };
+
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    let token_hash = format!("{:x}", hasher.finalize());
+
+    if !ct_eq(token_hash.as_bytes(), expected_hash.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid admin token (fail-closed)",
+                "fail_closed": true
+            })),
+        )
+            .into_response();
+    }
+
+    next.run(request).await
+}
+
 pub fn router(state: SharedState) -> Router {
+    let admin_token_sha256 = state.config.admin_token_sha256.clone();
     let app: Router<SharedState> = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
@@ -44,6 +142,10 @@ pub fn router(state: SharedState) -> Router {
         )
         .route(routes::V1_STREAM, get(v1_stream))
         .route(mcp::McpEndpoint::PATH, any(mcp_handler))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let admin_token_sha256 = admin_token_sha256.clone();
+            async move { admin_auth_middleware(admin_token_sha256, request, next).await }
+        }))
         .fallback(fail_closed_fallback);
     app.with_state(state)
 }
@@ -382,9 +484,31 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
+    /// Bearer token used by `/v1/*` tests. Its SHA-256 digest is precomputed so the
+    /// test state never stores the plaintext token (mirrors production behaviour).
+    const TEST_ADMIN_TOKEN: &str = "test-admin-token";
+    const TEST_ADMIN_TOKEN_SHA256: &str =
+        "17d6bfe05d1b1fb7bc499f8e3f639c7b3eda4c40f321eef8887a0c04c89a99c5";
+
     fn app_state() -> SharedState {
         let store = Arc::new(store::InMemoryStore::default()) as Arc<dyn store::Store>;
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.admin_token_sha256 = Some(TEST_ADMIN_TOKEN_SHA256.to_string());
+        Arc::new(state)
+    }
+
+    /// State without an admin token configured — every `/v1/*` route must fail closed.
+    fn app_state_without_token() -> SharedState {
+        let store = Arc::new(store::InMemoryStore::default()) as Arc<dyn store::Store>;
         Arc::new(AppState::fail_closed().with_store(store))
+    }
+
+    fn admin_auth(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
+            .body(Body::empty())
+            .unwrap()
     }
 
     #[tokio::test]
@@ -499,15 +623,7 @@ mod tests {
             .unwrap()
             .contains("gateway_requests_total"));
 
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/stream")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let res = app.oneshot(admin_auth("/v1/stream")).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
         assert!(ct.contains("text/event-stream"));
@@ -557,12 +673,7 @@ mod tests {
     async fn v1_audit_get_accepts_query_params() {
         let app = router(app_state());
         let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/audit?task_id=t1&verify=true&limit=5")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(admin_auth("/v1/audit?task_id=t1&verify=true&limit=5"))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -578,15 +689,7 @@ mod tests {
     #[tokio::test]
     async fn v1_audit_verify_route_available() {
         let app = router(app_state());
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/audit/verify")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let res = app.oneshot(admin_auth("/v1/audit/verify")).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
@@ -728,6 +831,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/v1/tasks/missing/attenuate")
+                    .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                     .header("content-type", "application/json")
                     .body(Body::from("{}"))
                     .unwrap(),
@@ -739,5 +843,141 @@ mod tests {
             serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(body["fail_closed"], true);
         assert!(body["error"].as_str().unwrap().contains("task not found"));
+    }
+
+    #[tokio::test]
+    async fn v1_route_without_token_is_401() {
+        let app = router(app_state());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/audit/verify")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+    }
+
+    #[tokio::test]
+    async fn v1_route_with_wrong_token_is_401() {
+        let app = router(app_state());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/audit/verify")
+                    .header("authorization", "Bearer not-the-right-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid admin token"));
+    }
+
+    #[tokio::test]
+    async fn v1_route_with_non_bearer_scheme_is_401() {
+        let app = router(app_state());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/audit/verify")
+                    .header("authorization", "Basic dXNlcjpwYXNz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(body["error"].as_str().unwrap().contains("bearer token"));
+    }
+
+    #[tokio::test]
+    async fn v1_route_with_correct_token_proceeds() {
+        let app = router(app_state());
+        let res = app.oneshot(admin_auth("/v1/audit/verify")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn v1_route_without_configured_token_is_503() {
+        let app = router(app_state_without_token());
+        let res = app.oneshot(admin_auth("/v1/audit/verify")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["fail_closed"], true);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("admin token not configured"));
+    }
+
+    #[tokio::test]
+    async fn health_and_metrics_bypass_admin_auth() {
+        let app = router(app_state_without_token());
+        for uri in ["/healthz", "/metrics"] {
+            let res = app.clone().oneshot(admin_auth(uri)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "expected {uri} to be open");
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_is_not_gated_by_admin_auth() {
+        // `/mcp` enforces its own token checks; the admin middleware must not
+        // pre-empt it with a 401/503.
+        let app = router(app_state_without_token());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+        assert_ne!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn ct_eq_matches_only_identical_bytes() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(!ct_eq(b"", b"a"));
+    }
+
+    #[tokio::test]
+    async fn unknown_v1_route_bypasses_admin_auth_and_is_404() {
+        let app = router(app_state_without_token());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 }
