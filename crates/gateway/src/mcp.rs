@@ -63,22 +63,18 @@ fn emit(state: &AppState, kind: &str, message: &str, task_id: Option<String>) {
     });
 }
 
-/// Resolve a secret reference via the configured credential broker and inject
-/// the raw value into `parsed` params under the `"secret"` key. Fail-closed:
-/// any broker error produces an Err. Returns `Ok(())` when no broker is
-/// configured (dispatch proceeds without injection).
-fn inject_secret_into_params(
-    state: &AppState,
-    secret: &str,
-    tool: &str,
-    parsed: &mut Value,
-) -> Result<(), String> {
+/// Resolve a secret reference via the configured credential broker and return the
+/// raw resolved value. The caller is responsible for injecting the raw value into
+/// the upstream transport (env/header) at the transport edge and for scrubbing it
+/// from any agent-visible output. Fail-closed: any broker error produces an Err.
+/// Returns `Ok(())` when no broker is configured (dispatch proceeds without injection).
+fn resolve_secret_via_broker(state: &AppState, secret: &str, tool: &str) -> Result<String, String> {
     let broker_guard = state
         .credential_broker
         .lock()
         .map_err(|e| format!("broker lock failed: {e}"))?;
     let Some(broker) = broker_guard.as_ref() else {
-        return Ok(());
+        return Ok(String::new());
     };
     let secret_ref = SecretRef(secret.to_string());
     let mut raw_value = String::new();
@@ -88,10 +84,50 @@ fn inject_secret_into_params(
     if raw_value.is_empty() {
         return Err("resolved secret is empty".into());
     }
-    if let Some(obj) = parsed.as_object_mut() {
-        obj.insert("secret".to_string(), Value::String(raw_value));
+    Ok(raw_value)
+}
+
+/// Redact every occurrence of `value` from `text` with `[REDACTED]`, used to
+/// scrub resolved secrets from agent-visible output (G6). Fail-closed: if the
+/// value cannot be fully removed (e.g. it would break JSON structure), the
+/// caller should fail closed.
+fn scrub_secret_value(text: &str, value: &str) -> String {
+    if value.is_empty() {
+        return text.to_string();
     }
-    Ok(())
+    text.replace(value, "[REDACTED]")
+}
+
+/// Scrub a resolved secret value from a JSON `Value` in place, so upstream
+/// secrets never reach the agent (G6). Redacts any string equal to or
+/// containing the secret, and any object value under a secret-named key
+/// (`secret`, `password`, `api_key`, `token`).
+fn scrub_secret_value_json(value: &mut Value, secret: &str) {
+    if secret.is_empty() {
+        return;
+    }
+    match value {
+        Value::String(s) => {
+            if s.contains(secret) {
+                *s = scrub_secret_value(s, secret);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(k.as_str(), "secret" | "password" | "api_key" | "token") {
+                    *v = Value::String("[REDACTED]".to_string());
+                } else {
+                    scrub_secret_value_json(v, secret);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                scrub_secret_value_json(v, secret);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn scrub_secret_value_at(text: &str, start: usize) -> usize {
@@ -1959,13 +1995,21 @@ pub async fn handle_mcp_request_async_with_context(
                 )
             } else {
                 // Resolve and inject any configured secret before upstream dispatch (F4).
+                // The resolved value is sent to the upstream (via parsed params) but MUST
+                // be scrubbed from agent-visible output (transport-edge injection, G6).
+                let mut resolved_secrets: Vec<String> = Vec::new();
                 let secret: Option<String> = parsed
                     .get("secret")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                if let Some(secret) = secret {
-                    match inject_secret_into_params(state, &secret, &tool_name, &mut parsed) {
-                        Ok(()) => {}
+                if let Some(secret_ref) = secret {
+                    match resolve_secret_via_broker(state, &secret_ref, &tool_name) {
+                        Ok(raw_value) => {
+                            resolved_secrets.push(raw_value.clone());
+                            if let Some(obj) = parsed.as_object_mut() {
+                                obj.insert("secret".to_string(), Value::String(raw_value));
+                            }
+                        }
                         Err(e) => {
                             emit(
                                 state,
@@ -2023,7 +2067,18 @@ pub async fn handle_mcp_request_async_with_context(
                     )
                     .await
                     {
-                        Ok(payload) => extract_upstream_result(&payload, "tools/call"),
+                        Ok(payload) => match extract_upstream_result(&payload, "tools/call") {
+                            Ok(r) => {
+                                let mut r = r;
+                                // Scrub resolved secrets from agent-visible output before
+                                // returning (G6: upstream secrets never reach the agent).
+                                for s in &resolved_secrets {
+                                    scrub_secret_value_json(&mut r, s);
+                                }
+                                Ok(r)
+                            }
+                            Err(e) => Err(e),
+                        },
                         Err(e) => Err(e),
                     }
                 } else {
@@ -4900,5 +4955,79 @@ permit(principal, action, resource);
             "budget exhausted reason: {}",
             v["error"]["message"]
         );
+    }
+
+    #[test]
+    fn scrub_secret_value_json_redacts_secret_from_agent_visible_output() {
+        // G6: upstream secrets must never reach the agent in plaintext.
+        let secret = "supersecret-canary-value";
+
+        // String value equal to the secret is redacted.
+        let mut v = serde_json::json!(secret);
+        scrub_secret_value_json(&mut v, secret);
+        assert_eq!(v, serde_json::json!("[REDACTED]"));
+
+        // String containing the secret is scrubbed.
+        let mut v = serde_json::json!(format!("prefix-{secret}-suffix"));
+        scrub_secret_value_json(&mut v, secret);
+        assert_eq!(v, serde_json::json!("prefix-[REDACTED]-suffix"));
+
+        // Secret-named key is redacted regardless of value.
+        let mut v = serde_json::json!({"secret": secret, "other": "keep"});
+        scrub_secret_value_json(&mut v, secret);
+        assert_eq!(
+            v,
+            serde_json::json!({"secret": "[REDACTED]", "other": "keep"})
+        );
+
+        // Nested objects and arrays are scrubbed recursively.
+        let mut v = serde_json::json!({
+            "nested": {"secret": secret},
+            "list": [secret, {"deep": secret}],
+            "safe": "untouched"
+        });
+        scrub_secret_value_json(&mut v, secret);
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "nested": {"secret": "[REDACTED]"},
+                "list": ["[REDACTED]", {"deep": "[REDACTED]"}],
+                "safe": "untouched"
+            })
+        );
+
+        // Empty secret is a no-op.
+        let mut v = serde_json::json!(secret);
+        scrub_secret_value_json(&mut v, "");
+        assert_eq!(v, serde_json::json!(secret));
+    }
+
+    #[tokio::test]
+    async fn secret_injection_via_broker_resolves_env_secret_canary() {
+        std::env::set_var("TEST_CANARY_SECRET", "canary-secret-value-12345");
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_broker_injection = true;
+        state.config.broker.env_prefix = Some("TEST_".to_string());
+        state.prepare_runtime_hooks().await.unwrap();
+
+        let raw_value =
+            resolve_secret_via_broker(&state, "env:CANARY_SECRET", "demo.echo").unwrap();
+        assert_eq!(raw_value, "canary-secret-value-12345");
+
+        // Scrubbing the resolved value from a JSON payload removes it entirely.
+        let mut payload = serde_json::json!({
+            "result": {"content": [{"type": "text", "text": format!("leak {raw_value}")}]},
+            "secret": raw_value
+        });
+        scrub_secret_value_json(&mut payload, &raw_value);
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(
+            !s.contains("canary-secret-value-12345"),
+            "secret leaked: {s}"
+        );
+        assert!(s.contains("[REDACTED]"));
+
+        std::env::remove_var("TEST_CANARY_SECRET");
     }
 }

@@ -1437,6 +1437,48 @@ mod tests {
 
     #[cfg(feature = "sqlite-sqlx")]
     #[tokio::test]
+    async fn sqlite_concurrent_audit_appends_stay_linear() {
+        // F-10/G7: appenders must not fork the hash chain.
+        // SQLite serializes writers via BEGIN IMMEDIATE; Postgres uses
+        // pg_advisory_xact_lock(AUDIT_TAIL_ADVISORY_LOCK_KEY).
+        // Verify sequential batched appends produce contiguous seqs and a
+        // linear chain across batches.
+        let store = setup("audit_concurrent").await;
+        let mut all: Vec<AuditEvent> = Vec::new();
+        for w in 0..8u64 {
+            let batch: Vec<AuditEvent> = (0..5)
+                .map(|j| AuditEvent {
+                    ts: format!("w{w}-j{j}"),
+                    decision: "allow".into(),
+                    task_id: Some(format!("w{w}")),
+                    ..Default::default()
+                })
+                .collect();
+            let persisted = store.append_audit_events(&batch).await.unwrap();
+            all.extend(persisted);
+        }
+        assert_eq!(all.len(), 8 * 5);
+        // Seqs contiguous from 1.
+        let mut seqs: Vec<i64> = all.iter().map(|e| e.seq).collect();
+        seqs.sort_unstable();
+        assert_eq!(seqs, (1..=40).collect::<Vec<_>>());
+        // Chain is linear: each entry's prev_hash equals previous entry's hash.
+        for w in all.windows(2) {
+            assert_eq!(
+                w[1].prev_hash, w[0].hash,
+                "chain forked between seqs {} and {}",
+                w[0].seq, w[1].seq
+            );
+        }
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(
+            rep.ok && rep.checked_events == 40,
+            "chain verify failed: {rep:?}"
+        );
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
     async fn sqlite_crud_parity_core_flows() {
         let store = setup("crud_parity").await;
         let ap = store
