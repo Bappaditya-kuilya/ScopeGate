@@ -49,6 +49,21 @@ jobs:
         working-directory: dashboard
         run: npm run build
 
+  fence:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run fuzz smoke (JSON-RPC, token, policy parsers)
+        run: bash scripts/fuzz_smoke.sh
+
   sdk:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "scopegate-fuzz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+scopegate-core = { path = "../crates/core", package = "core", features = ["biscuit", "sha2", "cedar"] }
+serde_json = "1"
+biscuit-auth = "7"
+
+[profile.release]
+opt-level = 3
+
+[[bin]]
+name = "fuzz_jsonrpc"
+path = "src/jsonrpc.rs"
+
+[[bin]]
+name = "fuzz_token"
+path = "src/token.rs"
+
+[[bin]]
+name = "fuzz_policy"
+path = "src/policy.rs"
