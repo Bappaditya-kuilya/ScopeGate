@@ -534,6 +534,7 @@ async fn sha256_audit_chain_verifies_and_anchor_matches() {
             result_digest: ev.result_digest.clone().unwrap_or_default(),
             prev_hash,
             hash,
+            signature: None,
             metadata: Vec::new(),
         });
     }
@@ -581,6 +582,7 @@ async fn sha256_audit_anchor_detects_tamper() {
             result_digest: ev.result_digest.clone().unwrap_or_default(),
             prev_hash,
             hash,
+            signature: None,
             metadata: Vec::new(),
         });
     }

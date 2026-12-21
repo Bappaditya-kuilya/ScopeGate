@@ -22,6 +22,10 @@ pub struct AuditEntry {
     pub result_digest: String,
     pub prev_hash: String,
     pub hash: String,
+    /// Optional HMAC signature over the canonical payload, using a key held
+    /// outside the audit store. When present, verification fails closed if the
+    /// signature is missing or invalid (F-10/G7).
+    pub signature: Option<Vec<u8>>,
     /// Optional key/value metadata included in canonical hashing when non-empty.
     /// Canonicalization sorts metadata by key then value for deterministic hashes.
     pub metadata: Vec<(String, String)>,
@@ -71,6 +75,46 @@ impl AuditHasher for Sha256Hasher {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(input.as_bytes());
         hex::encode(digest)
+    }
+}
+
+/// Keyed audit hasher: extends [`AuditHasher`] with HMAC signing so entries
+/// cannot be forged without a secret key held outside the audit store.
+///
+/// The key is never stored in the audit log itself. Verification fails closed
+/// when a signature is missing or invalid (F-10/G7).
+#[cfg(feature = "sha2")]
+pub trait KeyedAuditHasher: AuditHasher {
+    /// HMAC-sign canonical bytes/text, returned as hex string.
+    fn sign_hex(&self, input: &str, key: &[u8]) -> String;
+}
+
+/// HMAC-SHA256 keyed audit hasher (requires `sha2` feature).
+#[cfg(feature = "sha2")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HmacSha256Hasher;
+
+#[cfg(feature = "sha2")]
+impl AuditHasher for HmacSha256Hasher {
+    fn algorithm(&self) -> &'static str {
+        "hmac-sha256"
+    }
+
+    fn hash_hex(&self, input: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(input.as_bytes());
+        hex::encode(digest)
+    }
+}
+
+#[cfg(feature = "sha2")]
+impl KeyedAuditHasher for HmacSha256Hasher {
+    fn sign_hex(&self, input: &str, key: &[u8]) -> String {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+        mac.update(input.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
     }
 }
 
@@ -549,6 +593,7 @@ pub fn stage_entry_with_continuing<H: AuditHasher + ?Sized>(
         result_digest: result_digest.into(),
         prev_hash: state.prev_hash,
         hash: String::new(),
+        signature: None,
         metadata,
     };
     entry.hash = entry.compute_hash_with(hasher);
@@ -1234,6 +1279,47 @@ pub fn verify_chain_detailed_with<H: AuditHasher + ?Sized>(
             });
         }
         expected_prev = entry.hash.clone();
+    }
+    Ok(())
+}
+
+/// Sign an audit entry in place with a keyed hasher. The signature is computed
+/// over the canonical payload (which excludes the signature field itself).
+#[cfg(feature = "sha2")]
+pub fn sign_entry_with(entry: &mut AuditEntry, hasher: &dyn KeyedAuditHasher, key: &[u8]) {
+    let sig = hasher.sign_hex(&entry.canonical_payload(), key);
+    entry.signature = Some(sig.into_bytes());
+}
+
+/// Verify a keyed audit chain: chain linkage plus HMAC signature on every entry.
+/// Fails closed if any signature is missing or invalid.
+#[cfg(feature = "sha2")]
+pub fn verify_keyed_chain_with(
+    entries: &[AuditEntry],
+    hasher: &dyn KeyedAuditHasher,
+    key: &[u8],
+) -> Result<(), VerifyError> {
+    verify_chain_detailed_with(entries, hasher)?;
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(ref sig) = entry.signature else {
+            return Err(VerifyError {
+                index,
+                kind: VerifyErrorKind::HashMismatch {
+                    expected: "keyed signature present".to_string(),
+                    found: "missing".to_string(),
+                },
+            });
+        };
+        let expected = hasher.sign_hex(&entry.canonical_payload(), key);
+        if sig.as_slice() != expected.as_bytes() {
+            return Err(VerifyError {
+                index,
+                kind: VerifyErrorKind::HashMismatch {
+                    expected: hex::encode(expected.as_bytes()),
+                    found: hex::encode(sig),
+                },
+            });
+        }
     }
     Ok(())
 }
@@ -2373,5 +2459,59 @@ mod tests {
         let updated = sha256_chain_anchor(&full);
         assert_ne!(updated, published);
         assert_eq!(verify_sha256_chain_anchor(&full, &updated), Ok(()));
+    }
+
+    #[cfg(feature = "sha2")]
+    #[test]
+    fn keyed_sign_and_verify_chain() {
+        use super::HmacSha256Hasher;
+        let key = b"test-audit-key-0123456789";
+        let hasher = HmacSha256Hasher;
+
+        let mut log = Vec::new();
+        AuditEventBuilder::new("task-1", "read_file", "allow")
+            .ts(1)
+            .args_digest("a1")
+            .result_digest("r1")
+            .try_append_with(&mut log, &hasher)
+            .unwrap();
+        sign_entry_with(&mut log[0], &hasher, key);
+        AuditEventBuilder::new("task-1", "write_file", "deny")
+            .ts(2)
+            .args_digest("a2")
+            .result_digest("r2")
+            .try_append_with(&mut log, &hasher)
+            .unwrap();
+        sign_entry_with(&mut log[1], &hasher, key);
+
+        assert_eq!(log.len(), 2);
+        assert!(log.iter().all(|e| e.signature.is_some()));
+        assert!(verify_keyed_chain_with(&log, &hasher, key).is_ok());
+
+        // Wrong key fails closed.
+        assert!(verify_keyed_chain_with(&log, &hasher, b"wrong-key").is_err());
+
+        // Tampered entry fails signature check.
+        let mut tampered = log.clone();
+        tampered[0].decision = "deny".to_string();
+        assert!(verify_keyed_chain_with(&tampered, &hasher, key).is_err());
+
+        // Missing signature fails closed.
+        let mut missing_sig = log.clone();
+        missing_sig[1].signature = None;
+        assert!(verify_keyed_chain_with(&missing_sig, &hasher, key).is_err());
+    }
+
+    #[cfg(feature = "sha2")]
+    #[test]
+    fn keyed_verify_rejects_unsigned_entries() {
+        use super::HmacSha256Hasher;
+        let key = b"test-audit-key-0123456789";
+        let hasher = HmacSha256Hasher;
+
+        let mut log = Vec::new();
+        append_entry_with(&mut log, &hasher, 1, "task", "tool", "allow", "", "a", "r");
+        // log[0] has signature: None (append_entry_with doesn't sign)
+        assert!(verify_keyed_chain_with(&log, &hasher, key).is_err());
     }
 }

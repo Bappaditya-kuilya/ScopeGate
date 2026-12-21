@@ -1116,6 +1116,7 @@ pub async fn handle_v1_audit_anchor(state: &AppState) -> ApiResponse<AuditAnchor
             result_digest: ev.result_digest.clone().unwrap_or_default(),
             prev_hash,
             hash,
+            signature: None,
             metadata: Vec::new(),
         });
     }
