@@ -735,6 +735,21 @@ impl AppState {
         }
     }
 
+    /// Ensure a tracker exists when a signed token carries `max_calls`, even if
+    /// no global rate limits are configured: token call caps must still count.
+    pub fn ensure_token_budget_tracker(&self) {
+        if !self.config.runtime_hooks.enable_rate_limit_state {
+            return;
+        }
+        self.configure_rate_limit_state();
+        let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
+        if rt.is_none() {
+            *rt = Some(InMemoryRateLimitTracker::new(
+                self.config.rate_limits.clone(),
+            ));
+        }
+    }
+
     /// Effective revocation ids merged from config and store (durable hook).
     /// Fails closed (returns error) if a configured store query fails.
     pub async fn effective_revoked_token_ids(&self) -> Result<Vec<String>, String> {

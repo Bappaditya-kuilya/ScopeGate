@@ -1500,6 +1500,7 @@ pub async fn handle_mcp_request_async_with_context(
         // Enforce per-token max_calls budget (sg_budget) at dispatch.
         // Token budget is a hard cap: once reached, the token is exhausted.
         if let Some(max_calls) = tok.budget.max_calls {
+            state.ensure_token_budget_tracker();
             let already = {
                 let guard = state.rate_tracker.lock();
                 match guard {
@@ -1735,18 +1736,23 @@ pub async fn handle_mcp_request_async_with_context(
 
     // Store-backed policy gate for mutating/dispatch methods (fail-closed).
     let policy_eval = {
-        let taint_hint = if taint.labels().is_empty() {
-            None
-        } else {
-            Some(TaintHint {
-                labels: taint
-                    .label_names()
-                    .into_iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-                sensitive: taint.has_private_data() || taint.has_untrusted_content(),
-            })
-        };
+        // The taint gate above already decided this request. Only expose taint
+        // hints to policy when taint actually gates this call; exposing a benign
+        // session's persisted untrusted-content label would make the policy
+        // context hook require approval for every later call (N-8).
+        let taint_hint =
+            if matches!(taint_decision, TaintDecision::Allow) || taint.labels().is_empty() {
+                None
+            } else {
+                Some(TaintHint {
+                    labels: taint
+                        .label_names()
+                        .into_iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    sensitive: taint.has_private_data() || taint.has_untrusted_content(),
+                })
+            };
         let preq = PolicyRequest {
             principal: Principal {
                 id: principal.clone(),
@@ -4993,7 +4999,11 @@ permit(principal, action, resource);
 
         // Call 1 succeeds and persists untrusted-content taint for this token session.
         let first = handle_mcp_request_async(&state, call(1)).await;
-        assert!(first.ok, "first call should succeed: {}", first.payload_json);
+        assert!(
+            first.ok,
+            "first call should succeed: {}",
+            first.payload_json
+        );
 
         // Call 2 must still be allowed within max_calls=2; untrusted taint alone
         // must not trigger a false policy approval requirement for a benign call.
