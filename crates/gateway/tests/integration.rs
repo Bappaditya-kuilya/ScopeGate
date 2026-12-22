@@ -75,12 +75,13 @@ async fn http_endpoints_and_mcp_end_to_end_with_store() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // metrics
+    // metrics (admin-auth gated)
     let res = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/metrics")
+                .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )

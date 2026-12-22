@@ -708,12 +708,7 @@ mod tests {
         let app = router(app_state());
         let res = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/metrics")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(admin_auth("/metrics"))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -1174,24 +1169,77 @@ token_sha256 = "{}"
     }
 
     #[tokio::test]
-    async fn health_and_metrics_bypass_admin_auth() {
-        let app = router(app_state_without_token());
-        for uri in ["/healthz", "/metrics"] {
-            let res = app.clone().oneshot(admin_auth(uri)).await.unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "expected {uri} to be open");
-        }
+    async fn health_bypasses_admin_auth_but_metrics_requires_auth() {
+        let app = router(app_state());
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let res = app
+            .clone()
+            .oneshot(admin_auth("/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Admin listener exposes /metrics too and must enforce the same auth.
+        let admin = admin_router(app_state());
+        let res = admin
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let res = admin.oneshot(admin_auth("/metrics")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Missing configured credentials fail closed rather than exposing metrics.
+        let app_no_token = router(app_state_without_token());
+        let res = app_no_token
+            .oneshot(admin_auth("/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
     async fn route_enumeration_requires_admin_auth_on_v1() {
-        // Public routes stay open without credentials; every /v1/* route
-        // requires the admin bearer token (401). Auth is checked before body
-        // validation, so an invalid/empty body still yields 401, not 400.
+        // Public routes stay open without credentials; every /v1/* route and
+        // /metrics requires the admin bearer token (401). Auth is checked before
+        // body validation, so an invalid/empty body still yields 401, not 400.
         let app = router(app_state());
         for uri in routes::ALL {
-            let is_public =
-                *uri == routes::HEALTHZ || *uri == routes::READYZ || *uri == routes::METRICS;
-            let method = if is_public { "GET" } else { "POST" };
+            let is_public = *uri == routes::HEALTHZ || *uri == routes::READYZ;
+            let method = if is_public || *uri == routes::METRICS {
+                "GET"
+            } else {
+                "POST"
+            };
             let res = app
                 .clone()
                 .oneshot(
