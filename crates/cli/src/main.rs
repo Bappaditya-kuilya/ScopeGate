@@ -111,6 +111,9 @@ enum TokenAction {
         ttl_secs: u64,
         #[arg(long, default_value = "1")]
         max_calls: u32,
+        /// Path to the root private key (default: config/root_key_path, else ./.scopegate/root.key)
+        #[arg(long)]
+        key: Option<String>,
     },
     /// Attenuate (narrow) an existing token's scopes/budget/expiry
     Attenuate {
@@ -122,6 +125,9 @@ enum TokenAction {
         max_calls: u32,
         #[arg(long)]
         ttl_secs: u64,
+        /// Path to the root private key
+        #[arg(long)]
+        key: Option<String>,
     },
     /// Revoke a token via admin API
     Revoke {
@@ -132,6 +138,9 @@ enum TokenAction {
     Inspect {
         #[arg(long)]
         token: String,
+        /// Path to the root private key
+        #[arg(long)]
+        key: Option<String>,
     },
 }
 
@@ -161,15 +170,27 @@ fn run() -> Result<(), String> {
                 scope,
                 ttl_secs,
                 max_calls,
-            } => commands::token_issue(&agent, &scope, ttl_secs, max_calls),
+                key,
+            } => {
+                commands::token_issue_with_key(&agent, &scope, ttl_secs, max_calls, key.as_deref())
+            }
             TokenAction::Attenuate {
                 parent,
                 scope,
                 max_calls,
                 ttl_secs,
-            } => commands::token_attenuate(&parent, &scope, max_calls, ttl_secs),
+                key,
+            } => commands::token_attenuate_with_key(
+                &parent,
+                &scope,
+                max_calls,
+                ttl_secs,
+                key.as_deref(),
+            ),
             TokenAction::Revoke { token_id } => commands::token_revoke(&client, &token_id),
-            TokenAction::Inspect { token } => commands::token_inspect(&token),
+            TokenAction::Inspect { token, key } => {
+                commands::token_inspect_with_key(&token, key.as_deref())
+            }
         },
     }
 }

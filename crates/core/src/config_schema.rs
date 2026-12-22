@@ -87,6 +87,9 @@ pub struct GatewaySection {
     pub audit_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_token_sha256: Option<String>,
+    /// Path to the Biscuit root private key used offline by token issuance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_key_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics_enabled: Option<bool>,
 }

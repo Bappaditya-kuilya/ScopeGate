@@ -20,6 +20,37 @@ fn root_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from(".scopegate"))
 }
 
+/// Resolve the root private key path for offline token commands.
+/// Precedence: explicit `--key` > `SCOPEGATE_ROOT_KEY` > config `root_key_path`
+/// > `./.scopegate/root.key` (if present) > `$HOME/.scopegate/root.key`.
+fn resolve_key_path(explicit: Option<&str>) -> std::path::PathBuf {
+    if let Some(p) = explicit {
+        return std::path::PathBuf::from(p);
+    }
+    if let Ok(p) = std::env::var("SCOPEGATE_ROOT_KEY") {
+        if !p.trim().is_empty() {
+            return std::path::PathBuf::from(p);
+        }
+    }
+    let cfg_path = std::env::var("SCOPEGATE_CONFIG")
+        .or_else(|_| std::env::var("GATEWAY_CONFIG"))
+        .unwrap_or_else(|_| "scopegate.toml".to_string());
+    if let Ok(text) = fs::read_to_string(&cfg_path) {
+        if let Ok(file) = toml::from_str::<FileConfig>(&text) {
+            if let Some(p) = file.gateway.root_key_path {
+                if !p.trim().is_empty() {
+                    return std::path::PathBuf::from(p);
+                }
+            }
+        }
+    }
+    let cwd_default = std::path::PathBuf::from(".scopegate/root.key");
+    if cwd_default.exists() {
+        return cwd_default;
+    }
+    root_dir().join("root.key")
+}
+
 fn read_root_key(path: &Path) -> Result<biscuit_auth::PrivateKey, String> {
     let bytes = fs::read(path).map_err(|e| format!("cannot read root key {path:?}: {e}"))?;
     biscuit_auth::PrivateKey::from_bytes(&bytes, biscuit_auth::Algorithm::Ed25519)
@@ -67,6 +98,7 @@ pub fn init(config: &str, key_path: &str) -> Result<(), String> {
             fail_closed: Some(true),
             require_token_scope_for_action: Some(true),
             audit_algorithm: Some("sha256".to_string()),
+            root_key_path: Some(key_path.to_string_lossy().into_owned()),
             ..Default::default()
         },
         ..Default::default()
@@ -90,7 +122,17 @@ fn rand_byte() -> u8 {
 }
 
 pub fn token_issue(agent: &str, scope: &str, ttl_secs: u64, max_calls: u32) -> Result<(), String> {
-    let key_path = root_dir().join("root.key");
+    token_issue_with_key(agent, scope, ttl_secs, max_calls, None)
+}
+
+pub fn token_issue_with_key(
+    agent: &str,
+    scope: &str,
+    ttl_secs: u64,
+    max_calls: u32,
+    key_path: Option<&str>,
+) -> Result<(), String> {
+    let key_path = resolve_key_path(key_path);
     let key = read_root_key(&key_path)?;
     let engine = BiscuitTokenEngine::new(key);
 
@@ -117,7 +159,17 @@ pub fn token_attenuate(
     max_calls: u32,
     ttl_secs: u64,
 ) -> Result<(), String> {
-    let key_path = root_dir().join("root.key");
+    token_attenuate_with_key(parent, scope, max_calls, ttl_secs, None)
+}
+
+pub fn token_attenuate_with_key(
+    parent: &str,
+    scope: &str,
+    max_calls: u32,
+    ttl_secs: u64,
+    key_path: Option<&str>,
+) -> Result<(), String> {
+    let key_path = resolve_key_path(key_path);
     let key = read_root_key(&key_path)?;
     let engine = BiscuitTokenEngine::verifier(key.public());
 
@@ -155,7 +207,11 @@ pub fn token_revoke(client: &Client, token_id: &str) -> Result<(), String> {
 }
 
 pub fn token_inspect(token: &str) -> Result<(), String> {
-    let key_path = root_dir().join("root.key");
+    token_inspect_with_key(token, None)
+}
+
+pub fn token_inspect_with_key(token: &str, key_path: Option<&str>) -> Result<(), String> {
+    let key_path = resolve_key_path(key_path);
     let key = read_root_key(&key_path)?;
     let engine = BiscuitTokenEngine::verifier(key.public());
     let now = std::time::SystemTime::now()
