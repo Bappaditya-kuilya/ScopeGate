@@ -1732,6 +1732,35 @@ pub mod biscuit_adapter {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scope_action_only_allows_any_resource() {
+        let token = TaskToken {
+            revocation_id: RevocationId::new("rev-scope-action"),
+            scopes: vec![Scope::new("tools/call")],
+            budget: Budget::default(),
+            expires_at: None,
+            attenuation: None,
+        };
+        assert!(token.allows_scope("tools/call:github.create_issue"));
+        assert!(token.allows_scope("tools/call:any.other.tool"));
+        assert!(!token.allows_scope("tools/list:github.create_issue"));
+    }
+
+    #[test]
+    fn scope_with_glob_limits_resource() {
+        let token = TaskToken {
+            revocation_id: RevocationId::new("rev-scope-glob"),
+            scopes: vec![Scope::new("tools/call:github.*")],
+            budget: Budget::default(),
+            expires_at: None,
+            attenuation: None,
+        };
+        assert!(token.allows_scope("tools/call:github.create_issue"));
+        assert!(token.allows_scope("tools/call:github.repos.list"));
+        assert!(!token.allows_scope("tools/call:stripe.charge"));
+        assert!(!token.allows_scope("tools/list:github.create_issue"));
+    }
+
     fn parent_token() -> TaskToken {
         TaskToken {
             revocation_id: RevocationId::new("parent-rev"),

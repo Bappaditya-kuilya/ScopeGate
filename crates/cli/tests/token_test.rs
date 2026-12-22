@@ -142,3 +142,17 @@ fn token_attenuate_narrows_budget_and_scope() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scope_tool_name_alone_rejected_with_clear_error() {
+    let err = scopegate_ctl::commands::token_issue("agent-1", "gateway.health", 600, 1)
+        .expect_err("a tool name alone must be rejected as a scope");
+    assert!(
+        err.contains("action") && err.contains("resource-glob"),
+        "error should explain the action / action:resource-glob grammar: {err}"
+    );
+    assert!(
+        err.contains("tools/call:gateway.health"),
+        "error should suggest the correct action:resource form: {err}"
+    );
+}
