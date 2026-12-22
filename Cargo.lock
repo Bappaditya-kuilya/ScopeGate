@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "broker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "store",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "biscuit-auth",
  "cedar-policy",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2204,7 +2204,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
 name = "mcp-front"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "core",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-pool"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "rmcp",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "scopegate-ctl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "biscuit-auth",
  "clap",
@@ -3946,7 +3946,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "hex",

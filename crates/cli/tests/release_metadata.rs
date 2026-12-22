@@ -39,13 +39,29 @@ fn release_docs_describe_v0_2_0_honest_preview() {
     assert!(release.contains("v0.2.0"));
     assert!(release.contains("Preview") || release.contains("preview"));
     assert!(
-        release.to_ascii_lowercase().contains("not production-ready"),
+        release
+            .to_ascii_lowercase()
+            .contains("not production-ready"),
         "release doc must keep the preview warning"
     );
     assert!(
         !release.contains("scopegate-gateway-v0.1.0"),
         "release checklist must target v0.2.0, not v0.1.0"
     );
+    for path in [
+        "scripts/RELEASE_CHECKLIST.md",
+        "scripts/release_checklist.sh",
+    ] {
+        let script = read(path);
+        assert!(
+            !script.contains("scopegate-gateway-v0.1.0"),
+            "{path} still targets the old v0.1.0 preview"
+        );
+        assert!(
+            script.contains("v0.2.0") || script.contains("0.2.0"),
+            "{path} must target v0.2.0"
+        );
+    }
     let compose = read("docker/compose.yml");
     assert!(
         !compose.contains("production Compose"),
