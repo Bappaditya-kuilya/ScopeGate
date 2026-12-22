@@ -25,3 +25,4 @@ sha2 = "0.10"
 hex = "0.4"
 biscuit-auth = { version = "7" }
 toml = "0.8"
+uuid.workspace = true

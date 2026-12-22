@@ -125,6 +125,25 @@ pub fn token_issue(agent: &str, scope: &str, ttl_secs: u64, max_calls: u32) -> R
     token_issue_with_key(agent, scope, ttl_secs, max_calls, None)
 }
 
+fn sanitize_agent(agent: &str) -> String {
+    let cleaned: String = agent
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "agent".to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn validate_issue_scope(scope: &str) -> Result<(), String> {
     let parsed = Scope::new(scope);
     let spec = parsed.parse().ok_or_else(|| {
@@ -157,8 +176,13 @@ pub fn token_issue_with_key(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("clock: {e}"))?
         .as_secs();
+    let revocation_id = format!(
+        "{}-{}",
+        sanitize_agent(agent),
+        uuid::Uuid::new_v4().simple()
+    );
     let token = TaskToken::new(
-        RevocationId::new(agent),
+        RevocationId::new(revocation_id),
         vec![Scope::new(scope)],
         Budget::limited(max_calls),
         Some(Expiry(now + ttl_secs)),
@@ -196,7 +220,7 @@ pub fn token_attenuate_with_key(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("clock: {e}"))?
         .as_secs();
-    let child_rev = RevocationId::new(format!("{parent}-child-{now}"));
+    let child_rev = RevocationId::new(format!("child-{}", uuid::Uuid::new_v4().simple()));
     let child = engine
         .attenuate_with_revoked(
             parent,

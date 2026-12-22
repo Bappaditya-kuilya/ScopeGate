@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use scopegate_core::token::biscuit_adapter::BiscuitTokenEngine;
@@ -22,7 +22,7 @@ fn setup_key(name: &str) -> (PathBuf, PathBuf) {
     (dir, key)
 }
 
-fn issue(key: &PathBuf, agent: &str) -> String {
+fn issue(key: &Path, agent: &str) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_scopegatectl"))
         .args([
             "token",
@@ -48,7 +48,7 @@ fn issue(key: &PathBuf, agent: &str) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn attenuate(key: &PathBuf, parent: &str) -> String {
+fn attenuate(key: &Path, parent: &str) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_scopegatectl"))
         .args([
             "token",
@@ -74,10 +74,10 @@ fn attenuate(key: &PathBuf, parent: &str) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn revocations(key: &PathBuf, tokens: &[String]) -> Vec<String> {
+fn revocations(key: &Path, tokens: &[String]) -> Vec<String> {
     let bytes = fs::read(key).unwrap();
-    let private = biscuit_auth::PrivateKey::from_bytes(&bytes, biscuit_auth::Algorithm::Ed25519)
-        .unwrap();
+    let private =
+        biscuit_auth::PrivateKey::from_bytes(&bytes, biscuit_auth::Algorithm::Ed25519).unwrap();
     let engine = BiscuitTokenEngine::verifier(private.public());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
