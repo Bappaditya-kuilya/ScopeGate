@@ -13,7 +13,7 @@ use axum::response::{
     IntoResponse, Json, Response,
 };
 use axum::routing::{any, get, post};
-use axum::Router;
+use axum::{Extension, Router};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
@@ -36,17 +36,22 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Authenticated admin identity derived from the bearer credential label.
+#[derive(Debug, Clone)]
+pub struct AdminIdentity(pub String);
+
 /// Admin bearer-token middleware for all `/v1/*` routes.
 ///
-/// Rejects with 401 unless `Authorization: Bearer <token>` matches the
-/// SHA-256 digest stored in `state.config.admin_token_sha256`.
-/// When no admin token is configured, all `/v1/*` requests fail closed
+/// Rejects with 401 unless `Authorization: Bearer <token>` matches a configured
+/// SHA-256 credential digest. On match, inserts `AdminIdentity` with the
+/// credential's label into request extensions (never trusts body identity).
+/// When no admin credential is configured, all `/v1/*` requests fail closed
 /// with 503 (startup guard should prevent this on non-loopback binds).
 /// Non-`/v1/*` routes (healthz, readyz, metrics, /mcp) pass through
 /// unauthenticated — `/mcp` has its own token-based enforcement.
 async fn admin_auth_middleware(
-    admin_token_sha256: Option<String>,
-    request: Request,
+    admin_credentials: Vec<crate::config::AdminCredentialConfig>,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
@@ -54,7 +59,7 @@ async fn admin_auth_middleware(
         return next.run(request).await;
     }
 
-    let Some(expected_hash) = &admin_token_sha256 else {
+    if admin_credentials.is_empty() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
@@ -63,7 +68,7 @@ async fn admin_auth_middleware(
             })),
         )
             .into_response();
-    };
+    }
 
     let Some(auth_header) = request.headers().get(header::AUTHORIZATION) else {
         return (
@@ -103,7 +108,15 @@ async fn admin_auth_middleware(
     hasher.update(token.as_bytes());
     let token_hash = format!("{:x}", hasher.finalize());
 
-    if !ct_eq(token_hash.as_bytes(), expected_hash.as_bytes()) {
+    // Compare against every configured credential without early exit; select
+    // the unique matching label for authenticated identity.
+    let mut matched: Option<&crate::config::AdminCredentialConfig> = None;
+    for cred in &admin_credentials {
+        if ct_eq(token_hash.as_bytes(), cred.token_sha256.as_bytes()) {
+            matched = Some(cred);
+        }
+    }
+    let Some(cred) = matched else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -112,7 +125,10 @@ async fn admin_auth_middleware(
             })),
         )
             .into_response();
-    }
+    };
+    request
+        .extensions_mut()
+        .insert(AdminIdentity(cred.label.clone()));
 
     next.run(request).await
 }
@@ -142,7 +158,7 @@ pub fn agent_router(state: SharedState) -> Router {
 /// Requires admin bearer token on all /v1/* routes.
 /// /mcp is NOT present here.
 pub fn admin_router(state: SharedState) -> Router {
-    let admin_token_sha256 = state.config.admin_token_sha256.clone();
+    let admin_credentials = state.config.effective_admin_credentials();
     let app = Router::new()
         .route(routes::METRICS, get(metrics))
         .route(routes::V1_TASKS, post(v1_tasks).get(v1_tasks_list))
@@ -164,8 +180,8 @@ pub fn admin_router(state: SharedState) -> Router {
         )
         .route(routes::V1_STREAM, get(v1_stream))
         .route_layer(middleware::from_fn(move |request: Request, next: Next| {
-            let admin_token_sha256 = admin_token_sha256.clone();
-            async move { admin_auth_middleware(admin_token_sha256, request, next).await }
+            let admin_credentials = admin_credentials.clone();
+            async move { admin_auth_middleware(admin_credentials, request, next).await }
         }))
         .fallback(fail_closed_fallback)
         .route_layer(middleware::from_fn(timeout_middleware));
@@ -176,7 +192,7 @@ pub fn admin_router(state: SharedState) -> Router {
 /// Used by tests and existing callers; new deployments should use
 /// agent_router + admin_router on separate addresses.
 pub fn router(state: SharedState) -> Router {
-    let admin_token_sha256 = state.config.admin_token_sha256.clone();
+    let admin_credentials = state.config.effective_admin_credentials();
     let app = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
@@ -201,8 +217,8 @@ pub fn router(state: SharedState) -> Router {
         .route(routes::V1_STREAM, get(v1_stream))
         .route(mcp::McpEndpoint::PATH, any(mcp_handler))
         .route_layer(middleware::from_fn(move |request: Request, next: Next| {
-            let admin_token_sha256 = admin_token_sha256.clone();
-            async move { admin_auth_middleware(admin_token_sha256, request, next).await }
+            let admin_credentials = admin_credentials.clone();
+            async move { admin_auth_middleware(admin_credentials, request, next).await }
         }))
         .fallback(fail_closed_fallback)
         .route_layer(middleware::from_fn(timeout_middleware));
@@ -370,8 +386,10 @@ async fn v1_audit_anchor(State(state): State<SharedState>) -> Response {
 
 async fn v1_approvals(
     State(state): State<SharedState>,
-    Json(req): Json<api::ApprovalDecisionRequest>,
+    Extension(identity): Extension<AdminIdentity>,
+    Json(mut req): Json<api::ApprovalDecisionRequest>,
 ) -> Response {
+    req.authenticated_identity = Some(identity.0);
     let resp = api::handle_v1_approvals(&state, req).await;
     json_response(resp)
 }
@@ -391,14 +409,16 @@ async fn v1_approval_get(State(state): State<SharedState>, Path(id): Path<String
 
 async fn v1_approval_resolve(
     State(state): State<SharedState>,
+    Extension(identity): Extension<AdminIdentity>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let req = if body.is_empty() {
+    let mut req = if body.is_empty() {
         api::ApprovalPathResolveRequest::default()
     } else {
         serde_json::from_slice::<api::ApprovalPathResolveRequest>(&body).unwrap_or_default()
     };
+    req.authenticated_identity = Some(identity.0);
     let resp = api::handle_v1_approval_resolve(&state, &id, req).await;
     json_response(resp)
 }

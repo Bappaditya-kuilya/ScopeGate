@@ -169,6 +169,9 @@ pub struct GatewayConfig {
     /// Set via `SCOPEGATE_ADMIN_TOKEN` env var. When `None`, all `/v1/*` admin routes fail closed
     /// with 503 unless bound to loopback only (startup guard). Never stored plaintext.
     pub admin_token_sha256: Option<String>,
+    /// Labeled admin credentials (`[[gateway.admin_credentials]]`). Each label is the
+    /// authenticated identity used for approval resolution and accountability.
+    pub admin_credentials: Vec<AdminCredentialConfig>,
     /// Credential broker configuration for secret resolution and injection.
     pub broker: BrokerConfig,
     /// Enable Prometheus-style hot-path metrics emission at `/metrics`.
@@ -204,13 +207,41 @@ impl Default for GatewayConfig {
             cedar_policy_path: None,
             audit_algorithm: Some("sha256".to_string()),
             admin_token_sha256: None,
+            admin_credentials: Vec::new(),
             broker: BrokerConfig::default(),
             metrics_enabled: true,
         }
     }
 }
 
+/// A labeled admin bearer credential (digest only; raw token never stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminCredentialConfig {
+    pub label: String,
+    pub token_sha256: String,
+}
+
 impl GatewayConfig {
+    /// Effective admin credentials: labeled credentials when configured,
+    /// otherwise the legacy single token under the label `admin`.
+    pub fn effective_admin_credentials(&self) -> Vec<AdminCredentialConfig> {
+        if !self.admin_credentials.is_empty() {
+            return self.admin_credentials.clone();
+        }
+        match self
+            .admin_token_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(hash) => vec![AdminCredentialConfig {
+                label: "admin".to_string(),
+                token_sha256: hash.to_string(),
+            }],
+            None => Vec::new(),
+        }
+    }
+
     pub fn with_rules(mut self, rules: Vec<Rule>) -> Self {
         self.rules = rules;
         self
@@ -551,6 +582,7 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             use sha2::{Digest, Sha256};
             let mut hasher = Sha256::new();
             hasher.update(v.trim().as_bytes());
+            cfg.admin_credentials.clear();
             cfg.admin_token_sha256 = Some(format!("{:x}", hasher.finalize()));
         }
     }
@@ -634,7 +666,33 @@ fn infer_store_selection_from_url(url: &str) -> StoreSelection {
 /// Parse config from TOML content strictly. Unknown keys and invalid TOML are errors.
 pub fn parse_gateway_config_strict(source: &str) -> Result<GatewayConfig, String> {
     let parsed: FileConfig = toml::from_str(source).map_err(|e| format!("invalid config: {e}"))?;
-    Ok(build_gateway_config(parsed).0)
+    let (cfg, _) = build_gateway_config(parsed);
+    validate_admin_credentials(&cfg)?;
+    Ok(cfg)
+}
+
+fn validate_admin_credentials(cfg: &GatewayConfig) -> Result<(), String> {
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for cred in &cfg.admin_credentials {
+        let label = cred.label.trim();
+        if label.is_empty() || label.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(
+                "invalid admin credential label: must be non-empty without whitespace/control"
+                    .to_string(),
+            );
+        }
+        if cred.token_sha256.len() != 64
+            || !cred.token_sha256.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(format!(
+                "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
+            ));
+        }
+        if !seen.insert(label.to_ascii_lowercase()) {
+            return Err(format!("duplicate admin credential label '{label}'"));
+        }
+    }
+    Ok(())
 }
 
 /// Parse config from TOML content. Invalid/unknown values fail closed toward defaults.
@@ -674,6 +732,15 @@ fn build_gateway_config(parsed: FileConfig) -> (GatewayConfig, ExplicitRuntimeHo
         if !v.trim().is_empty() {
             cfg.admin_token_sha256 = Some(v.trim().to_string());
         }
+    }
+    if let Some(creds) = parsed.gateway.admin_credentials {
+        cfg.admin_credentials = creds
+            .into_iter()
+            .map(|c| AdminCredentialConfig {
+                label: c.label.trim().to_string(),
+                token_sha256: c.token_sha256.trim().to_ascii_lowercase(),
+            })
+            .collect();
     }
     if let Some(v) = parsed.gateway.store_backend {
         cfg.set_store_selection(parse_store_selection(&v), None);
@@ -828,7 +895,9 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     let parsed: FileConfig =
         toml::from_str(&text).map_err(|e| format!("invalid config {}: {e}", path.display()))?;
     let (cfg, explicit_hooks) = build_gateway_config(parsed);
-    Ok(apply_env(cfg, explicit_hooks))
+    let cfg = apply_env(cfg, explicit_hooks);
+    validate_admin_credentials(&cfg)?;
+    Ok(cfg)
 }
 
 /// Compatibility placeholders (used by existing callers).

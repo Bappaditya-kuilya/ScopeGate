@@ -275,7 +275,7 @@ async fn approval_resolve_appends_audit_and_chain_verifies() {
         "a1",
         ApprovalPathResolveRequest {
             action: Some("approve".into()),
-            principal: Some("admin".into()),
+            authenticated_identity: Some("admin".into()),
             now: Some(2),
             ..Default::default()
         },
@@ -317,6 +317,7 @@ async fn approval_resolve_fails_closed_when_audit_append_fails() {
             id: "a1".into(),
             action: Some("approve".into()),
             principal: Some("admin".into()),
+            authenticated_identity: Some("admin".into()),
             now: Some(2),
             ..Default::default()
         },
@@ -446,7 +447,7 @@ async fn mutation_audit_chain_remains_verifiable_across_paths() {
         "a1",
         ApprovalPathResolveRequest {
             action: Some("deny".into()),
-            principal: Some("admin".into()),
+            authenticated_identity: Some("admin".into()),
             now: Some(2),
             ..Default::default()
         },

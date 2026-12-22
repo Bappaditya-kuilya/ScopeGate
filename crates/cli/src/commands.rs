@@ -405,6 +405,16 @@ pub fn doctor(config: &str) -> Result<(), String> {
         .as_deref()
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
+        || gateway
+            .admin_credentials
+            .as_ref()
+            .map(|creds| {
+                !creds.is_empty()
+                    && creds
+                        .iter()
+                        .all(|c| !c.label.trim().is_empty() && !c.token_sha256.trim().is_empty())
+            })
+            .unwrap_or(false)
         || std::env::var("SCOPEGATE_ADMIN_TOKEN")
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);

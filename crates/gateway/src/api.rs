@@ -272,6 +272,10 @@ pub struct ApprovalDecisionRequest {
     pub action: Option<String>, // create|approve|deny
     pub decision: Option<String>,
     pub principal: Option<String>,
+    /// Authenticated admin identity injected by the server middleware; never
+    /// deserialized from client JSON (ignored by serde).
+    #[serde(skip)]
+    pub authenticated_identity: Option<String>,
     pub tool: Option<String>,
     pub resource: Option<String>,
     pub reason: Option<String>,
@@ -303,6 +307,10 @@ pub struct ApprovalPathResolveRequest {
     pub decision: Option<String>,
     #[serde(default)]
     pub principal: Option<String>,
+    /// Authenticated admin identity injected by the server middleware; never
+    /// deserialized from client JSON (ignored by serde).
+    #[serde(skip)]
+    pub authenticated_identity: Option<String>,
     #[serde(default)]
     pub now: Option<u64>,
     #[serde(default)]
@@ -1363,14 +1371,15 @@ pub async fn handle_v1_approvals(
     else {
         return ApiResponse::bad_request("decision/action must be create|approve|deny|timeout");
     };
-    // Resolver identity is required for accountability and four-eyes separation (F-04).
+    // Resolver identity comes only from the authenticated admin credential label
+    // injected by server middleware; body `principal` is ignored on resolve.
     let resolver = req
-        .principal
+        .authenticated_identity
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let Some(resolver) = resolver else {
-        return ApiResponse::bad_request("resolver principal required (fail-closed)");
+        return ApiResponse::bad_request("authenticated resolver identity required (fail-closed)");
     };
     // Four-eyes: the principal resolving an approval must not be its requester.
     {
@@ -1449,11 +1458,7 @@ pub async fn handle_v1_approvals(
                 reason: req.reason.clone(),
                 args_digest: Some(digest_with(
                     hasher.as_ref(),
-                    &format!(
-                        "approval_id={};principal={}",
-                        r.id,
-                        req.principal.as_deref().unwrap_or("")
-                    ),
+                    &format!("approval_id={};principal={}", r.id, resolver),
                 )),
                 result_digest: Some(digest_with(
                     hasher.as_ref(),
@@ -1495,20 +1500,6 @@ pub async fn handle_v1_approvals(
         }
         Err(StoreError::Conflict(msg)) if msg.contains("approval not pending") => {
             match store.get_approval(&req.id).await {
-                Ok(Some(existing)) if existing.status == store_status => {
-                    // Idempotent resolve replay for the same terminal decision.
-                    let _ = state
-                        .approvals
-                        .lock()
-                        .expect("approvals lock")
-                        .resolve(&req.id, decision, now);
-                    ApiResponse::ok(ApprovalView {
-                        id: existing.id,
-                        status: format!("{:?}", existing.status).to_lowercase(),
-                        task_id: Some(existing.task_id),
-                        source: Some("broker+store".into()),
-                    })
-                }
                 Ok(Some(existing)) => ApiResponse::conflict(format!(
                     "approval {} already resolved as {:?}",
                     existing.id, existing.status
@@ -1657,7 +1648,8 @@ pub async fn handle_v1_approval_resolve(
             id: id.to_string(),
             action: req.action,
             decision: req.decision,
-            principal: req.principal,
+            principal: None,
+            authenticated_identity: req.authenticated_identity,
             tool: None,
             resource: None,
             reason: None,
@@ -2070,7 +2062,8 @@ mod tests {
                 ApprovalDecisionRequest {
                     id: "a1".into(),
                     action: Some("approve".into()),
-                    principal: Some("admin".into()),
+                    principal: Some("spoofed".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(2),
                     ..Default::default()
                 },
@@ -2078,6 +2071,8 @@ mod tests {
             .await;
             assert_eq!(resolved.status, HttpStatus::Ok);
             assert_eq!(resolved.body.unwrap().status, "approved");
+            let rec = handle_v1_approval_get(&st, "a1").await.body.unwrap();
+            assert_eq!(rec.resolver.as_deref(), Some("admin"));
         });
     }
 
@@ -2104,7 +2099,7 @@ mod tests {
                 "a-idem",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(2),
                     ..Default::default()
                 },
@@ -2116,7 +2111,7 @@ mod tests {
                 "a-idem",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },
@@ -2207,7 +2202,7 @@ mod tests {
                 "a2",
                 ApprovalPathResolveRequest {
                     action: Some("deny".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },
@@ -2525,7 +2520,8 @@ mod tests {
                 "a-feyes",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("requester".into()),
+                    principal: Some("bob".into()),
+                    authenticated_identity: Some("requester".into()),
                     ..Default::default()
                 },
             )
@@ -2539,7 +2535,7 @@ mod tests {
                 "a-feyes",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("reviewer".into()),
+                    authenticated_identity: Some("reviewer".into()),
                     args_hash: Some("hash-2".into()),
                     ..Default::default()
                 },
@@ -2554,7 +2550,7 @@ mod tests {
                 "a-feyes",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("reviewer".into()),
+                    authenticated_identity: Some("reviewer".into()),
                     args_hash: Some("hash-1".into()),
                     ..Default::default()
                 },
@@ -2636,7 +2632,7 @@ mod tests {
                 "a-conf",
                 ApprovalPathResolveRequest {
                     action: Some("timeout".into()),
-                    principal: Some("system".into()),
+                    authenticated_identity: Some("system".into()),
                     now: Some(3),
                     ..Default::default()
                 },
@@ -2869,7 +2865,7 @@ mod tests {
                 "a-restart",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(2),
                     ..Default::default()
                 },
@@ -2883,20 +2879,20 @@ mod tests {
                 "a-restart",
                 ApprovalPathResolveRequest {
                     action: Some("approve".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },
             )
             .await;
-            assert_eq!(resolved_again.status, HttpStatus::Ok);
+            assert_eq!(resolved_again.status, HttpStatus::Conflict);
 
             let timed = handle_v1_approval_resolve(
                 &st2,
                 "a-restart-timeout",
                 ApprovalPathResolveRequest {
                     action: Some("timeout".into()),
-                    principal: Some("admin".into()),
+                    authenticated_identity: Some("admin".into()),
                     now: Some(3),
                     ..Default::default()
                 },

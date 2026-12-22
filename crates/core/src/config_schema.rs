@@ -30,6 +30,15 @@ pub struct FileConfig {
     pub mcp_upstreams: Vec<McpUpstreamSection>,
 }
 
+/// Labeled admin credential: label is the authenticated resolver identity,
+/// token_sha256 is the SHA-256 hex digest of the bearer token.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminCredentialSection {
+    pub label: String,
+    pub token_sha256: String,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewaySection {
@@ -87,6 +96,10 @@ pub struct GatewaySection {
     pub audit_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_token_sha256: Option<String>,
+    /// Multiple labeled admin credentials (`[[gateway.admin_credentials]]`).
+    /// When set, these take precedence over the legacy single `admin_token_sha256`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_credentials: Option<Vec<AdminCredentialSection>>,
     /// Path to the Biscuit root private key used offline by token issuance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_key_path: Option<String>,
