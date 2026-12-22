@@ -8,6 +8,7 @@
 //! - in-memory rate/budget/call-count enforcement (`rate_limit`)
 
 pub mod audit;
+pub mod config_schema;
 pub mod policy;
 #[cfg(feature = "cedar")]
 pub mod policy_yaml;

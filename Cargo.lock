@@ -3416,11 +3416,13 @@ dependencies = [
  "clap",
  "core",
  "crossterm",
+ "gateway",
  "hex",
  "ratatui",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "toml",
  "ureq",
 ]
 

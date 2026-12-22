@@ -18,7 +18,8 @@ fn init_config_loads_in_gateway() {
 
     scopegate_ctl::commands::init(config.to_str().unwrap(), key.to_str().unwrap()).unwrap();
 
-    let cfg = gateway::config::load_gateway_config_from_path(&config);
+    let cfg = gateway::config::load_gateway_config_from_path(&config)
+        .expect("gateway must load the config init wrote");
     assert!(
         cfg.biscuit_root_public_key.is_some(),
         "gateway must read the public key written by init"
@@ -39,6 +40,30 @@ fn init_config_loads_in_gateway() {
         cfg.admin_listen_addr.as_deref(),
         Some("127.0.0.1:8081"),
         "gateway must read admin_listen_addr written by init"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_config_key_rejected() {
+    let dir = unique_dir("unknown");
+    fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("scopegate.toml");
+    fs::write(
+        &config,
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
+store_backend = "sqlite_wal"
+not_a_real_key = "oops"
+"#,
+    )
+    .unwrap();
+
+    let result = gateway::config::load_gateway_config_from_path(&config);
+    assert!(
+        result.is_err(),
+        "unknown config key must be a startup error, not a silent no-op"
     );
 
     let _ = fs::remove_dir_all(&dir);

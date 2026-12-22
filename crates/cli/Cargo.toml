@@ -24,3 +24,4 @@ scopegate-core = { path = "../core", package = "core", features = ["biscuit", "s
 sha2 = "0.10"
 hex = "0.4"
 biscuit-auth = { version = "7" }
+toml = "0.8"

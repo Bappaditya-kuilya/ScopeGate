@@ -190,7 +190,8 @@ async fn async_main() -> anyhow::Result<()> {
         let path = std::env::var("GATEWAY_CONFIG")
             .or_else(|_| std::env::var("SCOPEGATE_CONFIG"))
             .unwrap_or_else(|_| "scopegate.toml".to_string());
-        let mut cfg = config::load_gateway_config_from_path(&path);
+        let mut cfg =
+            config::load_gateway_config_from_path(&path).map_err(|e| anyhow::anyhow!("{e}"))?;
         finalize_startup_config(&mut cfg);
 
         // Attach store by explicit selection; durable backends fail closed on

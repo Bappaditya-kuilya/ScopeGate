@@ -1,0 +1,154 @@
+//! Shared on-disk schema for `scopegate.toml`.
+//!
+//! Both the CLI (`init`, `doctor`) and the gateway import these types so the
+//! file the CLI writes is the exact schema the gateway loads. Unknown keys are
+//! rejected instead of silently ignored (N-1).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn is_empty<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileConfig {
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub gateway: GatewaySection,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub broker: BrokerSection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule: Vec<RuleSection>,
+    #[serde(default, skip_serializing_if = "is_empty")]
+    pub mcp: McpSection,
+    #[serde(
+        default,
+        rename = "mcp_upstream",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mcp_upstreams: Vec<McpUpstreamSection>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewaySection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_closed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_token_scope_for_action: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_token_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_listen_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_database_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_audit_events: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_revocations_from_store: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_approval_store: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_rate_limit_state: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_rate_limit_state: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_broker_injection: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_per_token_call_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_per_token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_poll_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_poll_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biscuit_root_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biscuit_root_public_key_kid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cedar_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cedar_policy_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_token_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_enabled: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSection {
+    pub principal: String,
+    pub action: String,
+    pub resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_upstream: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpUpstreamSection {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_leases: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+}

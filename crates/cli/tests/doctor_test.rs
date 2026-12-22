@@ -20,7 +20,8 @@ fn doctor_safe_config_passes() {
     fs::create_dir_all(&dir).unwrap();
     let config = write_config(
         &dir,
-        r#"gateway_addr = "127.0.0.1:8080"
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
 admin_listen_addr = "127.0.0.1:8081"
 admin_token_sha256 = "deadbeef"
 biscuit_root_public_key = "abc"
@@ -44,7 +45,8 @@ fn doctor_fail_closed_false_fails() {
     fs::create_dir_all(&dir).unwrap();
     let config = write_config(
         &dir,
-        r#"gateway_addr = "127.0.0.1:8080"
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
 admin_token_sha256 = "deadbeef"
 fail_closed = false
 "#,
@@ -62,7 +64,8 @@ fn doctor_no_admin_token_fails() {
     fs::create_dir_all(&dir).unwrap();
     let config = write_config(
         &dir,
-        r#"gateway_addr = "127.0.0.1:8080"
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
 fail_closed = true
 require_token_scope_for_action = true
 "#,
@@ -80,7 +83,8 @@ fn doctor_non_loopback_fails() {
     fs::create_dir_all(&dir).unwrap();
     let config = write_config(
         &dir,
-        r#"gateway_addr = "0.0.0.0:8080"
+        r#"[gateway]
+listen_addr = "0.0.0.0:8080"
 admin_token_sha256 = "deadbeef"
 fail_closed = true
 require_token_scope_for_action = true
@@ -99,7 +103,8 @@ fn doctor_dry_run_true_fails() {
     fs::create_dir_all(&dir).unwrap();
     let config = write_config(
         &dir,
-        r#"gateway_addr = "127.0.0.1:8080"
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
 admin_token_sha256 = "deadbeef"
 fail_closed = true
 require_token_scope_for_action = true

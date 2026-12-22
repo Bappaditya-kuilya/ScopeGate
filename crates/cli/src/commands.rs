@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use scopegate_core::config_schema::{FileConfig, GatewaySection};
 use scopegate_core::token::{
     biscuit_adapter::BiscuitTokenEngine, Attenuation, Budget, Expiry, RevocationId, Scope,
     TaskToken, VerificationContext,
@@ -55,18 +56,22 @@ pub fn init(config: &str, key_path: &str) -> Result<(), String> {
     let admin_token: String = (0..32).map(|_| format!("{:02x}", rand_byte())).collect();
     let admin_sha = hex::encode(sha2::Sha256::digest(admin_token.as_bytes()).as_slice());
 
-    let toml = format!(
-        r#"gateway_addr = "127.0.0.1:8080"
-admin_listen_addr = "127.0.0.1:8081"
-admin_token_sha256 = "{admin_sha}"
-biscuit_root_public_key = "{pub_hex}"
-store_backend = "sqlite_wal"
-database_url = "sqlite://./.scopegate/scopegate.db"
-fail_closed = true
-require_token_scope_for_action = true
-audit_algorithm = "sha256"
-"#
-    );
+    let file_config = FileConfig {
+        gateway: GatewaySection {
+            listen_addr: Some("127.0.0.1:8080".to_string()),
+            admin_listen_addr: Some("127.0.0.1:8081".to_string()),
+            admin_token_sha256: Some(admin_sha),
+            biscuit_root_public_key: Some(pub_hex),
+            store_backend: Some("sqlite_wal".to_string()),
+            database_url: Some("sqlite://./.scopegate/scopegate.db".to_string()),
+            fail_closed: Some(true),
+            require_token_scope_for_action: Some(true),
+            audit_algorithm: Some("sha256".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let toml = toml::to_string(&file_config).map_err(|e| format!("serialize config: {e}"))?;
     fs::write(config, &toml).map_err(|e| format!("cannot write {config}: {e}"))?;
 
     println!("init: wrote {config}");
@@ -267,64 +272,64 @@ pub fn policy(client: &Client) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate config and fail nonzero on unsafe settings (doctor gate).
+fn is_loopback_addr(addr: &str) -> bool {
+    addr.starts_with("127.0.0.1") || addr.starts_with("localhost") || addr.starts_with("[::1]")
+}
+
+/// Validate config using the gateway's own schema and fail nonzero on unsafe settings.
 pub fn doctor(config: &str) -> Result<(), String> {
     let contents = fs::read_to_string(config).map_err(|e| format!("cannot read {config}: {e}"))?;
+    let parsed: FileConfig =
+        toml::from_str(&contents).map_err(|e| format!("invalid config {config}: {e}"))?;
+    let gateway = parsed.gateway;
 
     let mut problems: Vec<String> = Vec::new();
 
-    let has = |key: &str| contents.lines().any(|l| l.trim_start().starts_with(key));
-    let val = |key: &str| -> Option<String> {
-        contents
-            .lines()
-            .find(|l| l.trim_start().starts_with(key))
-            .and_then(|l| l.split_once('='))
-            .map(|(_, v)| v.trim().trim_matches('"').to_string())
-    };
-
     // fail_closed must be true (or unset defaults true).
-    if val("fail_closed").as_deref() == Some("false") {
+    if gateway.fail_closed == Some(false) {
         problems.push("fail_closed=false: gateway will not deny on errors".to_string());
     }
     // dry_run must not be true in production.
-    if val("dry_run").as_deref() == Some("true") {
+    if gateway.dry_run == Some(true) {
         problems.push("dry_run=true: denials are only logged, not enforced".to_string());
     }
     // require_token_scope_for_action must be true.
-    if val("require_token_scope_for_action").as_deref() == Some("false") {
+    if gateway.require_token_scope_for_action == Some(false) {
         problems.push(
             "require_token_scope_for_action=false: tokens not required for calls".to_string(),
         );
     }
-    // Admin token must be configured.
-    if !has("admin_token_sha256") || val("admin_token_sha256").as_deref() == Some("") {
+    // Admin token must be configured via file or env.
+    let admin_token_set = gateway
+        .admin_token_sha256
+        .as_deref()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        || std::env::var("SCOPEGATE_ADMIN_TOKEN")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+    if !admin_token_set {
         problems
             .push("admin_token_sha256 not set: /v1/* admin plane is unauthenticated".to_string());
     }
     // Bind address must be loopback.
-    if let Some(addr) = val("gateway_addr") {
-        if !addr.starts_with("127.0.0.1")
-            && !addr.starts_with("localhost")
-            && !addr.starts_with("[::1]")
-        {
+    if let Some(addr) = gateway.listen_addr.as_deref() {
+        if !is_loopback_addr(addr) {
             problems.push(format!(
-                "gateway_addr={addr}: not loopback; admin API may be reachable on network"
+                "listen_addr={addr}: not loopback; admin API may be reachable on network"
             ));
         }
     }
     // Admin listen addr must be loopback.
-    if let Some(addr) = val("admin_listen_addr") {
-        if !addr.starts_with("127.0.0.1")
-            && !addr.starts_with("localhost")
-            && !addr.starts_with("[::1]")
-        {
+    if let Some(addr) = gateway.admin_listen_addr.as_deref() {
+        if !is_loopback_addr(addr) {
             problems.push(format!(
                 "admin_listen_addr={addr}: not loopback; admin API may be reachable on network"
             ));
         }
     }
     // Audit algorithm should be sha256.
-    if val("audit_algorithm").as_deref() == Some("fnv") {
+    if gateway.audit_algorithm.as_deref() == Some("fnv") {
         problems.push("audit_algorithm=fnv: non-cryptographic hash chain".to_string());
     }
 

@@ -1,10 +1,10 @@
 //! Configuration loading from `scopegate.toml`/env with fail-closed defaults.
 
 use mcp_pool::{UpstreamConfig, UpstreamServerConfig};
+use scopegate_core::config_schema::{FileConfig, McpUpstreamSection};
 use scopegate_core::policy::{PolicyDecision, Rule};
 use scopegate_core::rate_limit::Limits;
 use scopegate_core::taint::EgressPolicy;
-use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// MCP runtime mode for gateway binary.
@@ -253,94 +253,6 @@ impl GatewayConfig {
     pub fn is_postgres_selected(&self) -> bool {
         matches!(self.store_selection, StoreSelection::Postgres)
     }
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct FileConfig {
-    #[serde(default)]
-    gateway: GatewaySection,
-    #[serde(default)]
-    broker: BrokerSection,
-    #[serde(default)]
-    rule: Vec<RuleSection>,
-    #[serde(default)]
-    mcp: McpSection,
-    #[serde(default, rename = "mcp_upstream")]
-    mcp_upstreams: Vec<McpUpstreamSection>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct GatewaySection {
-    fail_closed: Option<bool>,
-    require_token_scope_for_action: Option<bool>,
-    egress_policy: Option<String>,
-    revoked_token_ids: Option<Vec<String>>,
-    listen_addr: Option<String>,
-    store_backend: Option<String>,
-    database_url: Option<String>,
-    store_database_url: Option<String>,
-    redis_url: Option<String>,
-    persist_audit_events: Option<bool>,
-    sync_revocations_from_store: Option<bool>,
-    use_approval_store: Option<bool>,
-    enable_rate_limit_state: Option<bool>,
-    persist_rate_limit_state: Option<bool>,
-    enable_broker_injection: Option<bool>,
-    rate_limit_per_token_call_limit: Option<u32>,
-    rate_limit_per_token_budget: Option<u64>,
-    dry_run: Option<bool>,
-    health_poll_interval_secs: Option<u64>,
-    approval_poll_interval_secs: Option<u64>,
-    biscuit_root_public_key: Option<String>,
-    biscuit_root_public_key_kid: Option<String>,
-    cedar_policy: Option<String>,
-    cedar_policy_path: Option<String>,
-    audit_algorithm: Option<String>,
-    metrics_enabled: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct BrokerSection {
-    env_prefix: Option<String>,
-    file_dir: Option<String>,
-    vault_url: Option<String>,
-    vault_field: Option<String>,
-    vault_timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-struct RuleSection {
-    principal: String,
-    action: String,
-    resource: String,
-    #[serde(default)]
-    decision: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct McpSection {
-    mode: Option<String>,
-    default_upstream: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-struct McpUpstreamSection {
-    id: String,
-    #[serde(default)]
-    transport: Option<String>,
-    endpoint: Option<String>,
-    url: Option<String>,
-    program: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    cwd: Option<String>,
-    auth_profile: Option<String>,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-    #[serde(default)]
-    headers: BTreeMap<String, String>,
-    max_leases: Option<usize>,
-    max_retries: Option<u32>,
 }
 
 fn parse_decision(s: &str) -> PolicyDecision {
@@ -719,15 +631,18 @@ fn infer_store_selection_from_url(url: &str) -> StoreSelection {
     }
 }
 
-/// Parse config from TOML content. Invalid/unknown values fail closed toward defaults.
-pub fn parse_gateway_config(source: &str) -> GatewayConfig {
-    parse_gateway_config_inner(source).0
+/// Parse config from TOML content strictly. Unknown keys and invalid TOML are errors.
+pub fn parse_gateway_config_strict(source: &str) -> Result<GatewayConfig, String> {
+    let parsed: FileConfig = toml::from_str(source).map_err(|e| format!("invalid config: {e}"))?;
+    Ok(build_gateway_config(parsed).0)
 }
 
-fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHooks) {
-    let Ok(parsed) = toml::from_str::<FileConfig>(source) else {
-        return (GatewayConfig::default(), ExplicitRuntimeHooks::default());
-    };
+/// Parse config from TOML content. Invalid/unknown values fail closed toward defaults.
+pub fn parse_gateway_config(source: &str) -> GatewayConfig {
+    parse_gateway_config_strict(source).unwrap_or_default()
+}
+
+fn build_gateway_config(parsed: FileConfig) -> (GatewayConfig, ExplicitRuntimeHooks) {
     let mut cfg = GatewayConfig::default();
     let backend_specified = parsed.gateway.store_backend.is_some();
     let explicit_hooks = ExplicitRuntimeHooks {
@@ -749,6 +664,16 @@ fn parse_gateway_config_inner(source: &str) -> (GatewayConfig, ExplicitRuntimeHo
     }
     if let Some(v) = parsed.gateway.listen_addr {
         cfg.listen_addr = Some(v);
+    }
+    if let Some(v) = parsed.gateway.admin_listen_addr {
+        if !v.trim().is_empty() {
+            cfg.admin_listen_addr = Some(v);
+        }
+    }
+    if let Some(v) = parsed.gateway.admin_token_sha256 {
+        if !v.trim().is_empty() {
+            cfg.admin_token_sha256 = Some(v.trim().to_string());
+        }
     }
     if let Some(v) = parsed.gateway.store_backend {
         cfg.set_store_selection(parse_store_selection(&v), None);
@@ -889,14 +814,21 @@ pub fn load_gateway_config_from_env() -> GatewayConfig {
     apply_env(GatewayConfig::default(), ExplicitRuntimeHooks::default())
 }
 
-/// Load config from file path; missing/unreadable/invalid => fail-closed defaults.
-pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> GatewayConfig {
+/// Load config from file path. A missing file falls back to env/defaults;
+/// an existing file with invalid TOML or unknown keys is a startup error.
+pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayConfig, String> {
     let path = path.as_ref();
-    let Ok(text) = fs::read_to_string(path) else {
-        return load_gateway_config_from_env();
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(load_gateway_config_from_env());
+        }
+        Err(e) => return Err(format!("cannot read config {}: {e}", path.display())),
     };
-    let (cfg, explicit_hooks) = parse_gateway_config_inner(&text);
-    apply_env(cfg, explicit_hooks)
+    let parsed: FileConfig =
+        toml::from_str(&text).map_err(|e| format!("invalid config {}: {e}", path.display()))?;
+    let (cfg, explicit_hooks) = build_gateway_config(parsed);
+    Ok(apply_env(cfg, explicit_hooks))
 }
 
 /// Compatibility placeholders (used by existing callers).
@@ -907,7 +839,7 @@ pub fn load_gateway_config_from_env_placeholder() -> GatewayConfig {
     load_gateway_config_from_env()
 }
 pub fn load_gateway_config_from_path_placeholder(path: &str) -> GatewayConfig {
-    load_gateway_config_from_path(path)
+    load_gateway_config_from_path(path).unwrap_or_default()
 }
 
 /// Returns the selected audit hasher based on the config's audit_algorithm.
