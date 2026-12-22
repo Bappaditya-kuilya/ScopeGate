@@ -17,9 +17,7 @@ fn read(path: &str) -> String {
 fn security_policy_has_real_private_reporting_channel() {
     let security = read("SECURITY.md");
     assert!(
-        security.contains(
-            "https://github.com/Bappaditya-kuilya/ScopeGate/security/advisories/new"
-        ),
+        security.contains("https://github.com/Bappaditya-kuilya/ScopeGate/security/advisories/new"),
         "SECURITY.md must link the repo's private vulnerability reporting form"
     );
     assert!(
@@ -48,8 +46,7 @@ fn templates_and_codeowners_route_security_reports_privately() {
     assert!(
         owners.lines().any(|line| {
             let line = line.trim();
-            line.starts_with("SECURITY.md")
-                && line.contains("@Bappaditya-kuilya")
+            line.starts_with("SECURITY.md") && line.contains("@Bappaditya-kuilya")
         }),
         "CODEOWNERS must cover SECURITY.md"
     );
