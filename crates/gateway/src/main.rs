@@ -251,7 +251,13 @@ async fn async_main() -> anyhow::Result<()> {
         let mut app = AppState::fail_closed().with_store(store);
         let listen_addr = cfg.listen_addr.clone();
         let admin_listen_addr = cfg.admin_listen_addr.clone();
+        let max_concurrent_requests = cfg.max_concurrent_requests;
         app.config = cfg;
+        // Concurrency cap across both listeners; None means unlimited.
+        if let Some(max_concurrent) = max_concurrent_requests {
+            app = app
+                .with_concurrency_semaphore(Arc::new(tokio::sync::Semaphore::new(max_concurrent)));
+        }
         app.configure_mcp_runtime();
         // Fail closed when MCP upstreams are configured but runtime wiring is unavailable.
         if !app.config.mcp_upstreams.is_empty() && !app.has_mcp_runtime().await {

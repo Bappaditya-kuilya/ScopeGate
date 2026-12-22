@@ -170,6 +170,12 @@ pub struct GatewayConfig {
     /// memory only for the process lifetime; never written to the audit log or
     /// logged. Required when `audit_algorithm = "hmac-sha256"`.
     pub audit_key: Option<Vec<u8>>,
+    /// Per-request deadline in seconds; defaults to 30s when not configured.
+    pub request_timeout_secs: u64,
+    /// Maximum request body size in bytes; defaults to 1 MiB.
+    pub max_body_bytes: usize,
+    /// Maximum concurrent in-flight requests; `None` means unlimited.
+    pub max_concurrent_requests: Option<usize>,
     /// SHA-256 hex digest of the admin bearer token required for all `/v1/*` admin API calls.
     /// Set via `SCOPEGATE_ADMIN_TOKEN` env var. When `None`, all `/v1/*` admin routes fail closed
     /// with 503 unless bound to loopback only (startup guard). Never stored plaintext.
@@ -212,6 +218,9 @@ impl Default for GatewayConfig {
             cedar_policy_path: None,
             audit_algorithm: Some("sha256".to_string()),
             audit_key: None,
+            request_timeout_secs: 30,
+            max_body_bytes: 1_048_576,
+            max_concurrent_requests: None,
             admin_token_sha256: None,
             admin_credentials: Vec::new(),
             broker: BrokerConfig::default(),
@@ -591,6 +600,31 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             }
         }
     }
+    if let Ok(v) = std::env::var("GATEWAY_REQUEST_TIMEOUT_SECS") {
+        if !v.trim().is_empty() {
+            if let Ok(n) = v.trim().parse::<u64>() {
+                if n > 0 {
+                    cfg.request_timeout_secs = n;
+                }
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_MAX_BODY_BYTES") {
+        if !v.trim().is_empty() {
+            if let Ok(n) = v.trim().parse::<usize>() {
+                if n > 0 {
+                    cfg.max_body_bytes = n;
+                }
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("GATEWAY_MAX_CONCURRENT_REQUESTS") {
+        if !v.trim().is_empty() {
+            if let Ok(n) = v.trim().parse::<usize>() {
+                cfg.max_concurrent_requests = Some(n);
+            }
+        }
+    }
     // Admin bearer token for /v1/* admin API. SHA-256 digest is stored; raw token never touches disk.
     if let Ok(v) = std::env::var("SCOPEGATE_ADMIN_TOKEN") {
         if !v.trim().is_empty() {
@@ -684,6 +718,7 @@ pub fn parse_gateway_config_strict(source: &str) -> Result<GatewayConfig, String
     let (cfg, _) = build_gateway_config(parsed)?;
     validate_admin_credentials(&cfg)?;
     validate_audit_config(&cfg)?;
+    validate_limits_config(&cfg)?;
     Ok(cfg)
 }
 
@@ -757,6 +792,24 @@ fn validate_audit_config(cfg: &GatewayConfig) -> Result<(), String> {
             return Err(format!(
                 "unsupported audit_algorithm {other:?}; expected sha256, fnv1a64, or hmac-sha256"
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate request timeout, body size, and concurrency limits.
+/// Values are coerced to positive/nonzero at parse time; here we only enforce
+/// that configured values are nonzero.
+fn validate_limits_config(cfg: &GatewayConfig) -> Result<(), String> {
+    if cfg.request_timeout_secs == 0 {
+        return Err("request_timeout_secs must be greater than 0".to_string());
+    }
+    if cfg.max_body_bytes == 0 {
+        return Err("max_body_bytes must be greater than 0".to_string());
+    }
+    if let Some(n) = cfg.max_concurrent_requests {
+        if n == 0 {
+            return Err("max_concurrent_requests must be greater than 0".to_string());
         }
     }
     Ok(())
@@ -907,6 +960,19 @@ fn build_gateway_config(
             cfg.audit_algorithm = Some(v.trim().to_lowercase());
         }
     }
+    if let Some(v) = parsed.gateway.request_timeout_secs {
+        if v > 0 {
+            cfg.request_timeout_secs = v;
+        }
+    }
+    if let Some(v) = parsed.gateway.max_body_bytes {
+        if v > 0 {
+            cfg.max_body_bytes = v;
+        }
+    }
+    if let Some(v) = parsed.gateway.max_concurrent_requests {
+        cfg.max_concurrent_requests = Some(v);
+    }
     if let Some(v) = parsed.gateway.metrics_enabled {
         cfg.metrics_enabled = v;
     }
@@ -985,6 +1051,7 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     validate_cedar_config(&cfg)?;
     validate_admin_credentials(&cfg)?;
     validate_audit_config(&cfg)?;
+    validate_limits_config(&cfg)?;
     Ok(cfg)
 }
 
