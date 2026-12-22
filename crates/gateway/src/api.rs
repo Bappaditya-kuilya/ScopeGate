@@ -2082,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_resolve_is_idempotent_for_same_decision() {
+    fn approval_reapprove_is_rejected() {
         rt().block_on(async {
             let st = state_with_store();
             let _ = handle_v1_approvals(
@@ -2122,10 +2122,11 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(second.status, HttpStatus::Ok);
-            let body = second.body.unwrap();
-            assert_eq!(body.status, "approved");
-            assert_eq!(body.task_id.as_deref(), Some("task-x"));
+            assert_eq!(second.status, HttpStatus::Conflict);
+            assert!(second.fail_closed);
+            let rec = handle_v1_approval_get(&st, "a-idem").await.body.unwrap();
+            assert_eq!(rec.status, store::ApprovalStatus::Approved);
+            assert_eq!(rec.resolver.as_deref(), Some("admin"));
         });
     }
 

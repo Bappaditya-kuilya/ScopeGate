@@ -994,6 +994,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_resolver_identity_is_authenticated_credential_label() {
+        use sha2::{Digest, Sha256};
+        fn hash(t: &str) -> String {
+            format!("{:x}", Sha256::digest(t.as_bytes()))
+        }
+        let alice_token = "alice-admin-token";
+        let bob_token = "bob-admin-token";
+        let toml = format!(
+            r#"
+[gateway]
+fail_closed = true
+[[gateway.admin_credentials]]
+label = "alice"
+token_sha256 = "{}"
+[[gateway.admin_credentials]]
+label = "bob"
+token_sha256 = "{}"
+"#,
+            hash(alice_token),
+            hash(bob_token)
+        );
+        let cfg = crate::config::parse_gateway_config_strict(&toml)
+            .expect("labeled admin credentials should parse");
+        let store = Arc::new(store::InMemoryStore::default()) as Arc<dyn store::Store>;
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config = cfg;
+        let app = router(Arc::new(state));
+
+        let create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals")
+                    .header("authorization", format!("Bearer {bob_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "a-auth",
+                            "action": "create",
+                            "principal": "requester",
+                            "tool": "act",
+                            "resource": "task-auth",
+                            "args_hash": "hash-auth",
+                            "now": 1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::OK);
+
+        // Body principal is untrusted; resolver must be Alice's credential label.
+        let resolve = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-auth/resolve")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "spoofed", "now": 2}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolve.status(), StatusCode::OK);
+        let rec = store.get_approval("a-auth").await.unwrap().unwrap();
+        assert_eq!(rec.status, store::ApprovalStatus::Approved);
+        assert_eq!(
+            rec.resolver.as_deref(),
+            Some("alice"),
+            "resolver must come from authenticated credential label"
+        );
+
+        // Terminal approvals reject a second decision with 409.
+        let again = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-auth/resolve")
+                    .header("authorization", format!("Bearer {bob_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "alice", "now": 3}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let rec_after = store.get_approval("a-auth").await.unwrap().unwrap();
+        assert_eq!(rec_after.resolver.as_deref(), Some("alice"));
+
+        // Four-eyes uses the authenticated identity, not the body principal.
+        let create_self = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "a-self",
+                            "action": "create",
+                            "principal": "alice",
+                            "tool": "act",
+                            "resource": "task-self",
+                            "args_hash": "hash-self",
+                            "now": 1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_self.status(), StatusCode::OK);
+        let self_resolve = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-self/resolve")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "bob", "now": 2}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(self_resolve.status(), StatusCode::FORBIDDEN);
+        let self_rec = store.get_approval("a-self").await.unwrap().unwrap();
+        assert_eq!(self_rec.status, store::ApprovalStatus::Pending);
+    }
+
+    #[tokio::test]
     async fn v1_route_without_configured_token_is_503() {
         let app = router(app_state_without_token());
         let res = app.oneshot(admin_auth("/v1/audit/verify")).await.unwrap();
