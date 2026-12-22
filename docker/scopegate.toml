@@ -15,7 +15,7 @@ store_backend = "sqlite_wal"
 store_database_url = "sqlite:///data/scopegate.db?mode=rwc"
 persist_audit_events = true
 audit_algorithm = "sha256"
-sync_revocations_from_store = false
+sync_revocations_from_store = true
 use_approval_store = true
 enable_rate_limit_state = true
 

@@ -17,7 +17,8 @@ use scopegate_core::token::{
 
 use hex;
 use store::{
-    AuditEvent, AuditQuery, PolicyRecord, RevocationRecord, StoreError, TaskQuery, TaskRecord,
+    AuditEvent, AuditQuery, PolicyRecord, RevocationQuery, RevocationRecord, StoreError, TaskQuery,
+    TaskRecord,
 };
 
 /// Route table.
@@ -734,7 +735,9 @@ pub async fn handle_v1_task_revoke(
     }
     let existing = match store.get_task(id).await {
         Ok(Some(t)) => t,
-        Ok(None) => return ApiResponse::fail(HttpStatus::NotFound, "task not found"),
+        Ok(None) => {
+            return record_offline_token_revocation(state, store.as_ref(), id, req).await;
+        }
         Err(e) => return map_store_err(e),
     };
     if existing.revoked {
@@ -810,6 +813,104 @@ pub async fn handle_v1_task_revoke(
     }
 
     ApiResponse::ok(task)
+}
+
+/// Revoke an offline-issued token by its revocation id. Offline tokens are not
+/// rows in `tasks`, so the revocation record is keyed by `target_kind = "token"`
+/// and the gateway's store-backed revocation sync rejects the token on later calls.
+async fn record_offline_token_revocation(
+    state: &AppState,
+    store: &dyn store::Store,
+    id: &str,
+    req: TaskRevokeRequest,
+) -> ApiResponse<TaskRecord> {
+    let existing = match store
+        .list_revocations(RevocationQuery {
+            target_kind: Some("token".to_string()),
+            target_id: Some(id.to_string()),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(recs) => recs.into_iter().next(),
+        Err(e) => return map_store_err(e),
+    };
+    if let Some(rec) = existing {
+        return ApiResponse::ok(TaskRecord {
+            id: id.to_string(),
+            token_id: id.to_string(),
+            revoked: true,
+            revocation_reason: rec.reason,
+            ..Default::default()
+        });
+    }
+
+    let reason = req.reason.clone();
+    let rec = RevocationRecord {
+        id: req
+            .revocation_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        target_kind: "token".to_string(),
+        target_id: id.to_string(),
+        reason: reason.clone(),
+        revoked_at: req.now.unwrap_or_else(now_unix).to_string(),
+        revoked_by: req.revoked_by.clone(),
+    };
+    let revoked_at_ts = rec.revoked_at.clone();
+    let revocation_id_for_audit = rec.id.clone();
+    let revoked_by_for_audit = rec.revoked_by.clone().unwrap_or_default();
+    if let Err(e) = store.record_revocation(rec).await {
+        return map_store_err(e);
+    }
+
+    let hasher = audit_hasher(&state.config);
+    let audit = AuditEvent {
+        seq: 0,
+        ts: revoked_at_ts,
+        task_id: Some(id.to_string()),
+        tool: Some("token.revoke".to_string()),
+        decision: "revoked".to_string(),
+        reason: reason.clone(),
+        args_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!(
+                "revocation_id={};revoked_by={}",
+                revocation_id_for_audit, revoked_by_for_audit
+            ),
+        )),
+        result_digest: Some(digest_with(
+            hasher.as_ref(),
+            &format!("revoked=true;token_id={id}"),
+        )),
+        prev_hash: None,
+        hash: None,
+    };
+    match store.append_audit_event(audit).await {
+        Ok(_) => {
+            state
+                .metrics
+                .audit_appends
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Err(e) => {
+            state
+                .metrics
+                .audit_append_failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if state.config.fail_closed {
+                return ApiResponse::unavailable(format!("audit append failed (fail-closed): {e}"));
+            }
+        }
+    }
+
+    ApiResponse::ok(TaskRecord {
+        id: id.to_string(),
+        token_id: id.to_string(),
+        revoked: true,
+        revocation_reason: reason,
+        ..Default::default()
+    })
 }
 
 fn attenuation_error(e: TokenError) -> (HttpStatus, String) {
@@ -1851,6 +1952,18 @@ mod tests {
             assert!(
                 effective.iter().any(|id| id == "agent-1-offline"),
                 "offline token revocation must reach the gateway check: {effective:?}"
+            );
+            let token = TaskToken::new(
+                RevocationId::new("agent-1-offline"),
+                vec![Scope::new("tools/call")],
+                Budget::limited(5),
+                None,
+            );
+            let refs: Vec<&str> = effective.iter().map(String::as_str).collect();
+            assert_eq!(
+                token.validate(1_700_000_000, &refs),
+                Err(TokenError::Revoked),
+                "revoked offline token must be rejected"
             );
 
             let audit = handle_v1_audit(

@@ -24,7 +24,7 @@ store_database_url = "sqlite://./.scopegate/scopegate.db"
 
 # Runtime hooks (keep conservative defaults unless explicitly needed).
 persist_audit_events = false
-sync_revocations_from_store = false
+sync_revocations_from_store = true
 use_approval_store = false
 enable_rate_limit_state = true
 # rate_limit_per_token_call_limit = 0
