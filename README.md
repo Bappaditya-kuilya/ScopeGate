@@ -2,7 +2,9 @@
 
 Least-privilege MCP gateway for AI agents (Rust workspace). **Preview core merged to `main`; not production-ready and no security/release sign-off.**
 
-ScopeGate sits between AI agents and upstream MCP tools. It verifies signed Biscuit task tokens (when configured), evaluates typed permit/forbid policy rules from config or the active store policy, runs taint checks, enforces approvals, injects/redacts secrets through a credential broker, and appends hash-chained audit entries before returning results.
+ScopeGate sits between AI agents and upstream MCP tools. It verifies signed Biscuit task tokens (when configured), evaluates typed permit/forbid policy rules from config or the active store policy, runs taint checks, enforces four-eyes approvals, injects/redacts secrets at the transport edge through a credential broker, and appends hash-chained audit entries before returning results.
+
+Tokens are issued offline via `scopegatectl token issue` (the gateway holds the root **public** key only, never the private key). The default audit chain is SHA-256 hash-chained (tamper-evidence only); an HMAC keyed variant is available via config.
 
 > **Status:** Preview. See `SECURITY.md` — do not treat this repository as production-hardened or security-audited. Enforcement, durable audit, and S2/HA are incomplete.
 
@@ -77,15 +79,16 @@ Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing unt
 
 ## What's in the box
 
-- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`)
-- `crates/core` — Biscuit tokens, typed policy rules, taint, audit, rate-limit primitives
+- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`); agent plane on `:8080`, admin plane on `:8081` (loopback default)
+- `crates/core` — Biscuit tokens, typed policy rules, taint, audit, rate-limit primitives; Cedar policy engine adapter (compiled when `cedar_policy` config is set)
 - `crates/broker` — credential broker (upstream secrets injected at call time, never exposed to the agent)
-- `crates/store` — SQLite WAL (default), Postgres, in-memory store adapters
+- `crates/store` — SQLite WAL (default), Postgres, in-memory store adapters; migration 005 adds durable approval four-eyes fields
 - `crates/mcp-pool` / `crates/mcp-front` — MCP client pool and dispatch front
-- `crates/cli` — `scopegatectl` operator CLI with one-shot commands and ratatui TUI
-- `dashboard/` — Vite + React + TypeScript dashboard (timeline, approvals, tasks, policies)
+- `crates/cli` — `scopegatectl` operator CLI: `status`, `tui`, `tasks`, `approvals`, `audit`, `policies`, `init`, `doctor`, `demo`, `token issue/attenuate/revoke/inspect`
+- `dashboard/` — Vite + React + TypeScript dashboard (timeline, approvals, tasks, policies); static preview, CSP headers
 - `sdk/python` / `sdk/ts` — preview HTTP/MCP clients
-- `docker/` — distroless gateway image, nginx-unprivileged dashboard image, production Compose
+- `docker/` — distroless gateway image, nginx-unprivileged dashboard image, production Compose (gateway host port bound to `127.0.0.1` only)
+- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy) run via `scripts/fuzz_smoke.sh`
 
 ## Local checks
 
