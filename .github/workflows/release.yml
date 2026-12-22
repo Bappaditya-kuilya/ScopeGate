@@ -45,7 +45,7 @@ jobs:
           fi
 
       - name: Build release artifacts
-        run: scripts/build_release.sh "$TAG" --allow-dirty
+        run: bash scripts/build_release.sh "$TAG" --allow-dirty
 
       - name: Verify manifest + checksums
         run: |
