@@ -1123,6 +1123,28 @@ database_url = "sqlite://./.scopegate/s1.db"
     }
 
     #[test]
+    fn admin_token_hash_loaded_from_file() {
+        let hash = "a".repeat(64);
+        let toml = format!("[gateway]\nadmin_token_sha256 = \"{hash}\"\n");
+        let cfg = parse_gateway_config_strict(&toml).unwrap();
+        assert_eq!(cfg.admin_token_sha256.as_deref(), Some(hash.as_str()));
+    }
+
+    #[test]
+    fn env_overrides_file_token() {
+        use sha2::Digest;
+        let file_hash = "b".repeat(64);
+        let toml = format!("[gateway]\nadmin_token_sha256 = \"{file_hash}\"\n");
+        let parsed: FileConfig = toml::from_str(&toml).unwrap();
+        let (cfg, hooks) = build_gateway_config(parsed);
+        std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "env-secret");
+        let cfg = apply_env(cfg, hooks);
+        std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
+        let expected = hex::encode(sha2::Sha256::digest(b"env-secret"));
+        assert_eq!(cfg.admin_token_sha256.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
     fn parse_biscuit_public_key_accepts_hex_and_base64() {
         use base64::engine::general_purpose::STANDARD;
         use base64::Engine as _;
