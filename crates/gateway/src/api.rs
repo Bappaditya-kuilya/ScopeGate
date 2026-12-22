@@ -1786,10 +1786,82 @@ mod tests {
             assert_eq!(missing.status, HttpStatus::NotFound);
             assert!(missing.fail_closed);
 
-            let missing_revoke =
-                handle_v1_task_revoke(&st, "nope", TaskRevokeRequest::default()).await;
-            assert_eq!(missing_revoke.status, HttpStatus::NotFound);
-            assert!(missing_revoke.fail_closed);
+            let offline = handle_v1_task_revoke(
+                &st,
+                "offline-token-1",
+                TaskRevokeRequest {
+                    reason: Some("offline compromise".into()),
+                    revoked_by: Some("admin".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(offline.status, HttpStatus::Ok);
+            let rec = offline.body.unwrap();
+            assert!(rec.revoked);
+            assert_eq!(rec.id, "offline-token-1");
+        });
+    }
+
+    #[test]
+    fn offline_token_revoke_persists_and_is_idempotent() {
+        rt().block_on(async {
+            let mut st = state_with_store();
+            st.config.runtime_hooks.sync_revocations_from_store = true;
+            let first = handle_v1_task_revoke(
+                &st,
+                "agent-1-offline",
+                TaskRevokeRequest {
+                    reason: Some("lost laptop".into()),
+                    revoked_by: Some("admin".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(first.status, HttpStatus::Ok);
+            let rec = first.body.unwrap();
+            assert!(rec.revoked);
+            assert_eq!(rec.id, "agent-1-offline");
+
+            let second = handle_v1_task_revoke(
+                &st,
+                "agent-1-offline",
+                TaskRevokeRequest {
+                    reason: Some("again".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(second.status, HttpStatus::Ok);
+
+            let store = st.store.as_ref().expect("store");
+            let revocations = store
+                .list_revocations(store::RevocationQuery {
+                    target_kind: Some("token".into()),
+                    target_id: Some("agent-1-offline".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(revocations.len(), 1, "idempotent token revoke");
+            assert_eq!(revocations[0].target_kind, "token");
+            assert_eq!(revocations[0].target_id, "agent-1-offline");
+
+            let effective = st.effective_revoked_token_ids().await.unwrap();
+            assert!(
+                effective.iter().any(|id| id == "agent-1-offline"),
+                "offline token revocation must reach the gateway check: {effective:?}"
+            );
+
+            let audit = handle_v1_audit(
+                &st,
+                AuditQueryRequest {
+                    task_id: Some("agent-1-offline".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert_eq!(audit.status, HttpStatus::Ok);
         });
     }
 
