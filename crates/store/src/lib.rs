@@ -142,6 +142,10 @@ pub struct AuditEvent {
     pub result_digest: Option<String>,
     pub prev_hash: Option<Vec<u8>>,
     pub hash: Option<Vec<u8>>,
+    /// Optional HMAC signature over the canonical audit entry, keyed by material
+    /// held outside the store. Present only when keyed audit is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Vec<u8>>,
 }
 
 impl AuditEvent {

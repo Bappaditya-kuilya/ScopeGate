@@ -1,8 +1,9 @@
 //! MCP endpoint dispatch: front parse/shape + pool dispatch + store-backed audit/policy/approvals.
 
 use crate::config::audit_hasher;
+use crate::lifecycle::to_store_audit_event;
 use mcp_pool::TransportSpec;
-use scopegate_core::audit::{digest, digest_with};
+use scopegate_core::audit::{digest, digest_with, AuditEntry};
 use scopegate_core::policy::{
     Action, ApprovalAnnotation, BudgetHint, CallCountHint, Context, PolicyDecision,
     PolicyEvaluation, PolicyObligation, PolicyRequest, Principal, RateLimitHint, Resource,
@@ -15,8 +16,8 @@ use scopegate_core::token::{TaskToken, VerificationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use store::{
-    ApprovalRecord, ApprovalStatus as StoreApprovalStatus, AuditEvent, TaintSnapshotQuery,
-    TaintSnapshotRecord, TaskRecord, ToolPinRecord,
+    ApprovalRecord, ApprovalStatus as StoreApprovalStatus, TaintSnapshotQuery, TaintSnapshotRecord,
+    TaskRecord, ToolPinRecord,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -288,22 +289,27 @@ async fn append_mcp_audit(
     let hasher = audit_hasher(&state.config);
     let args_digest = args_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
     let result_digest = result_digest.unwrap_or_else(|| digest_with(hasher.as_ref(), ""));
-    let ev = AuditEvent {
+    let entry = AuditEntry {
         seq: 0,
         ts: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-        task_id,
-        tool: Some(tool.to_string()),
+            .as_secs(),
+        task_id: task_id.unwrap_or_default(),
+        tool: tool.to_string(),
         decision: decision.to_string(),
-        reason,
-        args_digest: Some(args_digest),
-        result_digest: Some(result_digest),
-        prev_hash: None,
-        hash: None,
+        reason: reason.unwrap_or_default(),
+        args_digest,
+        result_digest,
+        prev_hash: "".to_string(),
+        hash: "".to_string(),
+        signature: None,
+        metadata: Vec::new(),
     };
+    // Seal (chain + key-sign) against the durable store head before persisting.
+    let mut entries = vec![entry];
+    state.seal_audit_entries(&mut entries).await?;
+    let ev = to_store_audit_event(&entries[0], true);
     match store.append_audit_event(ev).await {
         Ok(_) => {
             state

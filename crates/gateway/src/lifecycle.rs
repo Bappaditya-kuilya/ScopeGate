@@ -127,10 +127,26 @@ pub fn stage_result_digest(stage: &str, decision: &str, detail: &str) -> String 
 }
 
 /// Convert an in-memory lifecycle audit entry into a durable store audit event payload.
-/// Store implementations assign sequence/hash chain fields during append.
-pub fn to_store_audit_event(entry: &AuditEntry) -> StoreAuditEvent {
+///
+/// When `preserve_chain` is true (keyed audit path), the entry is already
+/// durably chained and keyed-signed by the gateway: `seq`, `prev_hash`, `hash`
+/// and `signature` are preserved so the store stores them as-is (verifying
+/// linkage only). Otherwise the store assigns sequence/hash itself
+/// (append-before-return default).
+pub fn to_store_audit_event(entry: &AuditEntry, preserve_chain: bool) -> StoreAuditEvent {
+    let prev_hash = if preserve_chain && !entry.prev_hash.is_empty() && entry.prev_hash != "genesis"
+    {
+        hex::decode(&entry.prev_hash).ok()
+    } else {
+        None
+    };
+    let hash = if preserve_chain && !entry.hash.is_empty() {
+        hex::decode(&entry.hash).ok()
+    } else {
+        None
+    };
     StoreAuditEvent {
-        seq: 0,
+        seq: if preserve_chain { entry.seq as i64 } else { 0 },
         ts: entry.ts.to_string(),
         task_id: (!entry.task_id.is_empty()).then(|| entry.task_id.clone()),
         tool: (!entry.tool.is_empty()).then(|| entry.tool.clone()),
@@ -138,8 +154,9 @@ pub fn to_store_audit_event(entry: &AuditEntry) -> StoreAuditEvent {
         reason: (!entry.reason.is_empty()).then(|| entry.reason.clone()),
         args_digest: (!entry.args_digest.is_empty()).then(|| entry.args_digest.clone()),
         result_digest: (!entry.result_digest.is_empty()).then(|| entry.result_digest.clone()),
-        prev_hash: None,
-        hash: None,
+        prev_hash,
+        hash,
+        signature: entry.signature.clone(),
     }
 }
 
@@ -1236,12 +1253,13 @@ mod tests {
         let mut approvals = ApprovalQueue::new();
         let (_out, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
         let first = &log[0];
-        let ev = to_store_audit_event(first);
+        let ev = to_store_audit_event(first, false);
         assert_eq!(ev.ts, first.ts.to_string());
         assert_eq!(ev.task_id.as_deref(), Some(first.task_id.as_str()));
         assert_eq!(ev.tool.as_deref(), Some(first.tool.as_str()));
         assert_eq!(ev.decision, first.decision);
         assert!(ev.seq == 0 && ev.prev_hash.is_none() && ev.hash.is_none());
+        assert!(ev.signature.is_none());
     }
 
     #[test]
@@ -1359,7 +1377,7 @@ mod tests {
             e.tool == req.action && e.decision == "allow" && e.reason.contains("approval granted")
         }));
         for e in &log {
-            let ev = to_store_audit_event(e);
+            let ev = to_store_audit_event(e, false);
             assert_eq!(ev.decision, e.decision);
             assert_eq!(ev.task_id.as_deref(), Some(e.task_id.as_str()));
             assert_eq!(ev.tool.as_deref(), Some(e.tool.as_str()));
@@ -1443,7 +1461,7 @@ mod tests {
         assert!(log.iter().any(|e| {
             e.tool == req.action && e.decision == "deny" && e.reason.contains("rate limit exceeded")
         }));
-        assert!(log.iter().all(|e| to_store_audit_event(e).seq == 0));
+        assert!(log.iter().all(|e| to_store_audit_event(e, false).seq == 0));
     }
 
     #[test]

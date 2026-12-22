@@ -1,5 +1,6 @@
 //! Configuration loading from `scopegate.toml`/env with fail-closed defaults.
 
+use base64::Engine as _;
 use mcp_pool::{UpstreamConfig, UpstreamServerConfig};
 use scopegate_core::config_schema::{FileConfig, McpUpstreamSection};
 use scopegate_core::policy::{PolicyDecision, Rule};
@@ -165,6 +166,10 @@ pub struct GatewayConfig {
     /// evidence when the published anchor is kept where the chain writer cannot rewrite it.
     /// See scopegate_core::audit module docs for limits.
     pub audit_algorithm: Option<String>,
+    /// Decoded key material for keyed (HMAC-SHA256) audit signatures. Held in
+    /// memory only for the process lifetime; never written to the audit log or
+    /// logged. Required when `audit_algorithm = "hmac-sha256"`.
+    pub audit_key: Option<Vec<u8>>,
     /// SHA-256 hex digest of the admin bearer token required for all `/v1/*` admin API calls.
     /// Set via `SCOPEGATE_ADMIN_TOKEN` env var. When `None`, all `/v1/*` admin routes fail closed
     /// with 503 unless bound to loopback only (startup guard). Never stored plaintext.
@@ -206,6 +211,7 @@ impl Default for GatewayConfig {
             cedar_policy: None,
             cedar_policy_path: None,
             audit_algorithm: Some("sha256".to_string()),
+            audit_key: None,
             admin_token_sha256: None,
             admin_credentials: Vec::new(),
             broker: BrokerConfig::default(),
@@ -576,6 +582,15 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             cfg.audit_algorithm = Some(v.trim().to_lowercase());
         }
     }
+    if let Ok(v) = std::env::var("GATEWAY_AUDIT_KEY") {
+        if !v.trim().is_empty() {
+            // A malformed env key is conservatively ignored (the file-configured
+            // key, if any, is kept) rather than silently falling back to no key.
+            if let Ok(decoded) = decode_audit_key(&v) {
+                cfg.audit_key = Some(decoded);
+            }
+        }
+    }
     // Admin bearer token for /v1/* admin API. SHA-256 digest is stored; raw token never touches disk.
     if let Ok(v) = std::env::var("SCOPEGATE_ADMIN_TOKEN") {
         if !v.trim().is_empty() {
@@ -666,8 +681,9 @@ fn infer_store_selection_from_url(url: &str) -> StoreSelection {
 /// Parse config from TOML content strictly. Unknown keys and invalid TOML are errors.
 pub fn parse_gateway_config_strict(source: &str) -> Result<GatewayConfig, String> {
     let parsed: FileConfig = toml::from_str(source).map_err(|e| format!("invalid config: {e}"))?;
-    let (cfg, _) = build_gateway_config(parsed);
+    let (cfg, _) = build_gateway_config(parsed)?;
     validate_admin_credentials(&cfg)?;
+    validate_audit_config(&cfg)?;
     Ok(cfg)
 }
 
@@ -704,12 +720,69 @@ fn validate_cedar_config(cfg: &GatewayConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Decode audit key material: hex (even-length, all hex digits) or base64.
+fn decode_audit_key(raw: &str) -> Result<Vec<u8>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let is_hex =
+        trimmed.len().is_multiple_of(2) && trimmed.as_bytes().iter().all(|b| b.is_ascii_hexdigit());
+    if is_hex {
+        return hex::decode(trimmed).map_err(|e| format!("invalid hex audit_key: {e}"));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| format!("invalid base64 audit_key: {e}"))
+}
+
+/// `hmac-sha256` requires a configured audit key; unknown algorithms are rejected.
+/// Key material is held in memory only and never logged or written to the audit log.
+fn validate_audit_config(cfg: &GatewayConfig) -> Result<(), String> {
+    let algo = cfg.audit_algorithm.as_deref().unwrap_or("sha256");
+    match algo {
+        "sha256" | "fnv1a64" => {}
+        "hmac-sha256" => {
+            let Some(key) = &cfg.audit_key else {
+                return Err(
+                    "audit_algorithm = \"hmac-sha256\" requires audit_key to be configured"
+                        .to_string(),
+                );
+            };
+            if key.is_empty() {
+                return Err("audit_key must be non-empty for hmac-sha256".to_string());
+            }
+        }
+        other => {
+            return Err(format!(
+                "unsupported audit_algorithm {other:?}; expected sha256, fnv1a64, or hmac-sha256"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the keyed HMAC-SHA256 hasher plus its key when keyed audit is configured.
+/// The key is held in memory only for the process lifetime.
+pub fn audit_keyed_hasher(
+    cfg: &GatewayConfig,
+) -> Option<(scopegate_core::audit::HmacSha256Hasher, Vec<u8>)> {
+    if cfg.audit_algorithm.as_deref() == Some("hmac-sha256") {
+        let key = cfg.audit_key.clone()?;
+        Some((scopegate_core::audit::HmacSha256Hasher, key))
+    } else {
+        None
+    }
+}
+
 /// Parse config from TOML content. Invalid/unknown values fail closed toward defaults.
 pub fn parse_gateway_config(source: &str) -> GatewayConfig {
     parse_gateway_config_strict(source).unwrap_or_default()
 }
 
-fn build_gateway_config(parsed: FileConfig) -> (GatewayConfig, ExplicitRuntimeHooks) {
+fn build_gateway_config(
+    parsed: FileConfig,
+) -> Result<(GatewayConfig, ExplicitRuntimeHooks), String> {
     let mut cfg = GatewayConfig::default();
     let backend_specified = parsed.gateway.store_backend.is_some();
     let explicit_hooks = ExplicitRuntimeHooks {
@@ -824,6 +897,11 @@ fn build_gateway_config(parsed: FileConfig) -> (GatewayConfig, ExplicitRuntimeHo
             cfg.cedar_policy_path = Some(v);
         }
     }
+    if let Some(v) = parsed.gateway.audit_key {
+        if !v.trim().is_empty() {
+            cfg.audit_key = Some(decode_audit_key(&v)?);
+        }
+    }
     if let Some(v) = parsed.gateway.audit_algorithm {
         if !v.trim().is_empty() {
             cfg.audit_algorithm = Some(v.trim().to_lowercase());
@@ -882,7 +960,7 @@ fn build_gateway_config(parsed: FileConfig) -> (GatewayConfig, ExplicitRuntimeHo
     }
     // Durable sqlite/postgres selections enable live-proof hooks by default unless explicitly set.
     apply_live_proof_runtime_hook_defaults(&mut cfg, explicit_hooks);
-    (cfg, explicit_hooks)
+    Ok((cfg, explicit_hooks))
 }
 
 /// Load config from env with fail-closed defaults.
@@ -898,7 +976,7 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
         Ok(text) => {
             let parsed: FileConfig = toml::from_str(&text)
                 .map_err(|e| format!("invalid config {}: {e}", path.display()))?;
-            let (cfg, explicit_hooks) = build_gateway_config(parsed);
+            let (cfg, explicit_hooks) = build_gateway_config(parsed)?;
             apply_env(cfg, explicit_hooks)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => load_gateway_config_from_env(),
@@ -906,6 +984,7 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     };
     validate_cedar_config(&cfg)?;
     validate_admin_credentials(&cfg)?;
+    validate_audit_config(&cfg)?;
     Ok(cfg)
 }
 
@@ -925,7 +1004,7 @@ pub fn load_gateway_config_from_path_placeholder(path: &str) -> GatewayConfig {
 /// (legacy deployments) or the value is unrecognized. SHA-256 requires the `sha2` feature.
 pub fn audit_hasher(config: &GatewayConfig) -> Box<dyn scopegate_core::audit::AuditHasher> {
     match config.audit_algorithm.as_deref() {
-        Some("sha256") => scopegate_core::audit::runtime_hasher("sha256")
+        Some("sha256") | Some("hmac-sha256") => scopegate_core::audit::runtime_hasher("sha256")
             .expect("sha256 hasher requires sha2 feature"),
         _ => scopegate_core::audit::runtime_hasher("fnv1a64")
             .expect("fnv1a64 hasher always available"),
@@ -1214,7 +1293,7 @@ database_url = "sqlite://./.scopegate/s1.db"
         let file_hash = "b".repeat(64);
         let toml = format!("[gateway]\nadmin_token_sha256 = \"{file_hash}\"\n");
         let parsed: FileConfig = toml::from_str(&toml).unwrap();
-        let (cfg, hooks) = build_gateway_config(parsed);
+        let (cfg, hooks) = build_gateway_config(parsed).unwrap();
         std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "env-secret");
         let cfg = apply_env(cfg, hooks);
         std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
@@ -1235,5 +1314,74 @@ database_url = "sqlite://./.scopegate/s1.db"
         assert_eq!(from_b64, key);
         assert!(parse_biscuit_public_key("not-a-key").is_err());
         assert!(parse_biscuit_public_key("").is_err());
+    }
+
+    #[test]
+    fn audit_keyed_algorithm_requires_key() {
+        let toml = "[gateway]\naudit_algorithm = \"hmac-sha256\"\n";
+        let err = parse_gateway_config_strict(toml).unwrap_err();
+        assert!(err.contains("requires audit_key"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn audit_keyed_algorithm_rejects_empty_key() {
+        let toml = "[gateway]\naudit_algorithm = \"hmac-sha256\"\naudit_key = \"\"\n";
+        let err = parse_gateway_config_strict(toml).unwrap_err();
+        assert!(err.contains("audit_key"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn audit_keyed_algorithm_accepts_hex_and_base64_key() {
+        use base64::Engine as _;
+        let key_bytes = b"0123456789abcdef0123456789abcdef";
+        let hex_key = hex::encode(key_bytes);
+        let b64_key = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+
+        let cfg = parse_gateway_config_strict(&format!(
+            "[gateway]\naudit_algorithm = \"hmac-sha256\"\naudit_key = \"{hex_key}\"\n"
+        ))
+        .expect("hex key");
+        assert_eq!(cfg.audit_key.as_deref(), Some(key_bytes.as_slice()));
+
+        let cfg = parse_gateway_config_strict(&format!(
+            "[gateway]\naudit_algorithm = \"hmac-sha256\"\naudit_key = \"{b64_key}\"\n"
+        ))
+        .expect("base64 key");
+        assert_eq!(cfg.audit_key.as_deref(), Some(key_bytes.as_slice()));
+    }
+
+    #[test]
+    fn unknown_audit_algorithm_is_rejected() {
+        let toml = "[gateway]\naudit_algorithm = \"md5\"\n";
+        let err = parse_gateway_config_strict(toml).unwrap_err();
+        assert!(err.contains("unsupported"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn audit_keyed_hasher_returns_hasher_and_key() {
+        use scopegate_core::audit::AuditHasher as _;
+        let key = b"k".repeat(32);
+        let toml = format!(
+            "[gateway]\naudit_algorithm = \"hmac-sha256\"\naudit_key = \"{}\"\n",
+            hex::encode(&key)
+        );
+        let cfg = parse_gateway_config_strict(&toml).expect("keyed config");
+        let (hasher, k) = audit_keyed_hasher(&cfg).expect("keyed hasher present");
+        assert_eq!(hasher.algorithm(), "hmac-sha256");
+        assert_eq!(k.as_slice(), key.as_slice());
+
+        // Non-keyed algorithms return None.
+        let cfg = GatewayConfig::default();
+        assert!(audit_keyed_hasher(&cfg).is_none());
+    }
+
+    #[test]
+    fn audit_hasher_selects_sha256_for_keyed_algorithm() {
+        let cfg = parse_gateway_config_strict(
+            "[gateway]\naudit_algorithm = \"hmac-sha256\"\naudit_key = \"deadbeef\"\n",
+        )
+        .expect("keyed config");
+        let hasher = audit_hasher(&cfg);
+        assert_eq!(hasher.algorithm(), "sha256");
     }
 }

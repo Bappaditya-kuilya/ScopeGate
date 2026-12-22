@@ -12,23 +12,24 @@ use broker::{
     ApprovalQueue, ApprovalRequest, BrokerError, CredentialBroker, ResolvingCredentialBroker,
     SecretRef, SecretResolutionContext, SecretResolver,
 };
+use hex;
 use mcp_pool::{
     CallRequest, Dispatcher, ForwardRequest, ForwardResponse, McpClientSession, McpPool, PoolError,
     TransportKind, TransportSpec, UpstreamId,
 };
-use scopegate_core::audit::AuditEntry;
+use scopegate_core::audit::{sign_entry_with, AuditEntry, Sha256Hasher};
 use scopegate_core::policy::cedar_adapter::{self, CedarPolicyEngine};
 use scopegate_core::policy::DecisionCache;
 use scopegate_core::rate_limit::InMemoryRateLimitTracker;
 use serde::Serialize;
 use serde_json::Value;
 use store::{
-    ApprovalQuery, ApprovalRecord, ApprovalStatus as StoreApprovalStatus, AuditEvent,
+    ApprovalQuery, ApprovalRecord, ApprovalStatus as StoreApprovalStatus, AuditEvent, AuditQuery,
     RateLimitSnapshotRecord, RevocationQuery, Store,
 };
 use tokio::sync::{broadcast, mpsc};
 
-use crate::config::{BrokerConfig, GatewayConfig};
+use crate::config::{audit_keyed_hasher, BrokerConfig, GatewayConfig};
 use crate::lifecycle::{
     audit_persistence_denied, handle_request_with_hooks_and_log_and_policy,
     runtime_integration_denied, to_store_audit_event, GatewayOutcome, InboundRequest, Stage,
@@ -820,14 +821,57 @@ impl AppState {
     /// persist); chain integrity is verified on `GET /v1/audit/verify` and on a periodic
     /// schedule instead — the appended entries' `prev_hash` equals the head hash read
     /// under lock, which the tail-lock design already guarantees structurally.
-    pub async fn persist_audit_log(&self, log: &[AuditEntry]) -> Result<Vec<AuditEvent>, String> {
+    /// Seal (chain + key-sign) audit entries against the durable store head before
+    /// they are persisted, so signatures cover the final stored sequence/hash and
+    /// verification fails closed on any tampering. No-op when keyed audit is not
+    /// configured.
+    pub async fn seal_audit_entries(&self, entries: &mut [AuditEntry]) -> Result<(), String> {
+        let Some((hasher, key)) = audit_keyed_hasher(&self.config) else {
+            return Ok(());
+        };
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let events = store
+            .query_audit(AuditQuery::default())
+            .await
+            .map_err(|e| format!("audit seal head query: {e}"))?;
+        let mut prev_hash_hex = events
+            .last()
+            .and_then(|e| e.hash.as_deref().map(hex::encode))
+            .unwrap_or_default();
+        if prev_hash_hex.is_empty() {
+            prev_hash_hex = "genesis".to_string();
+        }
+        for (i, entry) in entries.iter_mut().enumerate() {
+            entry.prev_hash = prev_hash_hex.clone();
+            entry.seq = i as u64; // 0-based for canonical payload; store assigns 1-based seq
+            entry.hash = entry.compute_hash_with(&Sha256Hasher);
+            sign_entry_with(entry, &hasher, &key);
+            prev_hash_hex = entry.hash.clone();
+        }
+        Ok(())
+    }
+
+    pub async fn persist_audit_log(
+        &self,
+        log: &mut [AuditEntry],
+    ) -> Result<Vec<AuditEvent>, String> {
         let Some(store) = &self.store else {
             return Err("audit persistence unavailable: no store configured".into());
         };
         if log.is_empty() {
             return Ok(vec![]);
         }
-        let store_events: Vec<AuditEvent> = log.iter().map(to_store_audit_event).collect();
+        // Keyed audit: gateway pre-computes and signs the durable chain, so the
+        // store must preserve seq/prev_hash/hash/signature instead of reassigning them.
+        let preserve_chain = matches!(self.config.audit_algorithm.as_deref(), Some("hmac-sha256"))
+            && self.config.audit_key.is_some();
+        self.seal_audit_entries(log).await?;
+        let store_events: Vec<AuditEvent> = log
+            .iter()
+            .map(|e| to_store_audit_event(e, preserve_chain))
+            .collect();
         match store.append_audit_events(&store_events).await {
             Ok(persisted) => {
                 for _ in &persisted {
@@ -1695,7 +1739,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
         req: &InboundRequest,
     ) -> (GatewayOutcome, Vec<AuditEntry>) {
         let persist_required = self.config.runtime_hooks.persist_audit_events;
-        let (out, audit_log) = self.handle_with_audit_log(req);
+        let (out, mut audit_log) = self.handle_with_audit_log(req);
         if persist_required {
             if self.store.is_none() {
                 if out.allowed {
@@ -1717,7 +1761,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
                     audit_log,
                 );
             }
-            if let Err(e) = self.persist_audit_log(&audit_log).await {
+            if let Err(e) = self.persist_audit_log(&mut audit_log).await {
                 if out.allowed {
                     self.metrics
                         .requests_allowed
@@ -1904,9 +1948,9 @@ mod tests {
             "tool",
             PolicyDecision::Permit,
         )]);
-        let (out, log) = state.handle_with_audit_log(&req);
+        let (out, mut log) = state.handle_with_audit_log(&req);
         assert!(!out.allowed); // revoked by synced id
-        let persisted = state.persist_audit_log(&log).await.unwrap();
+        let persisted = state.persist_audit_log(&mut log).await.unwrap();
         assert_eq!(persisted.len(), log.len());
         assert!(state.metrics.audit_appends.load(Ordering::Relaxed) as usize >= log.len());
     }
@@ -1914,7 +1958,8 @@ mod tests {
     #[tokio::test]
     async fn persist_audit_fails_closed_without_store() {
         let state = AppState::fail_closed();
-        let err = state.persist_audit_log(&[]).await.unwrap_err();
+        let mut empty: Vec<scopegate_core::audit::AuditEntry> = vec![];
+        let err = state.persist_audit_log(&mut empty).await.unwrap_err();
         assert!(err.contains("no store configured"));
     }
 
@@ -1925,9 +1970,9 @@ mod tests {
         state.config.runtime_hooks.persist_audit_events = true;
 
         let req = base_req();
-        let (_, log) = state.handle_with_audit_log(&req);
+        let (_, mut log) = state.handle_with_audit_log(&req);
         assert!(!log.is_empty());
-        let persisted = state.persist_audit_log(&log).await.unwrap();
+        let persisted = state.persist_audit_log(&mut log).await.unwrap();
         assert_eq!(persisted.len(), log.len());
         let seqs: Vec<i64> = persisted.iter().map(|e| e.seq).collect();
         assert_eq!(seqs, (1..=log.len() as i64).collect::<Vec<_>>());
@@ -1939,8 +1984,8 @@ mod tests {
 
         // A second batch continues from the head (not restarted at 1).
         let req2 = base_req();
-        let (_, log2) = state.handle_with_audit_log(&req2);
-        let persisted2 = state.persist_audit_log(&log2).await.unwrap();
+        let (_, mut log2) = state.handle_with_audit_log(&req2);
+        let persisted2 = state.persist_audit_log(&mut log2).await.unwrap();
         let start = *seqs.last().unwrap() + 1;
         let seqs2: Vec<i64> = persisted2.iter().map(|e| e.seq).collect();
         assert_eq!(

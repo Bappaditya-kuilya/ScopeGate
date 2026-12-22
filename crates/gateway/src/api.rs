@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{audit_hasher, GatewayConfig};
+use crate::config::{audit_hasher, audit_keyed_hasher, GatewayConfig};
 use crate::lifecycle::{InboundRequest, RequestHints, Stage};
 use crate::state::{AppState, NodeMode};
 use broker::{ApprovalRequest, ApprovalStatus};
-use scopegate_core::audit::digest_with;
+use scopegate_core::audit::{digest_with, verify_keyed_chain_with, AuditEntry};
 use scopegate_core::policy::{BudgetHint, CallCountHint, RateLimitHint};
 use scopegate_core::taint::{OperationTarget, TaintLabel};
 use scopegate_core::token::biscuit_adapter::BiscuitTokenEngine;
@@ -626,6 +626,7 @@ pub async fn handle_v1_tasks(
         result_digest: Some(digest_with(hasher.as_ref(), &stage)),
         prev_hash: None,
         hash: None,
+        signature: None,
     };
     match store.append_audit_event(audit).await {
         Ok(_) => {
@@ -801,6 +802,7 @@ pub async fn handle_v1_task_revoke(
         )),
         prev_hash: None,
         hash: None,
+        signature: None,
     };
     match store.append_audit_event(audit).await {
         Ok(_) => {
@@ -893,6 +895,7 @@ async fn record_offline_token_revocation(
         )),
         prev_hash: None,
         hash: None,
+        signature: None,
     };
     match store.append_audit_event(audit).await {
         Ok(_) => {
@@ -965,6 +968,7 @@ async fn append_attenuate_audit(
         result_digest: Some(result_digest),
         prev_hash: None,
         hash: None,
+        signature: None,
     };
     match store.append_audit_event(ev).await {
         Ok(_) => {
@@ -1148,6 +1152,64 @@ pub async fn handle_v1_audit_verify(
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
+    // When keyed audit is configured, verify HMAC signatures over the canonical
+    // payload of every entry in addition to the store-side hash chain. Fails
+    // closed when any entry is missing a signature or any signature is invalid.
+    if let Some((hasher, key)) = audit_keyed_hasher(&state.config) {
+        let events = match store.query_audit(AuditQuery::default()).await {
+            Ok(e) => e,
+            Err(e) => {
+                return ApiResponse {
+                    status: HttpStatus::ServiceUnavailable,
+                    body: Some(store::AuditVerificationReport {
+                        ok: false,
+                        checked_events: 0,
+                        first_bad_seq: None,
+                        message: Some(format!("audit query for keyed verify: {e}")),
+                        expected_hash_hex: None,
+                        actual_hash_hex: None,
+                    }),
+                    fail_closed: true,
+                    error: Some("audit chain verification failed (fail-closed)".into()),
+                };
+            }
+        };
+        let mut entries: Vec<AuditEntry> = Vec::with_capacity(events.len());
+        for ev in &events {
+            entries.push(AuditEntry {
+                seq: ev.seq.saturating_sub(1) as u64,
+                ts: ev.ts.parse().unwrap_or(0),
+                task_id: ev.task_id.clone().unwrap_or_default(),
+                tool: ev.tool.clone().unwrap_or_default(),
+                decision: ev.decision.clone(),
+                reason: ev.reason.clone().unwrap_or_default(),
+                args_digest: ev.args_digest.clone().unwrap_or_default(),
+                result_digest: ev.result_digest.clone().unwrap_or_default(),
+                prev_hash: match ev.prev_hash.as_deref() {
+                    Some(h) => hex::encode(h),
+                    None => "genesis".to_string(),
+                },
+                hash: hex::encode(ev.hash.as_deref().unwrap_or(&[])),
+                signature: ev.signature.clone(),
+                metadata: Vec::new(),
+            });
+        }
+        if let Err(e) = verify_keyed_chain_with(&entries, &hasher, &key) {
+            return ApiResponse {
+                status: HttpStatus::ServiceUnavailable,
+                body: Some(store::AuditVerificationReport {
+                    ok: false,
+                    checked_events: 0,
+                    first_bad_seq: None,
+                    message: Some(format!("keyed audit verification failed: {e}")),
+                    expected_hash_hex: None,
+                    actual_hash_hex: None,
+                }),
+                fail_closed: true,
+                error: Some("audit chain verification failed (fail-closed)".into()),
+            };
+        }
+    }
     match store.verify_audit_chain().await {
         Ok(rep) => {
             if !rep.ok && state.config.fail_closed {
@@ -1466,6 +1528,7 @@ pub async fn handle_v1_approvals(
                 )),
                 prev_hash: None,
                 hash: None,
+                signature: None,
             };
             match store.append_audit_event(audit).await {
                 Ok(_) => {
@@ -1709,6 +1772,7 @@ pub async fn handle_v1_policies(
                     )),
                     prev_hash: None,
                     hash: None,
+                    signature: None,
                 };
                 match store.append_audit_event(audit).await {
                     Ok(_) => {
