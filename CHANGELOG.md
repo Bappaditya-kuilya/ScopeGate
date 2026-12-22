@@ -43,6 +43,7 @@ Secure-Core Preview (Phase 0). Preview only: not production-ready, no security s
 - `init` writes `root_key_path` and CLI token commands resolve `--key` > env > config > default
 - Admin token hash loads from config file with environment override
 - Approval resolution ignores body principal, uses authenticated credential label, and returns 409 for terminal re-resolution
+- Opened private repository advisory GHSA-v63c-9v84-g5jp for v0.1.0 authentication/authorization issues fixed in v0.2.0
 - Benign calls after untrusted-content taint no longer require false policy approval; token `max_calls` is counted without global rate limits
 - `/metrics` requires admin bearer auth on both combined and split admin routers; admin router serves public health probes for CLI
 - Quickstart paths, split-listener ports, CLI default admin URL, and Docker loopback admin port now match the runtime
