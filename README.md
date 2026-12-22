@@ -50,7 +50,7 @@ cargo run -p gateway
 ```bash
 curl -s http://127.0.0.1:8080/healthz
 curl -s http://127.0.0.1:8080/readyz
-curl -s http://127.0.0.1:8080/metrics | head
+curl -s -H "Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN" http://127.0.0.1:8081/metrics | head
 ```
 
 ### 4. Operator CLI (`scopegatectl`)
@@ -79,7 +79,7 @@ Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing unt
 
 ## What's in the box
 
-- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`); agent plane on `:8080`, admin plane on `:8081` (loopback default)
+- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`); agent plane on `:8080`, admin plane on `:8081` (loopback default; `/v1/*` and `/metrics` require the admin bearer token)
 - `crates/core` — Biscuit tokens, typed policy rules, taint, audit, rate-limit primitives; Cedar policy engine adapter (compiled when `cedar_policy` config is set)
 - `crates/broker` — credential broker (upstream secrets injected at call time, never exposed to the agent)
 - `crates/store` — SQLite WAL (default), Postgres, in-memory store adapters; migration 005 adds durable approval four-eyes fields

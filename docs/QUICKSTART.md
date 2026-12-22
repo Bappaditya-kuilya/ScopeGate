@@ -45,7 +45,7 @@ cargo run -p gateway
 ```bash
 curl -s http://127.0.0.1:8080/healthz
 curl -s http://127.0.0.1:8080/readyz
-curl -s http://127.0.0.1:8080/metrics | head
+curl -s -H "Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN" http://127.0.0.1:8081/metrics | head
 ```
 
 ## 4. Operator CLI (`scopegatectl`)

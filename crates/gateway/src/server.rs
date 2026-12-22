@@ -40,22 +40,22 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 #[derive(Debug, Clone)]
 pub struct AdminIdentity(pub String);
 
-/// Admin bearer-token middleware for all `/v1/*` routes.
+/// Admin bearer-token middleware for all `/v1/*` routes and `/metrics`.
 ///
 /// Rejects with 401 unless `Authorization: Bearer <token>` matches a configured
 /// SHA-256 credential digest. On match, inserts `AdminIdentity` with the
 /// credential's label into request extensions (never trusts body identity).
-/// When no admin credential is configured, all `/v1/*` requests fail closed
-/// with 503 (startup guard should prevent this on non-loopback binds).
-/// Non-`/v1/*` routes (healthz, readyz, metrics, /mcp) pass through
-/// unauthenticated — `/mcp` has its own token-based enforcement.
+/// When no admin credential is configured, all `/v1/*` and `/metrics` requests
+/// fail closed with 503 (startup guard should prevent this on non-loopback binds).
+/// Public liveness routes (healthz, readyz) pass through unauthenticated, and
+/// `/mcp` has its own token-based enforcement.
 async fn admin_auth_middleware(
     admin_credentials: Vec<crate::config::AdminCredentialConfig>,
     mut request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    if !path.starts_with("/v1/") {
+    if !path.starts_with("/v1/") && path != routes::METRICS {
         return next.run(request).await;
     }
 
@@ -155,7 +155,7 @@ pub fn agent_router(state: SharedState) -> Router {
 }
 
 /// Admin-plane router: /v1/* admin routes plus /metrics.
-/// Requires admin bearer token on all /v1/* routes.
+/// Requires admin bearer token on all /v1/* routes and /metrics.
 /// /mcp is NOT present here.
 pub fn admin_router(state: SharedState) -> Router {
     let admin_credentials = state.config.effective_admin_credentials();
@@ -706,11 +706,7 @@ mod tests {
     #[tokio::test]
     async fn metrics_and_sse_endpoints_available() {
         let app = router(app_state());
-        let res = app
-            .clone()
-            .oneshot(admin_auth("/metrics"))
-            .await
-            .unwrap();
+        let res = app.clone().oneshot(admin_auth("/metrics")).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
         assert!(ct.contains("text/plain"));
@@ -1195,11 +1191,7 @@ token_sha256 = "{}"
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-        let res = app
-            .clone()
-            .oneshot(admin_auth("/metrics"))
-            .await
-            .unwrap();
+        let res = app.clone().oneshot(admin_auth("/metrics")).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
 
         // Admin listener exposes /metrics too and must enforce the same auth.
@@ -1220,10 +1212,7 @@ token_sha256 = "{}"
 
         // Missing configured credentials fail closed rather than exposing metrics.
         let app_no_token = router(app_state_without_token());
-        let res = app_no_token
-            .oneshot(admin_auth("/metrics"))
-            .await
-            .unwrap();
+        let res = app_no_token.oneshot(admin_auth("/metrics")).await.unwrap();
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
