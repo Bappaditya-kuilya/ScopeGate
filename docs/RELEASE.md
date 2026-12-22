@@ -56,7 +56,8 @@ docker compose -f docker/compose.yml up --build
 - Tag `v0.2.0` triggers the release workflow, which builds release binaries, emits `SHA256SUMS` + `release-manifest.json`, generates a best-effort CycloneDX SBOM, and publishes a **prerelease** GitHub release.
 - Release signing/provenance is not yet production-grade in this preview; beta release engineering will replace the placeholder signing path and validate multi-arch image provenance.
 - No hosted demo, SSO/OAuth, HA/multi-tenant support, or security sign-off is included.
-- Upgrade from `v0.1.0`: back up the SQLite DB before upgrading. `v0.1.0` predates the Phase 0 security fixes; see the repository security advisory for affected `v0.1.0` issues and use `v0.2.0` or later for preview evaluation.
+- Security advisory: a private repository advisory (GHSA-v63c-9v84-g5jp) has been opened for the `v0.1.0` authentication/authorization issues fixed in `v0.2.0`; see `SECURITY.md` for the private reporting channel.
+- Upgrade from `v0.1.0`: back up the SQLite DB before upgrading. `v0.1.0` predates the Phase 0 security fixes; use `v0.2.0` or later for preview evaluation.
 
 ## Tag and release
 

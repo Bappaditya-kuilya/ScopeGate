@@ -28,6 +28,7 @@ ScopeGate is pre-release preview software. No released version is currently secu
   - Store policy bodies are parsed as typed JSON with deny precedence; empty rule sets deny-all; taint and egress controls fail closed.
   - Approvals bind to `args_hash`, reject unbound calls, enforce a resolver distinct from the requester, and reject re-resolution of terminal approvals.
   - Offline token revocations persist idempotently and are audited; the pre-publication security fixes are covered by regression tests.
+- A private repository advisory (GHSA-v63c-9v84-g5jp) covers the `v0.1.0` authentication/authorization issues fixed in `v0.2.0`.
 - **Known gaps / blockers:**
   - Cedar is an optional adapter, not yet the single decision source with a starter policy pack; live `tools/list` proof and full `rmcp` front↔pool↔upstream execution remain incomplete.
   - Transport-edge secret injection/output scrubbing and keyed audit chains need end-to-end proof across every path; durable append-before-return audit guarantees are not complete.
