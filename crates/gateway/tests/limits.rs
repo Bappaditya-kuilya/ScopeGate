@@ -33,8 +33,8 @@ fn mcp_request(token: Option<&str>) -> Request<Body> {
 async fn concurrency_limit_returns_503_when_at_capacity() {
     let store: Arc<dyn store::Store> = Arc::new(InMemoryStore::default());
     let mut state = AppState::fail_closed().with_store(store);
-    state.config = config::GatewayConfig::default()
-        .with_rules(vec![scopegate_core::policy::Rule::exact(
+    state.config =
+        config::GatewayConfig::default().with_rules(vec![scopegate_core::policy::Rule::exact(
             "anonymous",
             "tools/call",
             "gateway.health",
