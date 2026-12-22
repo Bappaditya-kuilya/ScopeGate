@@ -29,7 +29,7 @@ A clear and concise description of what you expected to happen.
 
 - OS: [e.g. Linux]
 - Rust toolchain: [e.g. run `rustc --version`]
-- ScopeGate version/commit: [e.g. v0.1.0 / `git rev-parse HEAD`]
+- ScopeGate version/commit: [e.g. v0.2.0 or `git rev-parse HEAD`]
 
 ## Additional context
 

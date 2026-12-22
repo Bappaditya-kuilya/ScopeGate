@@ -280,7 +280,7 @@ impl App {
                     .bg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" v0.1.0  "),
+            Span::raw(concat!(" v", env!("CARGO_PKG_VERSION"), "  ")),
             Span::styled(self.client.endpoint(), Style::default().fg(theme.accent)),
             Span::raw("   "),
             dot(connected, theme.good, theme.bad),

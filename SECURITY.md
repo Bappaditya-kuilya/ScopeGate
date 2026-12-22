@@ -17,7 +17,7 @@
 
 ## Supported versions
 
-ScopeGate is pre-release preview software. No released version is currently security-supported, and there are no backport or long-term-support guarantees. Security fixes target the latest `main` only. See the GitHub releases page for newer preview tags.
+ScopeGate is pre-release preview software. No released version is currently security-supported, and there are no backport or long-term-support guarantees. Security fixes target the latest `main`. The current preview tag is `v0.2.0`; use it or a later preview instead of `v0.1.0`.
 
 ## Current security posture (important)
 

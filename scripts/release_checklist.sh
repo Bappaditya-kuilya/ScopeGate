@@ -1,63 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release readiness checklist helper (M7/M8 prep). Prints actionable gates and
-# highlights latest reported status notes. Does not claim checks pass.
+# Printable v0.2.0 preview release checklist. Does not claim checks pass.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 cat <<'EOF'
-ScopeGate release checklist (M7/M8 prep)
-======================================
+ScopeGate release checklist (v0.2.0 Secure-Core Preview — not production sign-off)
+====================================================================================
 
-Current verified baseline (2026-11-17, capture fresh evidence/logs):
-- cargo fmt --all --check: PASS
-- cargo clippy --all-targets --all-features -- -D warnings: PASS
-- cargo test --all: PASS
-- bench: unconfigured 38 passed, 7 xfailed; configured clean-gateway/data-dir capture 44 passed, 1 xfailed (env-gated capability tests; same-instance rerun stateful contamination caveat; not enforce-mode sign-off). Record mode/commit/env/output
-- dashboard build: PASS
-
-Build & quality (Rust toolchain required)
-- [ ] ./scripts/check_rust_toolchain.sh (and ./scripts/install_rust_toolchain.sh if needed)
-- [ ] cargo fmt --all --check
+Quality gates (run fresh, record commit SHA + outputs)
+- [ ] cargo fmt --all -- --check
 - [ ] cargo clippy --all-targets --all-features -- -D warnings
-- [ ] cargo check --all
-- [ ] cargo test --all
-- [ ] CI green (.github/workflows/rust-ci.yml, scaffold-checks.yml) with artifacts/logs
+- [ ] cargo test --all --all-features
+- [ ] cargo audit
+- [ ] cargo deny check
+- [ ] Dashboard build (optional for gateway quickstart): (cd dashboard && npm ci && npm run build)
+- [ ] Attack bench: python3 -m pytest bench -q (xfails are expected without a live gateway)
 
-Bench / verification
-- [ ] ./scripts/run_bench.sh baseline (capture results; note xfails/skips and gateway coupling)
-- [ ] ./scripts/run_bench.sh enforce (when wired to live gateway) with published evidence
-- [ ] ./scripts/verify_audit_chain.sh (primitive proxy today) and persisted runtime audit verify when implemented
+Preview release evidence
+- [ ] Clean-clone stranger test following docs/QUICKSTART.md (under 5 minutes)
+- [ ] Private GitHub security advisory for v0.1.0 issues fixed in v0.2.0 published
+- [ ] CHANGELOG.md + docs/RELEASE.md + VERSION all say 0.2.0 / preview
+- [ ] GitHub private vulnerability reporting enabled and linked in SECURITY.md
+- [ ] Protected main requires PR + linear history + conversation resolution + status checks
 
-Dashboard / SDK / docs
-- [ ] (dashboard/) npm ci && npm run build
-- [ ] Docs/config/policies consistent with implemented behavior (docs/STATUS.md, runbook, scopegate.toml.example, policies/examples/*)
-- [ ] SDK API-shaped stubs reviewed; no publish claim without runtime bindings/tests
+Build and tag
+- [ ] cargo build --release -p gateway -p scopegate-ctl
+- [ ] Docker preview smoke: docker compose -f docker/compose.yml up --build
+- [ ] Tag on protected main: git tag -a v0.2.0 -m "ScopeGate v0.2.0 — Secure-Core Preview"
+- [ ] Push tag: git push origin v0.2.0
+- [ ] Verify prerelease workflow artifacts (binaries, SHA256SUMS, manifest, SBOM)
 
-Runtime & ops (future gates, PRD intent)
-- [ ] End-to-end S1 path validated (MCP front -> authn/policy/taint -> approval -> broker -> pool -> durable audit append-before-return)
-- [ ] /healthz, /readyz, /metrics implemented and smoke-tested
-- [ ] Fail-closed behavior on audit/store/policy/token errors verified
-- [ ] Backup/restore and audit verify drill completed (S1 SQLite; S2 Postgres later)
-- [ ] Rollback criteria/gates exercised (health failures, deny-rate anomaly, audit verify failure)
+Still deferred to beta (do not claim as shipped)
+- [ ] Cedar single decision source + starter policy pack + live tools/list filtering
+- [ ] Keyed audit proof, hidden secrets at transport edge with canary scrub, append-before-return audit
+- [ ] TLS/timeout/body/concurrency hardening, no request-path panics
+- [ ] Real-gateway bench, 1-hour fuzz, load numbers, dependency gates
+- [ ] Signed release provenance, multi-arch images, compatibility matrix, beta docs/claims
 
-Evidence / sign-off
-- [ ] Capture benchmark artifacts, bench mode, commit SHA, and environment details
-- [ ] Capture e2e/demo logs (./e2e/demo_flow.sh, e2e/logs/*)
-- [ ] Security hardening/sign-off recorded
-- [ ] Release notes and version/tag plan prepared
-
-Release (M7/M8)
-- [ ] Build: cargo build --release -p gateway (and -p scopegate-ctl)
-- [ ] Test: cargo test --all
-- [ ] Docker build: docker build -f docker/Dockerfile.gateway -t scopegate-gateway:v0.1.0 .
-- [ ] Compose smoke: docker compose -f docker/compose.yml up --build
-- [ ] Checksums: sha256sum scopegate-gateway-* > scopegate-gateway-v0.1.0-sha256.txt
-- [ ] Tag: git tag v0.1.0 on main after PR merge (strategy in docs/RELEASE.md)
-- [ ] Push tag: git push origin v0.1.0
-- [ ] Release: gh release create v0.1.0 ... (attach binaries + checksums file)
-
-See scripts/RELEASE_CHECKLIST.md and docs/RELEASE_READINESS.md for notes; full release docs in docs/RELEASE.md.
+See docs/RELEASE.md and scripts/RELEASE_CHECKLIST.md for details.
 EOF

@@ -27,6 +27,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Startup no longer injects demo permit rules when no rules are configured (empty rules = deny-all)
 - Compose publishes the gateway on host loopback only and defaults audit hashing to `sha256`
 
+## [0.2.0] - 2026-12-22
+
+Secure-Core Preview (Phase 0). Preview only: not production-ready, no security sign-off, and not the beta release line.
+
+### Added
+- Shared strict on-disk config schema for gateway, CLI init, and doctor (`deny_unknown_fields`)
+- Scope grammar `action[:resource-glob]` with known MCP action validation and conservative attenuation
+- Unique token and child revocation ids; offline token revocations persist idempotently and are audited
+- Labeled admin credentials (`[[gateway.admin_credentials]]`) with authenticated resolver identity for approvals
+- Internal test coverage for docs/security/release hygiene and admin-plane metrics auth
+- GitHub private vulnerability reporting with maintainer contact in `SECURITY.md`
+
+### Fixed
+- `init` writes `root_key_path` and CLI token commands resolve `--key` > env > config > default
+- Admin token hash loads from config file with environment override
+- Approval resolution ignores body principal, uses authenticated credential label, and returns 409 for terminal re-resolution
+- Benign calls after untrusted-content taint no longer require false policy approval; token `max_calls` is counted without global rate limits
+- `/metrics` requires admin bearer auth on both combined and split admin routers; admin router serves public health probes for CLI
+- Quickstart paths, split-listener ports, CLI default admin URL, and Docker loopback admin port now match the runtime
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
