@@ -1217,6 +1217,24 @@ token_sha256 = "{}"
     }
 
     #[tokio::test]
+    async fn admin_router_serves_public_health_for_operator_cli() {
+        let admin = admin_router(app_state());
+        for uri in [routes::HEALTHZ, routes::READYZ] {
+            let res = admin
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "expected {uri} on admin router");
+        }
+    }
+
+    #[tokio::test]
     async fn route_enumeration_requires_admin_auth_on_v1() {
         // Public routes stay open without credentials; every /v1/* route and
         // /metrics requires the admin bearer token (401). Auth is checked before
