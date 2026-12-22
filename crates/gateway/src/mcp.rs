@@ -4960,6 +4960,61 @@ permit(principal, action, resource);
         );
     }
 
+    #[tokio::test]
+    async fn two_call_token_second_tools_call_allowed_after_untrusted_taint() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+
+        let key = biscuit_auth::PrivateKey::new();
+        let pub_key = key.public();
+        state.config.biscuit_root_public_key = Some(pub_key.to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("two-call-token"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(2),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue two-call token");
+
+        let call = |id: i64| McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"gateway.health","token":encoded}
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        // Call 1 succeeds and persists untrusted-content taint for this token session.
+        let first = handle_mcp_request_async(&state, call(1)).await;
+        assert!(first.ok, "first call should succeed: {}", first.payload_json);
+
+        // Call 2 must still be allowed within max_calls=2; untrusted taint alone
+        // must not trigger a false policy approval requirement for a benign call.
+        let second = handle_mcp_request_async(&state, call(2)).await;
+        assert!(
+            second.ok,
+            "second call in a 2-call token must be allowed: {}",
+            second.payload_json
+        );
+
+        // Call 3 exceeds the hard max_calls budget.
+        let third = handle_mcp_request_async(&state, call(3)).await;
+        assert!(!third.ok, "third call should be budget-denied");
+        let v: Value = serde_json::from_str(&third.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("budget exhausted"));
+    }
+
     #[test]
     fn scrub_secret_value_json_redacts_secret_from_agent_visible_output() {
         // G6: upstream secrets must never reach the agent in plaintext.
