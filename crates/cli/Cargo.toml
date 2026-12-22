@@ -10,6 +10,9 @@ description = "CLI and TUI client for the ScopeGate gateway"
 name = "scopegatectl"
 path = "src/main.rs"
 
+[dev-dependencies]
+gateway = { path = "../gateway" }
+
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
