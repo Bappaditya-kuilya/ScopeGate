@@ -124,6 +124,9 @@ fn row_to_audit(row: &sqlx::sqlite::SqliteRow) -> StoreResult<AuditEvent> {
             .try_get::<Option<Vec<u8>>, _>("prev_hash")
             .unwrap_or(None),
         hash: row.try_get::<Option<Vec<u8>>, _>("hash").unwrap_or(None),
+        signature: row
+            .try_get::<Option<Vec<u8>>, _>("signature")
+            .unwrap_or(None),
     })
 }
 
@@ -223,8 +226,8 @@ impl Store for SqliteStore {
                     }
                 };
                 let ins = sqlx::query(
-                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 )
                 .bind(event.seq)
                 .bind(&event.ts)
@@ -236,6 +239,7 @@ impl Store for SqliteStore {
                 .bind(&event.result_digest)
                 .bind(&event.prev_hash)
                 .bind(&event.hash)
+                .bind(&event.signature)
                 .execute(&mut *conn)
                 .await;
                 if let Err(e) = ins {
@@ -271,7 +275,7 @@ impl Store for SqliteStore {
         {
             let pool = self.pool()?;
             let mut sql = String::from(
-                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash FROM audit_events WHERE 1=1",
+                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature FROM audit_events WHERE 1=1",
             );
             let mut binds_i: i32 = 0;
             if query.task_id.is_some() {
@@ -1400,6 +1404,30 @@ mod tests {
 
     #[cfg(feature = "sqlite-sqlx")]
     #[tokio::test]
+    async fn sqlite_audit_signature_roundtrip() {
+        let store = setup("audit_sig").await;
+        let sig: Vec<u8> = vec![1, 2, 3, 4];
+        let persisted = store
+            .append_audit_event(AuditEvent {
+                ts: "t1".into(),
+                decision: "allow".into(),
+                task_id: Some("a".into()),
+                signature: Some(sig.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(persisted.signature.as_deref(), Some(sig.as_slice()));
+        let events = store.query_audit(AuditQuery::default()).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].signature.as_deref(), Some(sig.as_slice()));
+        // The hash chain still verifies with signatures present.
+        let rep = store.verify_audit_chain().await.unwrap();
+        assert!(rep.ok);
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
     async fn sqlite_audit_batch_append_contiguous() {
         let store = setup("audit_batch").await;
         let batch: Vec<AuditEvent> = (1..=5)
@@ -1774,7 +1802,7 @@ mod tests {
         .unwrap();
         store.connect().await.unwrap();
         let first_mig = store.migrate().await.unwrap();
-        assert_eq!(first_mig, vec![1, 2, 3, 4, 5]);
+        assert_eq!(first_mig, vec![1, 2, 3, 4, 5, 6]);
 
         store
             .upsert_policy(PolicyRecord {

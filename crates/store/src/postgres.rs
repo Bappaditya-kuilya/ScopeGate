@@ -104,6 +104,9 @@ fn row_to_audit(row: &sqlx::postgres::PgRow) -> StoreResult<AuditEvent> {
             .try_get::<Option<Vec<u8>>, _>("prev_hash")
             .unwrap_or(None),
         hash: row.try_get::<Option<Vec<u8>>, _>("hash").unwrap_or(None),
+        signature: row
+            .try_get::<Option<Vec<u8>>, _>("signature")
+            .unwrap_or(None),
     })
 }
 
@@ -199,8 +202,8 @@ impl Store for PostgresStore {
                 let event = crate::AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
                     .materialize(next_seq, prev_hash)?;
                 let ins = sqlx::query(
-                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 )
                 .bind(event.seq)
                 .bind(&event.ts)
@@ -212,6 +215,7 @@ impl Store for PostgresStore {
                 .bind(&event.result_digest)
                 .bind(&event.prev_hash)
                 .bind(&event.hash)
+                .bind(&event.signature)
                 .execute(&mut *tx)
                 .await;
                 if let Err(e) = ins {
@@ -241,7 +245,7 @@ impl Store for PostgresStore {
         {
             let pool = self.pool()?;
             let mut sql = String::from(
-                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash FROM audit_events WHERE 1=1",
+                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature FROM audit_events WHERE 1=1",
             );
             let mut binds_i: i32 = 0;
             if query.task_id.is_some() {
@@ -299,7 +303,7 @@ impl Store for PostgresStore {
         {
             let pool = self.pool()?;
             let rows = sqlx::query(
-                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash FROM audit_events ORDER BY seq ASC",
+                "SELECT seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature FROM audit_events ORDER BY seq ASC",
             )
             .fetch_all(pool)
             .await

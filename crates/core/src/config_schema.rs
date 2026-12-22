@@ -94,6 +94,11 @@ pub struct GatewaySection {
     pub cedar_policy_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_algorithm: Option<String>,
+    /// Optional key material for keyed (HMAC-SHA256) audit signatures. The raw
+    /// value is held in memory only for the process lifetime and is never written
+    /// to the audit log. Required when `audit_algorithm = "hmac-sha256"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_token_sha256: Option<String>,
     /// Multiple labeled admin credentials (`[[gateway.admin_credentials]]`).

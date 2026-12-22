@@ -42,7 +42,11 @@ impl AuditAppendPlan {
         self.event.validate_for_append()?;
         self.event.seq = seq;
         self.event.prev_hash = prev_hash;
-        self.event.hash = Some(compute_audit_hash(&self.event));
+        // Preserve a gateway-computed (keyed-signed) hash; otherwise compute it
+        // here so the durable chain is self-contained.
+        if self.event.hash.is_none() {
+            self.event.hash = Some(compute_audit_hash(&self.event));
+        }
         Ok(self.event)
     }
 }
