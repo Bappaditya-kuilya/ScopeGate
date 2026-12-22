@@ -51,3 +51,6 @@ data/
 # Local generated artifacts
 /.scopegate/
 /graphify-out/
+
+# Internal execution plans
+docs/superpowers/

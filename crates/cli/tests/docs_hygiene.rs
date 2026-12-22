@@ -48,7 +48,9 @@ fn readme_uses_release_cli_binary_and_admin_plane() {
 fn internal_execution_plans_stay_out_of_the_public_tree() {
     let ignore = std::fs::read_to_string(repo_root().join(".gitignore")).expect(".gitignore");
     assert!(
-        ignore.lines().any(|line| line.trim() == "docs/superpowers/"),
+        ignore
+            .lines()
+            .any(|line| line.trim() == "docs/superpowers/"),
         "internal execution plans must be ignored by git"
     );
 }

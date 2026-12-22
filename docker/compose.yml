@@ -14,7 +14,7 @@
 #   no-op rule with least-privilege rules or a Cedar policy before use.
 # - VITE_API_BASE_URL is baked into the dashboard at build time and must be a
 #   URL reachable from the visitor's browser. For local Compose use the
-#   default http://localhost:8080 (gateway host port). For a public deploy,
+#   default http://localhost:8081 (admin host port). For a public deploy,
 #   rebuild with your public gateway URL.
 # - Secrets belong in environment variables or mounted files, never in Git.
 
@@ -32,11 +32,13 @@ services:
     # proxy with TLS/auth for remote access; do not publish to 0.0.0.0.
     ports:
       - "127.0.0.1:${GATEWAY_HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${GATEWAY_ADMIN_HOST_PORT:-8081}:8081"
     environment:
       GATEWAY_CONFIG: /app/scopegate.toml
       SCOPEGATE_CONFIG: /app/scopegate.toml
       GATEWAY_ADDR: 0.0.0.0:8080
       SCOPEGATE_BIND_ADDR: 0.0.0.0:8080
+      GATEWAY_ADMIN_ADDR: 0.0.0.0:8081
       # Required: the gateway refuses to bind a non-loopback address without
       # an admin bearer token (F-01). Set this in .env or the environment.
       SCOPEGATE_ADMIN_TOKEN: ${SCOPEGATE_ADMIN_TOKEN:-}
@@ -96,7 +98,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.dashboard
       args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8081}
         VITE_STREAM_PATH: ${VITE_STREAM_PATH:-/v1/stream}
         VITE_API_TIMEOUT_MS: ${VITE_API_TIMEOUT_MS:-10000}
     image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.1.0}

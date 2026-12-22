@@ -48,7 +48,7 @@ ENV GATEWAY_CONFIG=/app/scopegate.toml \
     SCOPEGATE_DATABASE_URL=sqlite:///data/scopegate.db?mode=rwc \
     RUST_LOG=info
 
-EXPOSE 8080
+EXPOSE 8080 8081
 VOLUME ["/data"]
 
 USER 65534:65534

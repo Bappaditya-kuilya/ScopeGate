@@ -16,7 +16,7 @@ use scopegate_ctl::{commands, tui};
 )]
 struct Cli {
     /// Gateway base URL (or SCOPEGATE_URL)
-    #[arg(long, env = "SCOPEGATE_URL", default_value = "http://127.0.0.1:8080")]
+    #[arg(long, env = "SCOPEGATE_URL", default_value = "http://127.0.0.1:8081")]
     url: String,
 
     /// Bearer token sent as Authorization (or SCOPEGATE_TOKEN)

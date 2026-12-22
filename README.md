@@ -34,7 +34,7 @@ export SCOPEGATE_TOKEN="$SCOPEGATE_ADMIN_TOKEN"   # used by scopegatectl
 ./scripts/run_sqlite_demo.sh
 ```
 
-Gateway: `http://127.0.0.1:8080`. Stop with `Ctrl+C`. All `/v1/*` admin routes require `Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN`; without a configured token they return 503, and the gateway refuses to start on a non-loopback address without a token.
+Gateway agent plane: `http://127.0.0.1:8080`; admin plane: `http://127.0.0.1:8081`. Stop with `Ctrl+C`. `/v1/*` and `/metrics` on the admin plane require `Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN`; without a configured token they return 503, and the gateway refuses to start on a non-loopback address without a token.
 
 Manual equivalent:
 
@@ -56,22 +56,22 @@ curl -s -H "Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN" http://127.0.0.1:8081/
 ### 4. Operator CLI (`scopegatectl`)
 
 ```bash
-./target/debug/scopegatectl status
-./target/debug/scopegatectl tasks
-./target/debug/scopegatectl policies
-./target/debug/scopegatectl audit list --limit 10
-./target/debug/scopegatectl audit verify
-./target/debug/scopegatectl tui   # interactive terminal; q to quit
+./target/release/scopegatectl status
+./target/release/scopegatectl tasks
+./target/release/scopegatectl policies
+./target/release/scopegatectl audit list --limit 10
+./target/release/scopegatectl audit verify
+./target/release/scopegatectl tui   # interactive terminal; q to quit
 ```
 
-Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8080`) and `--token` / `SCOPEGATE_TOKEN` (the admin bearer token from `SCOPEGATE_ADMIN_TOKEN`). The CLI is a client only — it talks to the v1 HTTP API.
+Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8081`, the admin plane) and `--token` / `SCOPEGATE_TOKEN` (the admin bearer token from `SCOPEGATE_ADMIN_TOKEN`). The CLI is a client only — it talks to the v1 HTTP API.
 
 ### 5. Docker (optional)
 
 ```bash
 export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"   # required for /v1/* and container bind
 docker compose -f docker/compose.yml up --build
-# gateway → http://127.0.0.1:8080  dashboard → http://localhost:3000
+# gateway agent → http://127.0.0.1:8080  admin → http://127.0.0.1:8081  dashboard → http://localhost:3000
 docker compose -f docker/compose.yml down
 ```
 

@@ -10,8 +10,8 @@ gateway internals. The only state it changes is an approval resolution through
 
 ```bash
 cargo run -p scopegate-ctl -- status
-cargo run -p scopegate-ctl -- --url http://127.0.0.1:8080 status
-SCOPEGATE_URL=http://127.0.0.1:8080 SCOPEGATE_TOKEN=... cargo run -p scopegate-ctl -- tui
+cargo run -p scopegate-ctl -- --url http://127.0.0.1:8081 status
+SCOPEGATE_URL=http://127.0.0.1:8081 SCOPEGATE_TOKEN=... cargo run -p scopegate-ctl -- tui
 ```
 
 Start a local gateway first, for example `./scripts/run_sqlite_demo.sh`.
@@ -29,7 +29,7 @@ Start a local gateway first, for example `./scripts/run_sqlite_demo.sh`.
 | `policies` | show the active policy |
 | `tui` | full-screen dashboard |
 
-Global flags: `--url` (`SCOPEGATE_URL`, default `http://127.0.0.1:8080`) and
+Global flags: `--url` (`SCOPEGATE_URL`, default `http://127.0.0.1:8081`) and
 `--token` (`SCOPEGATE_TOKEN`).
 
 ## TUI

@@ -154,12 +154,15 @@ pub fn agent_router(state: SharedState) -> Router {
     app.with_state(state)
 }
 
-/// Admin-plane router: /v1/* admin routes plus /metrics.
+/// Admin-plane router: /v1/* admin routes plus /metrics, with public health
+/// probes so the operator CLI can use one admin base URL.
 /// Requires admin bearer token on all /v1/* routes and /metrics.
 /// /mcp is NOT present here.
 pub fn admin_router(state: SharedState) -> Router {
     let admin_credentials = state.config.effective_admin_credentials();
     let app = Router::new()
+        .route(routes::HEALTHZ, get(healthz))
+        .route(routes::READYZ, get(readyz))
         .route(routes::METRICS, get(metrics))
         .route(routes::V1_TASKS, post(v1_tasks).get(v1_tasks_list))
         .route(routes::V1_TASKS_REVOKE, post(v1_task_revoke))
@@ -1219,19 +1222,32 @@ token_sha256 = "{}"
     #[tokio::test]
     async fn admin_router_serves_public_health_for_operator_cli() {
         let admin = admin_router(app_state());
-        for uri in [routes::HEALTHZ, routes::READYZ] {
-            let res = admin
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "expected {uri} on admin router");
-        }
+        let res = admin
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(routes::HEALTHZ)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        // Readiness may be 503 when degraded, but the admin listener must route
+        // it (not fall through to fail-closed 404) for the operator CLI.
+        let res = admin
+            .oneshot(
+                Request::builder()
+                    .uri(routes::READYZ)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(res.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(body.get("body").is_some(), "readyz JSON envelope: {body}");
     }
 
     #[tokio::test]
