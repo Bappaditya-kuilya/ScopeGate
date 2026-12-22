@@ -135,22 +135,78 @@ async fn admin_auth_middleware(
 
 /// Per-request timeout middleware so slow clients cannot hold the gateway
 /// thread indefinitely (F-11). Returns 408 when the deadline passes.
-async fn timeout_middleware(request: Request, next: Next) -> Response {
-    match tokio::time::timeout(Duration::from_secs(30), next.run(request)).await {
+/// The deadline is taken from `state.config.request_timeout_secs`.
+async fn timeout_middleware(request: Request, next: Next, request_timeout_secs: u64) -> Response {
+    match tokio::time::timeout(Duration::from_secs(request_timeout_secs), next.run(request)).await {
         Ok(resp) => resp,
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+/// Body-size middleware: rejects requests whose `content-length` exceeds
+/// `max_body_bytes` before the body is read (413). Header-based; clients
+/// without a content-length header are not size-limited here.
+async fn body_limit_middleware(request: Request, next: Next, max_body_bytes: usize) -> Response {
+    if let Some(len) = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        if len > max_body_bytes {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+    }
+    next.run(request).await
+}
+
+/// Concurrency middleware: caps in-flight requests across both listeners.
+/// Returns 503 when the semaphore has no available permit. The permit is
+/// released when the response future completes. When no semaphore is
+/// configured (unlimited concurrency), requests pass through unchanged.
+async fn concurrency_middleware(
+    request: Request,
+    next: Next,
+    semaphore: Option<Arc<tokio::sync::Semaphore>>,
+) -> Response {
+    match semaphore {
+        Some(s) => match s.try_acquire().ok() {
+            Some(permit) => {
+                let response = next.run(request).await;
+                drop(permit);
+                response
+            }
+            None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => next.run(request).await,
     }
 }
 
 /// Agent-plane router: public health/readyz plus MCP dispatch.
 /// /v1/* admin routes are NOT present here.
 pub fn agent_router(state: SharedState) -> Router {
+    let request_timeout_secs = state.config.request_timeout_secs;
+    let max_body_bytes = state.config.max_body_bytes;
+    let semaphore = state.concurrency_semaphore.clone();
     let app = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
         .route(mcp::McpEndpoint::PATH, any(mcp_handler))
         .fallback(fail_closed_fallback)
-        .route_layer(middleware::from_fn(timeout_middleware));
+        // Timeout is innermost (wraps the handler), concurrency is outermost
+        // (cheapest check, rejects before body is read or timeout starts).
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let timeout_secs = request_timeout_secs;
+            async move { timeout_middleware(request, next, timeout_secs).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let body_limit = max_body_bytes;
+            async move { body_limit_middleware(request, next, body_limit).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let semaphore = semaphore.clone();
+            async move { concurrency_middleware(request, next, semaphore).await }
+        }));
     app.with_state(state)
 }
 
@@ -160,6 +216,9 @@ pub fn agent_router(state: SharedState) -> Router {
 /// /mcp is NOT present here.
 pub fn admin_router(state: SharedState) -> Router {
     let admin_credentials = state.config.effective_admin_credentials();
+    let request_timeout_secs = state.config.request_timeout_secs;
+    let max_body_bytes = state.config.max_body_bytes;
+    let semaphore = state.concurrency_semaphore.clone();
     let app = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
@@ -187,7 +246,19 @@ pub fn admin_router(state: SharedState) -> Router {
             async move { admin_auth_middleware(admin_credentials, request, next).await }
         }))
         .fallback(fail_closed_fallback)
-        .route_layer(middleware::from_fn(timeout_middleware));
+        // Timeout innermost, body limit next, concurrency outermost.
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let timeout_secs = request_timeout_secs;
+            async move { timeout_middleware(request, next, timeout_secs).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let body_limit = max_body_bytes;
+            async move { body_limit_middleware(request, next, body_limit).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let semaphore = semaphore.clone();
+            async move { concurrency_middleware(request, next, semaphore).await }
+        }));
     app.with_state(state)
 }
 
@@ -196,6 +267,9 @@ pub fn admin_router(state: SharedState) -> Router {
 /// agent_router + admin_router on separate addresses.
 pub fn router(state: SharedState) -> Router {
     let admin_credentials = state.config.effective_admin_credentials();
+    let request_timeout_secs = state.config.request_timeout_secs;
+    let max_body_bytes = state.config.max_body_bytes;
+    let semaphore = state.concurrency_semaphore.clone();
     let app = Router::new()
         .route(routes::HEALTHZ, get(healthz))
         .route(routes::READYZ, get(readyz))
@@ -224,7 +298,19 @@ pub fn router(state: SharedState) -> Router {
             async move { admin_auth_middleware(admin_credentials, request, next).await }
         }))
         .fallback(fail_closed_fallback)
-        .route_layer(middleware::from_fn(timeout_middleware));
+        // Timeout innermost, body limit next, concurrency outermost.
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let timeout_secs = request_timeout_secs;
+            async move { timeout_middleware(request, next, timeout_secs).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let body_limit = max_body_bytes;
+            async move { body_limit_middleware(request, next, body_limit).await }
+        }))
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let semaphore = semaphore.clone();
+            async move { concurrency_middleware(request, next, semaphore).await }
+        }));
     app.with_state(state)
 }
 
@@ -584,8 +670,8 @@ async fn mcp_handler(
 mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
-    use axum::http::Request;
     use serde_json::json;
+    use tokio::sync::Semaphore;
     use tower::ServiceExt;
 
     /// Bearer token used by `/v1/*` tests. Its SHA-256 digest is precomputed so the
@@ -1335,5 +1421,172 @@ token_sha256 = "{}"
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn timeout_middleware_returns_408_on_slow_handler() {
+        let timeout_secs = 1u64;
+        let app = Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Body::empty()
+                }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let timeout_secs = timeout_secs;
+                async move { timeout_middleware(request, next, timeout_secs).await }
+            }));
+        let resp = app
+            .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn timeout_middleware_allows_fast_handler() {
+        let timeout_secs = 30u64;
+        let app = Router::new()
+            .route(
+                "/fast",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(
+                move |request: Request<Body>, next: Next| {
+                    let timeout_secs = timeout_secs;
+                    async move { timeout_middleware(request, next, timeout_secs).await }
+                },
+            ));
+        let resp = app
+            .oneshot(Request::builder().uri("/fast").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn body_limit_middleware_returns_413_on_oversized_content_length() {
+        let max_body = 100usize;
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let max_body = max_body;
+                async move { body_limit_middleware(request, next, max_body).await }
+            }));
+        let mut request = Request::builder().uri("/test").body(Body::empty()).unwrap();
+        request
+            .headers_mut()
+            .insert("content-length", "999999".parse().unwrap());
+        let resp = app.oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn body_limit_middleware_allows_under_limit() {
+        let max_body = 100usize;
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let max_body = max_body;
+                async move { body_limit_middleware(request, next, max_body).await }
+            }));
+        let mut request = Request::builder().uri("/test").body(Body::empty()).unwrap();
+        request
+            .headers_mut()
+            .insert("content-length", "10".parse().unwrap());
+        let resp = app.oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn concurrency_middleware_returns_503_when_at_limit() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let semaphore_for_closure = semaphore.clone();
+        // Acquire the only permit, simulating at-capacity.
+        let _permit = semaphore.acquire().await.unwrap();
+
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let semaphore = semaphore_for_closure.clone();
+                async move { concurrency_middleware(request, next, Some(semaphore.clone())).await }
+            }));
+        let resp = app
+            .oneshot(Request::builder().uri("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn concurrency_middleware_releases_permit_after_request() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let _held_permit = semaphore.acquire().await.unwrap();
+
+        // At capacity: should be 503.
+        let semaphore_first = semaphore.clone();
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let semaphore = semaphore_first.clone();
+                async move { concurrency_middleware(request, next, Some(semaphore.clone())).await }
+            }));
+        let resp = app
+            .oneshot(Request::builder().uri("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Release the held permit; should now succeed.
+        drop(_held_permit);
+
+        let semaphore_second = semaphore.clone();
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+                let semaphore = semaphore_second.clone();
+                async move { concurrency_middleware(request, next, Some(semaphore.clone())).await }
+            }));
+        let resp = app
+            .oneshot(Request::builder().uri("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn concurrency_middleware_without_limit_allows_requests() {
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|| async { Ok::<_, Infallible>(Response::new(Body::empty())) }),
+            )
+            .route_layer(middleware::from_fn(
+                move |request: Request, next: Next| async move {
+                    concurrency_middleware(request, next, None).await
+                },
+            ));
+        let resp = app
+            .oneshot(Request::builder().uri("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

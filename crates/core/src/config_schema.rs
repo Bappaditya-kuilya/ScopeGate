@@ -101,6 +101,18 @@ pub struct GatewaySection {
     pub audit_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_token_sha256: Option<String>,
+    /// Per-request deadline in seconds. Defaults to 30s; 0 or unset means the
+    /// gateway default. Applied to both agent and admin routers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_secs: Option<u64>,
+    /// Maximum request body size in bytes. Defaults to 1 MiB; requests with a
+    /// `content-length` above this are rejected with 413 before the body is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<usize>,
+    /// Maximum concurrent in-flight requests across both listeners. Defaults to
+    /// `None` (unlimited); when set, excess requests receive 503.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_requests: Option<usize>,
     /// Multiple labeled admin credentials (`[[gateway.admin_credentials]]`).
     /// When set, these take precedence over the legacy single `admin_token_sha256`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

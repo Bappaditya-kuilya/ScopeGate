@@ -595,6 +595,8 @@ pub struct AppState {
     /// Credential broker for secret resolution and injection (fail-closed when disabled/missing).
     pub credential_broker:
         std::sync::Mutex<Option<Box<dyn CredentialBroker<Error = BrokerError> + Send + Sync>>>,
+    /// Optional semaphore capping in-flight requests across both listeners.
+    pub concurrency_semaphore: Option<Arc<tokio::sync::Semaphore>>,
     pub(crate) node_mode: AtomicU8,
 }
 
@@ -622,6 +624,7 @@ impl AppState {
             cedar_engine: std::sync::Mutex::new(None),
             decision_cache: std::sync::Mutex::new(DecisionCache::new(1024)),
             credential_broker: std::sync::Mutex::new(None),
+            concurrency_semaphore: None,
             node_mode: AtomicU8::new(0),
         }
     }
@@ -681,6 +684,12 @@ impl AppState {
     pub fn with_rate_tracker(self, tracker: InMemoryRateLimitTracker) -> Self {
         // Builder on owned state; no concurrent access possible.
         *self.rate_tracker.lock().expect("fresh state lock") = Some(tracker);
+        self
+    }
+
+    /// Set the concurrency semaphore used to cap in-flight requests.
+    pub fn with_concurrency_semaphore(mut self, semaphore: Arc<tokio::sync::Semaphore>) -> Self {
+        self.concurrency_semaphore = Some(semaphore);
         self
     }
 
