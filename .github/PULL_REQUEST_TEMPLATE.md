@@ -20,7 +20,8 @@ Links to or references the issue this addresses (if any).
 - [ ] I ran `cargo test --all --all-features`
 - [ ] I updated affected documentation (README, docs, CONTRIBUTING)
 - [ ] I did not claim guarantees that are not implemented and evidenced
+- [ ] Security: this PR contains no exploit details or proof-of-concept data; security-sensitive work was coordinated through a private GitHub security advisory per `SECURITY.md`
 
 ## Security note
 
-ScopeGate is a preview; do not treat this change as production-hardened or security-audited. Do not disclose exploit details in public issues — see SECURITY.md.
+ScopeGate is a preview; do not treat this change as production-hardened or security-audited. Do not disclose exploit details in public issues or PRs — report privately through `SECURITY.md`.

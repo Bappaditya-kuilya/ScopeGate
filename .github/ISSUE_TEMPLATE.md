@@ -6,6 +6,10 @@ labels: ["bug"]
 assignees: ""
 ---
 
+## Security warning
+
+Do **not** include exploit details, proof-of-concept code, or sensitive reproduction data in a public issue. Report vulnerabilities privately through GitHub Security Advisories as described in [`SECURITY.md`](../SECURITY.md); public issues should only state that a vulnerability exists.
+
 ## Describe the bug
 
 A clear and concise description of what the bug is.
