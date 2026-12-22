@@ -695,6 +695,15 @@ fn validate_admin_credentials(cfg: &GatewayConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// `cedar_policy` and `cedar_policy_path` are mutually exclusive: both would
+/// compile into the same Cedar policy set, so configuring both is ambiguous.
+fn validate_cedar_config(cfg: &GatewayConfig) -> Result<(), String> {
+    if cfg.cedar_policy.is_some() && cfg.cedar_policy_path.is_some() {
+        return Err("cedar_policy and cedar_policy_path are mutually exclusive".to_string());
+    }
+    Ok(())
+}
+
 /// Parse config from TOML content. Invalid/unknown values fail closed toward defaults.
 pub fn parse_gateway_config(source: &str) -> GatewayConfig {
     parse_gateway_config_strict(source).unwrap_or_default()
@@ -885,17 +894,17 @@ pub fn load_gateway_config_from_env() -> GatewayConfig {
 /// an existing file with invalid TOML or unknown keys is a startup error.
 pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayConfig, String> {
     let path = path.as_ref();
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(load_gateway_config_from_env());
+    let cfg = match fs::read_to_string(path) {
+        Ok(text) => {
+            let parsed: FileConfig = toml::from_str(&text)
+                .map_err(|e| format!("invalid config {}: {e}", path.display()))?;
+            let (cfg, explicit_hooks) = build_gateway_config(parsed);
+            apply_env(cfg, explicit_hooks)
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => load_gateway_config_from_env(),
         Err(e) => return Err(format!("cannot read config {}: {e}", path.display())),
     };
-    let parsed: FileConfig =
-        toml::from_str(&text).map_err(|e| format!("invalid config {}: {e}", path.display()))?;
-    let (cfg, explicit_hooks) = build_gateway_config(parsed);
-    let cfg = apply_env(cfg, explicit_hooks);
+    validate_cedar_config(&cfg)?;
     validate_admin_credentials(&cfg)?;
     Ok(cfg)
 }

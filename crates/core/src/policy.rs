@@ -967,8 +967,8 @@ impl PolicyRequest {
 #[cfg(feature = "cedar")]
 pub mod cedar_adapter {
     use super::{
-        context_hooks_detailed, PolicyAuthorizer, PolicyDecision, PolicyEngine, PolicyEvaluation,
-        PolicyObligation, PolicyReason, PolicyRequest,
+        context_hooks_detailed, Match, PolicyAuthorizer, PolicyDecision, PolicyEngine,
+        PolicyEvaluation, PolicyObligation, PolicyReason, PolicyRequest, Rule,
     };
     use cedar_policy::{
         Authorizer, Context as CedarContext, Decision, Entities, EntityId, EntityTypeName,
@@ -1437,6 +1437,131 @@ pub mod cedar_adapter {
         ));
 
         CedarContext::from_pairs(pairs).map_err(|e| format!("cedar context error: {e}"))
+    }
+
+    /// Quote a string for use as a Cedar string literal.
+    fn cedar_str(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => {
+                    out.push_str("\\u");
+                    out.push_str(&format!("{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    /// Compile one exact value into a Cedar entity-equality condition.
+    ///
+    /// Cedar 4 schema-less evaluation (empty entity set) supports
+    /// `request == Type::"x"` equality but not attribute access (`.id`) and has
+    /// no `like`/`startsWith`/`endsWith`/regex. Glob values (`*`/`?`) are
+    /// matched as exact literals (fail-closed: a glob only matches an entity
+    /// literally named that way) until Cedar gains `like`.
+    fn exact_cond(entity: &str, v: &str) -> String {
+        let ty = format!("{}{}", entity[0..1].to_uppercase(), &entity[1..]);
+        format!("{} == {}::{}", entity, ty, cedar_str(v))
+    }
+
+    /// Translate one rich [`Match`] condition into a Cedar boolean fragment.
+    /// Returns `None` for match-any (no constraint).
+    ///
+    /// `[[rule]]` loaded from config only ever produces `Match::exact`, so rich
+    /// matches have no effect on file-loaded rules. Programmatic rules using
+    /// rich non-exact matches add no Cedar constraint in this preview.
+    fn match_cond(entity: &str, m: &Match) -> Option<String> {
+        match m {
+            Match::Any => None,
+            Match::Exact(v) => Some(exact_cond(entity, v)),
+            Match::Prefix(_) | Match::Suffix(_) | Match::Contains(_) | Match::AnyOf(_) => None,
+        }
+    }
+
+    /// Compile a core [`Rule`] into a single Cedar policy string.
+    ///
+    /// Match-any (no conditions) becomes an unconditional permit/forbid.
+    /// `require_approval` rules are annotated `@decision("require_approval")`.
+    /// Context-gated rules (`when_tainted`, `when_args_sensitive`,
+    /// `when_budget_or_rate_exceeded`) reference the Cedar context set by
+    /// [`to_cedar_context`].
+    pub fn rule_to_cedar_policy(rule: &Rule) -> Result<String, String> {
+        let mut conds: Vec<String> = Vec::new();
+
+        // Back-compat exact string fields.
+        if let Some(v) = &rule.principal {
+            conds.push(exact_cond("principal", v));
+        }
+        if let Some(v) = &rule.action {
+            conds.push(exact_cond("action", v));
+        }
+        if let Some(v) = &rule.resource {
+            conds.push(exact_cond("resource", v));
+        }
+
+        // Rich match conditions take precedence when both are present.
+        if let Some(m) = &rule.principal_match {
+            if let Some(c) = match_cond("principal", m) {
+                conds.push(c);
+            }
+        }
+        if let Some(m) = &rule.action_match {
+            if let Some(c) = match_cond("action", m) {
+                conds.push(c);
+            }
+        }
+        if let Some(m) = &rule.resource_match {
+            if let Some(c) = match_cond("resource", m) {
+                conds.push(c);
+            }
+        }
+
+        // Context-gated conditions (fail-closed when the hint is present).
+        if rule.when_tainted {
+            conds.push("context.taint_present == true".to_string());
+        }
+        if rule.when_args_sensitive {
+            conds.push("context.args_sensitive == true".to_string());
+        }
+        if rule.when_budget_or_rate_exceeded {
+            conds.push(
+                "context.budget_exceeded == true || context.rate_limit_exceeded == true || context.call_count_exceeded == true"
+                    .to_string(),
+            );
+        }
+
+        let cond = if conds.is_empty() {
+            None
+        } else {
+            Some(conds.join(" && "))
+        };
+
+        let head = match rule.effect {
+            PolicyDecision::Permit => "permit",
+            PolicyDecision::Forbid => "forbid",
+            PolicyDecision::RequireApproval => "permit",
+        };
+        // Cedar 4 requires the decision annotation on its own line before the
+        // policy rule (not as a trailing suffix).
+        let annotation = if rule.effect == PolicyDecision::RequireApproval {
+            "@decision(\"require_approval\")\n"
+        } else {
+            ""
+        };
+        let when = cond.map(|c| format!(" when {{ {c} }}")).unwrap_or_default();
+
+        Ok(format!(
+            "{annotation}{head}(principal, action, resource){when};\n"
+        ))
     }
 }
 
@@ -2465,5 +2590,163 @@ mod tests {
             let _ = super::super::cedar_adapter::map_context(&req);
             assert!(super::super::cedar_adapter::map_request(&req).is_ok());
         }
+    }
+}
+
+#[cfg(feature = "cedar")]
+#[cfg(test)]
+mod cedar_rule_tests {
+    use super::cedar_adapter::{rule_to_cedar_policy, CedarPolicyEngine};
+    use super::{Match, PolicyDecision, PolicyRequest, Rule};
+
+    #[test]
+    fn rule_to_cedar_permit_exact_all_fields() {
+        let rule = Rule::exact(
+            "agent",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        );
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert!(pol.contains(r#"principal == Principal::"agent""#));
+        assert!(pol.contains(r#"action == Action::"tools/call""#));
+        assert!(pol.contains(r#"resource == Resource::"gateway.health""#));
+        assert!(pol.starts_with("permit(principal, action, resource)"));
+    }
+
+    #[test]
+    fn rule_to_cedar_forbid_annotates_require_approval() {
+        let rule = Rule::exact("agent", "deploy", "prod", PolicyDecision::RequireApproval);
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert!(pol.starts_with("@decision(\"require_approval\")\n"));
+        assert!(pol.contains("permit(principal, action, resource)"));
+    }
+
+    #[test]
+    fn rule_to_cedar_forbid_rule() {
+        let rule = Rule::exact("mallory", "read", "doc", PolicyDecision::Forbid);
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert!(pol.starts_with("forbid(principal, action, resource)"));
+    }
+
+    #[test]
+    fn rule_to_cedar_match_any_is_unconditional() {
+        let rule = Rule {
+            effect: PolicyDecision::Permit,
+            ..Rule::default()
+        };
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert_eq!(pol, "permit(principal, action, resource);\n");
+    }
+
+    #[test]
+    fn rule_to_cedar_exact_is_literal_even_with_glob_chars() {
+        // Cedar 4 has no `like`; glob chars are matched as exact literals.
+        let rule = Rule {
+            resource_match: Some(Match::exact("demo.*")),
+            effect: PolicyDecision::Permit,
+            ..Default::default()
+        };
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert!(pol.contains(r#"resource == Resource::"demo.*""#));
+    }
+
+    #[test]
+    fn rule_to_cedar_context_gated_conditions() {
+        let mut rule = Rule::exact("agent", "invoke", "tool", PolicyDecision::Permit);
+        rule.when_tainted = true;
+        rule.when_args_sensitive = true;
+        let pol = rule_to_cedar_policy(&rule).expect("compile rule");
+        assert!(pol.contains("context.taint_present == true"));
+        assert!(pol.contains("context.args_sensitive == true"));
+    }
+
+    #[test]
+    fn compiled_rules_permit_forbid_and_default_deny() {
+        let rules = vec![
+            Rule::exact(
+                "agent",
+                "tools/call",
+                "gateway.health",
+                PolicyDecision::Permit,
+            ),
+            Rule::exact(
+                "anonymous",
+                "tools/call",
+                "demo.forbidden",
+                PolicyDecision::Forbid,
+            ),
+        ];
+        let mut src = String::new();
+        for r in &rules {
+            src.push_str(&rule_to_cedar_policy(r).expect("compile rule"));
+        }
+        let engine = CedarPolicyEngine::compile(&src).expect("compile cedar");
+
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("agent", "tools/call", "gateway.health"))
+                .decision,
+            PolicyDecision::Permit
+        );
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new(
+                    "anonymous",
+                    "tools/call",
+                    "demo.forbidden"
+                ))
+                .decision,
+            PolicyDecision::Forbid
+        );
+        // Default deny: nothing permitted.
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("agent", "tools/call", "demo.echo"))
+                .decision,
+            PolicyDecision::Forbid
+        );
+        // Forbid overrides any permit.
+        let mut src2 = String::from("permit(principal, action, resource);\n");
+        src2.push_str(
+            &rule_to_cedar_policy(&Rule::exact("x", "del", "y", PolicyDecision::Forbid))
+                .expect("rule"),
+        );
+        let eng2 = CedarPolicyEngine::compile(&src2).expect("compile");
+        assert_eq!(
+            eng2.evaluate(&PolicyRequest::new("x", "del", "y")).decision,
+            PolicyDecision::Forbid
+        );
+    }
+
+    #[test]
+    fn compiled_glob_value_is_exact_literal_fail_closed() {
+        // Cedar 4 has no `like`, so a glob pattern matches only an entity
+        // literally named that way (fail-closed).
+        let rule = Rule {
+            resource_match: Some(Match::exact("github.*")),
+            effect: PolicyDecision::Permit,
+            ..Default::default()
+        };
+        let engine =
+            CedarPolicyEngine::compile(&rule_to_cedar_policy(&rule).expect("rule")).expect("cedar");
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("a", "tools/call", "github.*"))
+                .decision,
+            PolicyDecision::Permit
+        );
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("a", "tools/call", "github.issues"))
+                .decision,
+            PolicyDecision::Forbid
+        );
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("a", "tools/call", "gitlab.issues"))
+                .decision,
+            PolicyDecision::Forbid
+        );
     }
 }
