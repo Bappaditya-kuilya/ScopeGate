@@ -17,7 +17,7 @@ use mcp_pool::{
     TransportKind, TransportSpec, UpstreamId,
 };
 use scopegate_core::audit::AuditEntry;
-use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
+use scopegate_core::policy::cedar_adapter::{self, CedarPolicyEngine};
 use scopegate_core::policy::DecisionCache;
 use scopegate_core::rate_limit::InMemoryRateLimitTracker;
 use serde::Serialize;
@@ -1438,26 +1438,51 @@ impl AppState {
         });
     }
 
+    /// Starter policy pack: the safe read surface. Every tool call requires an
+    /// explicit `[[rule]]` grant; Cedar's default-deny covers everything else.
+    /// Principals are unrestricted for these read/health actions.
+    const STARTER_CEDAR_POLICY: &str = r#"
+permit(principal, action, resource) when { action == Action::"initialize" };
+permit(principal, action, resource) when { action == Action::"ping" };
+permit(principal, action, resource) when { action == Action::"tools/list" };
+"#;
+
     /// Initialize Cedar policy engine and decision cache from config.
     /// Called during gateway startup or config reload.
-    /// If config has a Cedar policy source (inline or path), compiles it; otherwise leaves engine as None
-    /// to fall back to local rule evaluation via core's `evaluate`.
+    ///
+    /// Cedar is the single decision source: the starter pack plus every
+    /// `[[rule]]` is compiled into one `PolicySet`, and the optional inline
+    /// `cedar_policy` / `cedar_policy_path` (mutually exclusive) is merged into
+    /// the same set. There is no separate local-rule fallback. Compilation
+    /// failure fails closed (startup error).
     /// Returns the policy config hash for cache versioning.
     pub fn initialize_cedar_engine(&self) -> Result<u64, String> {
-        let policy_source = if let Some(ref policy) = self.config.cedar_policy {
-            policy.as_str()
-        } else if let Some(ref path) = self.config.cedar_policy_path {
-            // Read the policy file at initialization time
-            let path_buf = std::path::Path::new(path);
-            std::fs::read_to_string(path_buf)
-                .map_err(|e| format!("cedar policy load error ({}): {e}", path_buf.display()))?
-                .leak() // We'll store it in the engine, so leak is acceptable for static config
-        } else {
-            // No Cedar policy source configured; fall back to local rules
-            return Ok(0);
-        };
+        let mut src = String::from(Self::STARTER_CEDAR_POLICY);
+        // Compile the [[rule]] list into the same Cedar policy set.
+        for rule in &self.config.rules {
+            src.push_str(
+                &cedar_adapter::rule_to_cedar_policy(rule)
+                    .map_err(|e| format!("invalid cedar rule {rule:?}: {e}"))?,
+            );
+        }
+        // Optional inline/file policy merged into the same set (mutually exclusive).
+        let mut extra = String::new();
+        match (&self.config.cedar_policy, &self.config.cedar_policy_path) {
+            (Some(_), Some(_)) => {
+                return Err("cedar_policy and cedar_policy_path are mutually exclusive".into());
+            }
+            (Some(p), None) => extra.push_str(p),
+            (None, Some(path)) => {
+                extra = std::fs::read_to_string(path)
+                    .map_err(|e| format!("cedar policy load error ({path}): {e}"))?;
+            }
+            (None, None) => {}
+        }
+        if !extra.trim().is_empty() {
+            src.push_str(&extra);
+        }
 
-        let engine = CedarPolicyEngine::compile(policy_source)?;
+        let engine = CedarPolicyEngine::compile(&src)?;
         let mut engine_lock = self.cedar_engine.lock().expect("cedar engine lock");
         *engine_lock = Some(engine);
 
@@ -1465,7 +1490,7 @@ impl AppState {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
-        policy_source.hash(&mut hasher);
+        src.hash(&mut hasher);
         let version = hasher.finish();
 
         // Set cache version (bumping version clears the cache)

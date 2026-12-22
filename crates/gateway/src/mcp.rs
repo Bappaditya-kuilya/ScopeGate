@@ -4,8 +4,9 @@ use crate::config::audit_hasher;
 use mcp_pool::TransportSpec;
 use scopegate_core::audit::{digest, digest_with};
 use scopegate_core::policy::{
-    evaluate, Action, ApprovalAnnotation, BudgetHint, CallCountHint, Context, PolicyDecision,
-    PolicyRequest, Principal, RateLimitHint, Resource, TaintHint,
+    Action, ApprovalAnnotation, BudgetHint, CallCountHint, Context, PolicyDecision,
+    PolicyEvaluation, PolicyObligation, PolicyRequest, Principal, RateLimitHint, Resource,
+    TaintHint,
 };
 // rate tracker hooks accessed via AppState; core types used through policy/token imports above.
 use scopegate_core::taint::{OperationTarget, SessionTaint, TaintDecision, TaintLabel};
@@ -409,28 +410,38 @@ fn store_policy_allows(body: &str, principal: &str, action: &str, resource: &str
     allowed
 }
 
+/// Cedar is the single grant source. A store-backed active policy can veto
+/// (forbid) but never grant beyond what Cedar permits.
 async fn policy_allows_mcp(
     state: &AppState,
     principal: &str,
     action: &str,
     resource: &str,
 ) -> bool {
-    // Fail-closed by default; allow when an explicit permit matches in config
-    // rules or the active store policy's typed body.
     let req = scopegate_core::policy::PolicyRequest::new(principal, action, resource);
-    let eval = scopegate_core::policy::evaluate(&req, &state.config.rules);
-    if matches!(
-        eval.decision,
-        scopegate_core::policy::PolicyDecision::Permit
-    ) {
-        return true;
+    let cedar_grant = {
+        // The engine lock is not held across any await point.
+        let guard = state.cedar_engine();
+        match guard.as_ref() {
+            Some(cedar) => matches!(
+                cedar.evaluate(&req).decision,
+                scopegate_core::policy::PolicyDecision::Permit
+            ),
+            None => false,
+        }
+    };
+    if !cedar_grant {
+        return false;
     }
+    // Store-backed policy: veto only; a store permit does not grant beyond Cedar.
     if let Some(store) = &state.store {
         if let Ok(Some(p)) = store.get_active_policy().await {
-            return store_policy_allows(&p.body, principal, action, resource);
+            if !store_policy_allows(&p.body, principal, action, resource) {
+                return false;
+            }
         }
     }
-    false
+    true
 }
 
 /// Return only the tools the verified principal is permitted to call (F-19).
@@ -1775,21 +1786,27 @@ pub async fn handle_mcp_request_async_with_context(
                 args: None,
             },
         };
-        // Cedar engine is the single decision source when configured (F-07).
-        // Local rules fallback only when no Cedar policy is set (preview compat).
+        // Cedar is the single decision source (F-07); there is no local-rule
+        // fallback. If the engine was never initialized (should not happen after
+        // startup), fail closed.
         let engine_guard = state.cedar_engine();
-        if let Some(cedar) = engine_guard.as_ref() {
-            cedar.evaluate(&preq)
-        } else {
-            evaluate(&preq, &state.config.rules)
+        match engine_guard.as_ref() {
+            Some(cedar) => cedar.evaluate(&preq),
+            None => PolicyEvaluation::new(
+                PolicyDecision::Forbid,
+                None,
+                vec!["cedar_engine_not_initialized".into()],
+                vec![],
+                vec![PolicyObligation::Audit {
+                    event: "policy.cedar_not_initialized".into(),
+                }],
+            ),
         }
     };
     let demo_forbidden_call = method == "tools/call" && tool_name == "demo.forbidden";
-    let policy_store_ok = policy_allows_mcp(state, &principal, &method, &tool_name).await;
+    // Store-backed policy can veto (forbid) but never grant beyond Cedar.
     let policy_permit = !demo_forbidden_call
-        && (is_exempt_method(&method)
-            || policy_store_ok
-            || matches!(policy_eval.decision, PolicyDecision::Permit));
+        && (is_exempt_method(&method) || matches!(policy_eval.decision, PolicyDecision::Permit));
     let policy_requires_approval = !demo_forbidden_call
         && !policy_permit
         && matches!(policy_eval.decision, PolicyDecision::RequireApproval);
@@ -2384,35 +2401,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn policy_allows_mcp_uses_typed_active_store_policy() {
-        let state = state_with_store();
-        // Default config has no rules and no active policy -> deny.
+    async fn policy_allows_mcp_cedar_is_single_grant_source() {
+        let mut state = state_with_store();
+        state.initialize_cedar_engine().expect("cedar engine init");
+        // Starter pack has no tools/call grant -> deny-all.
         assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
         let store = state.store.as_ref().unwrap();
-        // Free-form body containing "permit"/"allow_all" must not grant access.
-        store
-            .upsert_policy(store::PolicyRecord {
-                id: "p-garbage".into(),
-                version: 1,
-                body: r#"{"note":"permit allow_all"}"#.into(),
-                created_at: "0".into(),
-                active: true,
-            })
-            .await
-            .unwrap();
-        assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
-        // A typed permit grants access.
+        // A store permit alone does NOT grant beyond Cedar.
         store
             .upsert_policy(store::PolicyRecord {
                 id: "p-permit".into(),
-                version: 2,
+                version: 1,
                 body: r#"{"principal":"anonymous","action":"tools/call","resource":"gateway.health","decision":"permit"}"#.into(),
                 created_at: "0".into(),
                 active: true,
             })
             .await
             .unwrap();
+        assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
+        // A Cedar permit rule grants access (single grant source).
+        state.config.rules.push(Rule::exact(
+            "anonymous",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        ));
+        state
+            .initialize_cedar_engine()
+            .expect("re-init cedar with rule");
         assert!(policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
+        // A store forbid vetoes the Cedar grant.
+        store
+            .upsert_policy(store::PolicyRecord {
+                id: "p-forbid".into(),
+                version: 2,
+                body: r#"{"principal":"anonymous","action":"tools/call","resource":"gateway.health","decision":"forbid"}"#.into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+        assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
     }
 
     #[tokio::test]
@@ -2426,6 +2455,9 @@ mod tests {
             "gateway.health",
             PolicyDecision::Permit,
         )]);
+        state
+            .initialize_cedar_engine()
+            .expect("cedar engine init for spoofed-principal test");
         let req = McpRequest {
             method: String::new(),
             payload_json: json!({
@@ -2451,6 +2483,9 @@ mod tests {
             "gateway.health",
             PolicyDecision::Permit,
         )];
+        state
+            .initialize_cedar_engine()
+            .expect("cedar engine init after rule override");
         let encoded = signer
             .issue(&TaskToken::new(
                 RevocationId::new("rev-1"),
@@ -3961,6 +3996,9 @@ mod tests {
         // Permit-all config exposes the local health tool.
         let mut state = state_with_store();
         state.config = permit_all_config();
+        state
+            .initialize_cedar_engine()
+            .expect("cedar engine init for permit-all");
         assert!(
             policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await,
             "permit-all must permit gateway.health"
@@ -4493,6 +4531,9 @@ mod tests {
     fn encoded_state() -> (AppState, BiscuitTokenEngine) {
         let mut state = state_with_store();
         state.config = permit_all_config();
+        state
+            .initialize_cedar_engine()
+            .expect("cedar engine init for permit-all config");
         let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
         state.config.biscuit_root_public_key = Some(signer.root_public_key().to_bytes_hex());
         (state, signer)
@@ -4910,10 +4951,18 @@ permit(principal, action, resource);
     }
 
     #[tokio::test]
-    async fn cedar_not_configured_falls_back_to_local_rules() {
-        // No cedar_policy set: local rules decide (preview compat).
+    async fn cedar_engine_initialized_with_starter_pack() {
         let state = state_with_store();
-        assert!(state.cedar_engine().is_none(), "no cedar engine by default");
+        state.initialize_cedar_engine().expect("cedar engine init");
+        assert!(
+            state.cedar_engine().is_some(),
+            "cedar engine initialized at startup"
+        );
+        // Starter pack permits initialize/ping/tools/list for any principal.
+        assert!(policy_allows_mcp(&state, "anonymous", "tools/list", "tools/list").await);
+        // Everything else (tool calls) is deny-all unless explicitly granted.
+        assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "demo.echo").await);
+        assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
     }
 
     #[tokio::test]

@@ -39,6 +39,8 @@ fn app_state() -> Arc<AppState> {
     cfg.runtime_hooks.enable_broker_injection = false;
     let mut app = AppState::fail_closed().with_store(store);
     app.config = cfg;
+    app.initialize_cedar_engine()
+        .expect("cedar engine init for integration state");
     app.configure_credential_broker(); // Initialize broker state (will be None since injection disabled)
     app.configure_mcp_runtime();
     Arc::new(app)
