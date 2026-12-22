@@ -894,6 +894,7 @@ async fn validate_token_auth(
     token: &TaskToken,
     principal: &str,
     action: &str,
+    resource: &str,
     now: u64,
 ) -> Result<(), String> {
     let revoked = state
@@ -904,7 +905,7 @@ async fn validate_token_auth(
     if token.validate(now, &revoked_refs).is_err() {
         return Err("invalid_or_revoked_token".into());
     }
-    if state.config.require_token_scope_for_action && !token.allows_scope(action) {
+    if state.config.require_token_scope_for_action && !token.allows_scope_for(action, resource) {
         return Err("token_scope_insufficient".into());
     }
     if principal.trim().is_empty() {
@@ -1301,7 +1302,9 @@ pub async fn handle_mcp_request_async_with_context(
     // supplied `params.principal` / unverified headers are never trusted (F-03).
     let principal = principal_from_verified_token(provided_token.as_ref());
     if let Some(tok) = &provided_token {
-        if let Err(reason) = validate_token_auth(state, tok, &principal, &action, now).await {
+        if let Err(reason) =
+            validate_token_auth(state, tok, &principal, &action, &resource, now).await
+        {
             // Preview mode: record the denial but let the call continue. Enforce otherwise.
             let preview = state.config.dry_run;
             let message = if preview {

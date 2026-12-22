@@ -11,6 +11,49 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Scope(pub String);
 
+/// Parsed scope: outer MCP action plus an optional resource glob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeSpec {
+    pub action: String,
+    pub resource_glob: Option<String>,
+}
+
+/// MCP actions accepted by offline issuance (`scopegatectl token issue`).
+pub const KNOWN_MCP_ACTIONS: &[&str] = &[
+    "initialize",
+    "ping",
+    "tools/list",
+    "tools/call",
+    "resources/list",
+    "resources/read",
+    "resources/templates/list",
+    "resources/subscribe",
+    "resources/unsubscribe",
+    "prompts/list",
+    "prompts/get",
+    "logging/setLevel",
+    "completion/complete",
+];
+
+/// Returns `true` when `action` is a known MCP action for scope issuance.
+pub fn is_known_action(action: &str) -> bool {
+    KNOWN_MCP_ACTIONS.contains(&action)
+}
+
+fn action_syntax_ok(action: &str) -> bool {
+    !action.is_empty()
+        && action
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
+fn resource_syntax_ok(resource: &str) -> bool {
+    !resource.is_empty()
+        && resource
+            .chars()
+            .all(|c| !c.is_control() && !c.is_whitespace())
+}
+
 impl Scope {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
@@ -20,7 +63,29 @@ impl Scope {
         &self.0
     }
 
+    /// Parse `action` or `action:resource-glob`. Returns `None` for bad syntax.
+    pub fn parse(&self) -> Option<ScopeSpec> {
+        let s = self.0.as_str();
+        if s.is_empty() || s.trim() != s || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        match s.split_once(':') {
+            None => action_syntax_ok(s).then(|| ScopeSpec {
+                action: s.to_string(),
+                resource_glob: None,
+            }),
+            Some((action, resource)) => (action_syntax_ok(action) && resource_syntax_ok(resource))
+                .then(|| ScopeSpec {
+                    action: action.to_string(),
+                    resource_glob: Some(resource.to_string()),
+                }),
+        }
+    }
+
     pub fn is_valid(&self) -> bool {
+        // Structural token shape check (kept permissive for stored/attenuated
+        // tokens); issuance enforces the stricter `action[:resource-glob]`
+        // grammar through `parse()`.
         let s = self.0.trim();
         !s.is_empty() && !s.chars().any(|c| c.is_control()) && !s.chars().any(char::is_whitespace)
     }
@@ -257,9 +322,40 @@ impl TaskToken {
             .unwrap_or(false)
     }
 
-    /// Returns `true` if the token grants the requested scope.
+    /// Returns `true` if the token grants `action` for `resource`.
+    ///
+    /// A granted `action` scope allows every resource; `action:glob` matches
+    /// the resource against the glob (`*` any run, `?` one character).
+    pub fn allows_scope_for(&self, action: &str, resource: &str) -> bool {
+        self.scopes.iter().any(|s| {
+            let Some(spec) = s.parse() else {
+                return false;
+            };
+            if spec.action != action {
+                return false;
+            }
+            match spec.resource_glob {
+                None => true,
+                Some(glob) => glob_match(&glob, resource),
+            }
+        })
+    }
+
+    /// Returns `true` if the token grants the requested scope string.
+    ///
+    /// `action` checks the action regardless of resource; `action:resource`
+    /// treats the part after the first colon as a literal resource.
     pub fn allows_scope(&self, scope: &str) -> bool {
-        self.scopes.iter().any(|s| s.as_str() == scope)
+        let Some(required) = Scope::new(scope).parse() else {
+            return false;
+        };
+        match required.resource_glob {
+            None => self
+                .scopes
+                .iter()
+                .any(|s| s.parse().is_some_and(|spec| spec.action == required.action)),
+            Some(resource) => self.allows_scope_for(&required.action, &resource),
+        }
     }
 
     /// Fail-closed runtime scope enforcement for gateway/tool dispatch paths.
@@ -376,6 +472,32 @@ impl TaskToken {
         child.validate(now_unix, &[])?;
         Ok(child)
     }
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti, mut star, mut match_from) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_from = ti;
+            pi += 1;
+        } else if let Some(star_idx) = star {
+            pi = star_idx + 1;
+            match_from += 1;
+            ti = match_from;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn validate_scopes(scopes: &[Scope]) -> Result<(), TokenError> {

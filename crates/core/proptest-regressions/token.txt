@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 228fd6a96da257289ed842566af87ef7d31b0526d7134e191654d38babfd2c75 # shrinks to parent = ValidParent { token: TaskToken { revocation_id: RevocationId("-"), scopes: [Scope(":")], budget: Budget { max_calls: None }, expires_at: None, attenuation: None }, now: 0, scope_set: {":"} }, child_rev = RevocationId("-"), extra_scope = "-", include_parent = false
+cc c2ddefeb17755a9c42369bb541691450ec2bf2c75c033b4de9bce1eebe06fb59 # shrinks to parent = ValidParent { token: TaskToken { revocation_id: RevocationId("0"), scopes: [Scope(":")], budget: Budget { max_calls: Some(0) }, expires_at: None, attenuation: None }, now: 0, scope_set: {":"} }, child_rev = RevocationId("A"), extra = 1
+cc 3647bc0f114d0261d3c20e8d82581d795b3eaec1c56bc8fffed70f6b037478a9 # shrinks to parent = ValidParent { token: TaskToken { revocation_id: RevocationId("-"), scopes: [Scope(":")], budget: Budget { max_calls: None }, expires_at: Some(Expiry(1670)), attenuation: None }, now: 0, scope_set: {":"} }, child_rev = RevocationId("a"), extra = 1
+cc 246d1eb74cc791bc21c194697e679c616c5541ddad26f8698067ed7fb945405d # shrinks to (parent, child_rev, attenuation) = (ValidParent { token: TaskToken { revocation_id: RevocationId("a"), scopes: [Scope("-4Q4"), Scope("0:"), Scope("K3C_cSICV:9/v.")], budget: Budget { max_calls: Some(11) }, expires_at: None, attenuation: None }, now: 2049, scope_set: {"-4Q4", "0:", "K3C_cSICV:9/v."} }, RevocationId("_"), Attenuation { scopes: [Scope("-4Q4")], budget: Budget { max_calls: Some(11) }, expires_at: Some(Expiry(2051)) })

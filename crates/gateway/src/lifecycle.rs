@@ -450,7 +450,9 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             log,
         );
     }
-    if config.require_token_scope_for_action && !req.token.allows_scope(&req.action) {
+    if config.require_token_scope_for_action
+        && !req.token.allows_scope_for(&req.action, &req.resource)
+    {
         if let Some(out) = dry_run_would_deny(
             &mut log,
             req,

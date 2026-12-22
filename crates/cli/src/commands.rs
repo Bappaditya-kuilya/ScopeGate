@@ -125,6 +125,22 @@ pub fn token_issue(agent: &str, scope: &str, ttl_secs: u64, max_calls: u32) -> R
     token_issue_with_key(agent, scope, ttl_secs, max_calls, None)
 }
 
+fn validate_issue_scope(scope: &str) -> Result<(), String> {
+    let parsed = Scope::new(scope);
+    let spec = parsed.parse().ok_or_else(|| {
+        format!(
+            "invalid scope \"{scope}\": expected action or action:resource-glob (e.g. tools/call:gateway.health)"
+        )
+    })?;
+    if !scopegate_core::token::is_known_action(&spec.action) {
+        return Err(format!(
+            "invalid scope \"{scope}\": unknown action \"{}\"; scope must be an MCP action or action:resource-glob (for a tool use e.g. tools/call:{scope})",
+            spec.action
+        ));
+    }
+    Ok(())
+}
+
 pub fn token_issue_with_key(
     agent: &str,
     scope: &str,
@@ -132,6 +148,7 @@ pub fn token_issue_with_key(
     max_calls: u32,
     key_path: Option<&str>,
 ) -> Result<(), String> {
+    validate_issue_scope(scope)?;
     let key_path = resolve_key_path(key_path);
     let key = read_root_key(&key_path)?;
     let engine = BiscuitTokenEngine::new(key);
@@ -150,6 +167,7 @@ pub fn token_issue_with_key(
         .issue(&token)
         .map_err(|e| format!("issue failed: {e:?}"))?;
     println!("{encoded}");
+    eprintln!("granted scope: {scope}");
     Ok(())
 }
 
@@ -169,6 +187,7 @@ pub fn token_attenuate_with_key(
     ttl_secs: u64,
     key_path: Option<&str>,
 ) -> Result<(), String> {
+    validate_issue_scope(scope)?;
     let key_path = resolve_key_path(key_path);
     let key = read_root_key(&key_path)?;
     let engine = BiscuitTokenEngine::verifier(key.public());
@@ -192,6 +211,7 @@ pub fn token_attenuate_with_key(
         )
         .map_err(|e| format!("attenuate failed: {e:?}"))?;
     println!("{child}");
+    eprintln!("granted scope: {scope}");
     Ok(())
 }
 
