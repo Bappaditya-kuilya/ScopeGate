@@ -665,7 +665,7 @@ impl AppState {
             *self
                 .credential_broker
                 .lock()
-                .expect("credential broker lock") = None;
+                .unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
         let resolver = GatewaySecretResolver::from_config(&self.config.broker);
@@ -673,7 +673,7 @@ impl AppState {
         *self
             .credential_broker
             .lock()
-            .expect("credential broker lock") = Some(Box::new(broker));
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(broker));
     }
 
     pub fn with_store(mut self, store: Arc<dyn Store>) -> Self {
@@ -683,7 +683,7 @@ impl AppState {
 
     pub fn with_rate_tracker(self, tracker: InMemoryRateLimitTracker) -> Self {
         // Builder on owned state; no concurrent access possible.
-        *self.rate_tracker.lock().expect("fresh state lock") = Some(tracker);
+        *self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner()) = Some(tracker);
         self
     }
 
@@ -699,14 +699,14 @@ impl AppState {
     pub fn has_broker(&self) -> bool {
         self.credential_broker
             .lock()
-            .expect("credential broker lock")
+            .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
 
     pub fn has_rate_tracker(&self) -> bool {
         self.rate_tracker
             .lock()
-            .expect("rate tracker lock")
+            .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
 
@@ -723,7 +723,7 @@ impl AppState {
     /// Preserves an existing tracker across repeated hook preparation to keep runtime rate/budget
     /// state continuity (S1 restart-safe/runtime lifecycle behavior) unless hooks are disabled.
     pub fn configure_rate_limit_state(&self) {
-        let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
+        let mut rt = self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         if !self.config.runtime_hooks.enable_rate_limit_state {
             *rt = None;
             self.rate_limit_snapshot_dirty
@@ -752,7 +752,7 @@ impl AppState {
             return;
         }
         self.configure_rate_limit_state();
-        let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
+        let mut rt = self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         if rt.is_none() {
             *rt = Some(InMemoryRateLimitTracker::new(
                 self.config.rate_limits.clone(),
@@ -811,7 +811,7 @@ impl AppState {
         let mut synced = self
             .synced_revocations
             .lock()
-            .expect("synced revocations lock");
+            .unwrap_or_else(|e| e.into_inner());
         for id in ids {
             if !self.config.revoked_token_ids.iter().any(|x| x == &id)
                 && !synced.iter().any(|x| x == &id)
@@ -920,7 +920,7 @@ impl AppState {
             StoreApprovalStatus::Expired => broker::ApprovalStatus::TimedOut,
             StoreApprovalStatus::Pending => return,
         };
-        let mut approvals = self.approvals.lock().expect("approvals lock");
+        let mut approvals = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
         if approvals.get(&rec.id).is_some() {
             let _ = approvals.apply_replayed_status(&rec.id, local_status);
         }
@@ -952,7 +952,7 @@ impl AppState {
             .await
             .map_err(|e| format!("approval rehydration query failed (fail-closed): {e}"))?;
         let mut restored = 0usize;
-        let mut approvals = self.approvals.lock().expect("approvals lock");
+        let mut approvals = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
         for rec in pending {
             let req = ApprovalRequest {
                 id: rec.id.clone(),
@@ -1046,7 +1046,7 @@ impl AppState {
             ));
         }
         self.configure_rate_limit_state();
-        let mut rt = self.rate_tracker.lock().expect("rate tracker lock");
+        let mut rt = self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         let Some(tracker) = rt.as_mut() else {
             if self.config.runtime_hooks.enable_rate_limit_state {
                 tracing::warn!(
@@ -1090,7 +1090,7 @@ impl AppState {
             return Ok(false);
         };
         let local_snapshot = {
-            let rt = self.rate_tracker.lock().expect("rate tracker lock");
+            let rt = self.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
             let Some(tracker) = rt.as_ref() else {
                 if self.config.runtime_hooks.enable_rate_limit_state {
                     tracing::warn!(
@@ -1364,7 +1364,10 @@ impl AppState {
     /// Idempotent: a second call after success returns `true` immediately.
     pub async fn enable_redis_event_bus(&self, url: &str) -> bool {
         {
-            let queue = self.event_publish_tx.lock().expect("event publish lock");
+            let queue = self
+                .event_publish_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if queue.is_some() {
                 return true;
             }
@@ -1381,7 +1384,10 @@ impl AppState {
             return false;
         }
         let (publish_tx, publish_rx) = mpsc::unbounded_channel();
-        *self.event_publish_tx.lock().expect("event publish lock") = Some(publish_tx);
+        *self
+            .event_publish_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(publish_tx);
         tokio::spawn(event_bus::publish_loop(bus.clone(), publish_rx));
         let events_tx = self.events_tx.clone();
         tokio::spawn(async move {
@@ -1536,7 +1542,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
         }
 
         let engine = CedarPolicyEngine::compile(&src)?;
-        let mut engine_lock = self.cedar_engine.lock().expect("cedar engine lock");
+        let mut engine_lock = self.cedar_engine.lock().unwrap_or_else(|e| e.into_inner());
         *engine_lock = Some(engine);
 
         // Compute a simple hash of the policy source for cache versioning
@@ -1549,7 +1555,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
         // Set cache version (bumping version clears the cache)
         self.decision_cache
             .lock()
-            .expect("decision cache lock")
+            .unwrap_or_else(|e| e.into_inner())
             .set_version(version);
 
         Ok(version)
@@ -1563,12 +1569,14 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
 
     /// Get a reference to the Cedar engine if initialized.
     pub fn cedar_engine(&self) -> std::sync::MutexGuard<'_, Option<CedarPolicyEngine>> {
-        self.cedar_engine.lock().expect("cedar engine lock")
+        self.cedar_engine.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Get a mutable reference to the decision cache.
     pub fn decision_cache(&self) -> std::sync::MutexGuard<'_, DecisionCache> {
-        self.decision_cache.lock().expect("decision cache lock")
+        self.decision_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Dispatch an MCP call through pool→upstream abstraction with live stdio session forwarding.

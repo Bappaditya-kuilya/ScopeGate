@@ -940,7 +940,7 @@ async fn apply_rate_tracker(
 ) -> Result<(), String> {
     state.configure_rate_limit_state();
     let (decision, mutated) = {
-        let mut rt = state.rate_tracker.lock().expect("rate tracker lock");
+        let mut rt = state.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         let Some(tracker) = rt.as_mut() else {
             return Ok(());
         };

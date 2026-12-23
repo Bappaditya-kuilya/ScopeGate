@@ -1365,7 +1365,7 @@ pub async fn handle_v1_approvals(
         }
 
         let create_res = {
-            let mut approvals = state.approvals.lock().expect("approvals lock");
+            let mut approvals = state.approvals.lock().unwrap_or_else(|e| e.into_inner());
             approvals.create_with_binding(areq.clone(), req.expires_at, req.args_hash.clone())
         };
         if let Err(e) = create_res {
@@ -1445,7 +1445,7 @@ pub async fn handle_v1_approvals(
     };
     // Four-eyes: the principal resolving an approval must not be its requester.
     {
-        let approvals = state.approvals.lock().expect("approvals lock");
+        let approvals = state.approvals.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rec) = approvals.get(&req.id) {
             let requester = rec.request.principal.trim();
             if !requester.is_empty()
@@ -1499,7 +1499,7 @@ pub async fn handle_v1_approvals(
             let _ = state
                 .approvals
                 .lock()
-                .expect("approvals lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .resolve_with_meta(
                     &req.id,
                     decision,
@@ -1629,7 +1629,7 @@ pub async fn handle_v1_approvals_list(
     let mut ids = state
         .approvals
         .lock()
-        .expect("approvals lock")
+        .unwrap_or_else(|e| e.into_inner())
         .snapshot()
         .into_iter()
         .map(|r| r.request.id)
