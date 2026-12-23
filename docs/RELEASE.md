@@ -1,6 +1,6 @@
 # ScopeGate — Release Notes and Beta Path
 
-> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. `v0.2.0` is the latest preview tag; `main` carries unreleased beta-path work and the next planned tag is `v0.5.0-beta.1` only after all beta gates pass.
+> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate and is covered by the local/CI gates plus a validated non-publishing `workflow_dispatch` release run. The annotated `v0.5.0-beta.1` tag remains pending.
 
 ## Current `main` (pre-beta; next tag pending)
 
@@ -16,11 +16,11 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 - Optional Postgres adapter includes advisory-lock audit-tail serialization and migrations 005/006, but live Postgres tests remain env-gated and S2/HA are not validated for production.
 - Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`). `workflow_dispatch` validates the pipeline without publishing.
 
-**Remaining beta gates:** native TLS is deliberately deferred to a reverse proxy (ADR-014). Final release workflow validation (`workflow_dispatch` and the tag run), the final clean-clone stranger test, and the `v0.5.0-beta.1` annotated tag on protected `main` remain pending; no beta release artifacts are published yet.
+**Remaining beta gates:** native TLS is deliberately deferred to a reverse proxy (ADR-014). The non-publishing `workflow_dispatch` release validation passed on protected `main`; the remaining gate is the `v0.5.0-beta.1` annotated tag run on protected `main`, followed by verifying the published prerelease artifacts (signatures, SBOMs, manifest, provenance, multi-arch images). No beta release artifacts are published yet.
 
 ## Version
 
-Workspace version in `Cargo.toml`, `crates/cli/Cargo.toml`, and `VERSION` is currently `0.2.0` (the preview tag version). The beta version bump and tag will be made only after the release gates pass; do not label `v0.2.0` or current `main` as beta or production.
+Workspace version in `Cargo.toml`, `crates/cli/Cargo.toml`, and `VERSION` is `0.5.0-beta.1` on protected `main`. The tag has not been cut yet; do not label `v0.2.0`, `0.5.0-beta.1` on `main`, or any build as beta-released or production until the tag workflow succeeds and the release is verified.
 
 ## Build and verify from source
 
@@ -109,4 +109,4 @@ At that tag Cedar was still an optional adapter rather than the single decision 
 
 ## Tag and release
 
-`v0.2.0` is an annotated tag on protected `main`; do not tag a feature branch. The next candidate tag, `v0.5.0-beta.1`, must only be cut on protected `main` after the release workflow passes its non-publishing `workflow_dispatch` validation, all beta gates and the clean-clone stranger test pass on the release commit, and the release notes record evidence and remaining limits. Record stranger-test evidence and advisory links in release notes; keep hosted launch announcements deferred until the beta gates are green.
+`v0.2.0` is an annotated tag on protected `main`; do not tag a feature branch. The next candidate tag, `v0.5.0-beta.1`, must only be cut on protected `main` after the non-publishing `workflow_dispatch` release validation passed on `main`, all beta gates and the clean-clone stranger test pass on the release commit, and the release notes record evidence and remaining limits. Record stranger-test evidence and advisory links in release notes; keep hosted launch announcements deferred until the beta gates are green.

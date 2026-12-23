@@ -19,7 +19,7 @@
 
 ScopeGate is pre-release preview software. No released version is currently security-supported, and there are no backport or long-term-support guarantees. Security fixes target the latest `main`.
 
-The current preview tag is `v0.2.0`; the next planned beta tag is `v0.5.0-beta.1`, which has **not** been cut and is pending beta gates. Use `v0.2.0` or a later `main` commit for local preview evaluation only; do not use `v0.1.0`, which predates the `v0.2.0` security fixes.
+The current preview tag is `v0.2.0`; `main` carries the `v0.5.0-beta.1` beta candidate, with the version bumped and the non-publishing release validation passed on `main`. The annotated `v0.5.0-beta.1` tag has not been cut yet. Use `v0.2.0` or a later `main` commit for local preview evaluation only; do not use `v0.1.0`, which predates the `v0.2.0` security fixes.
 
 ## Current security posture (important)
 

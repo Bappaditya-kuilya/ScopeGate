@@ -1,6 +1,6 @@
 # ScopeGate
 
-Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.2.0` is the latest preview tag; `main` carries unreleased beta-path work. Not production-ready and no security or release sign-off.**
+Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate (version bumped, tag pending). Not production-ready and no security or release sign-off.**
 
 ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions are evaluated by a single compiled Cedar policy set at startup: a built-in starter pack (protocol handshake/list and `gateway.health` only) merged with configured Cedar policy and validated `[[rule]]` entries. Store-backed policy bodies can veto (forbid) but cannot grant. `tools/list` is filtered per principal. The gateway verifies signed Biscuit tokens when a root public key is configured, enforces taint/egress rules and four-eyes approvals bound to `args_hash`, injects resolved credentials at the transport edge while scrubbing canary markers from agent-visible output, and appends sealed hash-chained audit entries on covered request paths before returning (fail-closed if the audit append fails).
 

@@ -14,29 +14,32 @@ fn read(path: &str) -> String {
 }
 
 #[test]
-fn version_metadata_is_consistent_for_v0_2_0_preview() {
+fn version_metadata_is_consistent_for_0_5_0_beta_1_candidate() {
     let cargo = read("Cargo.toml");
     assert!(
-        cargo.contains("version = \"0.2.0\""),
-        "workspace package version must be 0.2.0"
+        cargo.contains("version = \"0.5.0-beta.1\""),
+        "workspace package version must be 0.5.0-beta.1"
     );
-    assert_eq!(read("VERSION").trim(), "0.2.0");
+    assert_eq!(read("VERSION").trim(), "0.5.0-beta.1");
     let cli = read("crates/cli/Cargo.toml");
     assert!(
-        cli.contains("version = \"0.2.0\""),
-        "scopegatectl package version must be 0.2.0"
+        cli.contains("version = \"0.5.0-beta.1\""),
+        "scopegatectl package version must be 0.5.0-beta.1"
     );
     let changelog = read("CHANGELOG.md");
     assert!(
-        changelog.contains("## [0.2.0]"),
-        "CHANGELOG must have a 0.2.0 preview section"
+        changelog.contains("## [0.5.0-beta.1]"),
+        "CHANGELOG must have a 0.5.0-beta.1 candidate section"
     );
 }
 
 #[test]
-fn release_docs_describe_v0_2_0_honest_preview() {
+fn release_docs_describe_0_5_0_beta_1_candidate() {
     let release = read("docs/RELEASE.md");
-    assert!(release.contains("v0.2.0"));
+    assert!(
+        release.contains("v0.5.0-beta.1"),
+        "release doc must reference the 0.5.0-beta.1 candidate tag"
+    );
     assert!(release.contains("Preview") || release.contains("preview"));
     assert!(
         release
@@ -46,7 +49,7 @@ fn release_docs_describe_v0_2_0_honest_preview() {
     );
     assert!(
         !release.contains("scopegate-gateway-v0.1.0"),
-        "release checklist must target v0.2.0, not v0.1.0"
+        "release checklist must target v0.5.0-beta.1, not v0.1.0"
     );
     for path in [
         "scripts/RELEASE_CHECKLIST.md",
@@ -58,8 +61,8 @@ fn release_docs_describe_v0_2_0_honest_preview() {
             "{path} still targets the old v0.1.0 preview"
         );
         assert!(
-            script.contains("v0.2.0") || script.contains("0.2.0"),
-            "{path} must target v0.2.0"
+            script.contains("v0.5.0-beta.1") || script.contains("0.5.0-beta.1"),
+            "{path} must target v0.5.0-beta.1"
         );
     }
     let compose = read("docker/compose.yml");
@@ -67,7 +70,7 @@ fn release_docs_describe_v0_2_0_honest_preview() {
         !compose.contains("production Compose"),
         "Compose is preview, not production"
     );
-    assert!(compose.contains("v0.2.0"));
+    assert!(compose.contains("v0.5.0-beta.1"));
 }
 
 #[test]
@@ -90,7 +93,7 @@ fn workflows_declare_least_privilege_permissions_and_release_is_prerelease() {
     let release = read(".github/workflows/release.yml");
     assert!(
         release.contains("prerelease: true"),
-        "preview v0.2.0 release must be marked prerelease"
+        "preview 0.5.0-beta.1 release must be marked prerelease"
     );
     assert!(
         release.contains("contents: write"),
