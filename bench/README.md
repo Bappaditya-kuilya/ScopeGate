@@ -20,6 +20,7 @@ Pytest-based attack benchmark harness for ScopeGate (PRD M4 / F10). Maps PRD att
 - `ci_artifacts.sh` — CI helper to run bench and emit standard artifacts (junit, json, md, latency, readme-table, env metadata with gateway context).
 - `pytest.ini` — markers for modes and attack classes.
 - `METHODOLOGY.md` — class definitions, modes, live enforcement evidence, latency/overhead reporting, CI artifacts, scenario coverage, and porting notes/mapping to `reference/tests`.
+- `LOAD_TEST.md` — reproducible end-to-end loopback load-test baseline via `scripts/run_load_test.sh` and recorded numbers/non-goals.
 
 ## Quick run
 ```bash

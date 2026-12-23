@@ -104,6 +104,14 @@ Dashboard:
 cd dashboard && npm ci && npm run build && cd ..
 ```
 
+Load smoke baseline (end-to-end loopback; not a G3/production performance sign-off):
+
+```bash
+bash scripts/run_load_test.sh
+```
+
+See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded baseline numbers, environment, and non-goals.
+
 Attack bench:
 
 ```bash

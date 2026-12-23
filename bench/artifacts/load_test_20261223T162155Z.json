@@ -1,0 +1,65 @@
+{
+  "started_at": "2026-12-23T16:21:57Z",
+  "finished_at": "2026-12-23T16:22:27Z",
+  "duration_s": 30.0,
+  "concurrency": 25,
+  "gateway_url": "http://127.0.0.1:61997",
+  "gateway_binary": "cargo run -p gateway --release",
+  "gateway_commit": "8331e6b",
+  "working_tree_dirty": false,
+  "gateway_config": "generated benchmark config (in-memory store, anonymous tools/call gateway.health permit)",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "host": {
+    "system": "Linux",
+    "release": "6.8.0-1073-aws",
+    "machine": "x86_64",
+    "cpu_count": 4
+  },
+  "target": {
+    "p50_ms": 2.0,
+    "p99_ms": 10.0,
+    "note": "PRD G3 added-latency target; this run is end-to-end HTTP over loopback"
+  },
+  "target_met": false,
+  "overall": {
+    "count": 23382,
+    "error_count": 0,
+    "error_rate": 0.0,
+    "p50_ms": 23.514077999607252,
+    "p99_ms": 101.32586199961224,
+    "min_ms": 0.3136300001642667,
+    "max_ms": 350.9495660000539,
+    "avg_ms": 29.242901656188437
+  },
+  "by_endpoint": {
+    "healthz": {
+      "count": 16368,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "fail_closed_count": 0,
+      "p50_ms": 20.518628999980137,
+      "p99_ms": 85.35234200007835,
+      "min_ms": 0.3136300001642667,
+      "max_ms": 350.9495660000539,
+      "avg_ms": 25.37094085422861
+    },
+    "mcp": {
+      "count": 7014,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "fail_closed_count": 0,
+      "p50_ms": 32.20473400006085,
+      "p99_ms": 115.52003699989655,
+      "min_ms": 1.3338649996512686,
+      "max_ms": 336.87170000030164,
+      "avg_ms": 38.27858092714343
+    }
+  },
+  "notes": [
+    "driver: Python stdlib urllib + ThreadPoolExecutor (oha/wrk not installed)",
+    "latency is end-to-end loopback HTTP round-trip, not isolated G3 hot-path overhead",
+    "error = HTTP status >= 400 or connection/request error",
+    "/mcp sends tools/call gateway.health permitted for anonymous by the generated benchmark config (parse + Cedar policy + audit path, in-memory store)",
+    "p50/p99: nearest-rank percentile over per-request latencies"
+  ]
+}
