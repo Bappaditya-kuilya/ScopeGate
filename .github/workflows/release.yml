@@ -372,7 +372,7 @@ jobs:
           version = os.environ["VERSION"]
           commit_sha = os.environ["COMMIT_SHA"]
           event_name = os.environ["EVENT_NAME"]
-          metas = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path("image-meta").glob("*.json"))]
+          metas = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path("image-meta").rglob("*.json"))]
           got = {(meta["image"], meta["arch"]) for meta in metas}
           required = {("gateway", "amd64"), ("gateway", "arm64"), ("dashboard", "amd64"), ("dashboard", "arm64")}
           if got != required:
@@ -635,7 +635,7 @@ jobs:
     name: Publish GitHub prerelease
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
-    needs: [prepare, sign]
+    needs: [prepare, sign, pg-tests]
     permissions:
       contents: write
     steps:
