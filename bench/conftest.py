@@ -36,6 +36,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=os.getenv("SCOPEGATE_GATEWAY_URL", ""),
         help="Live ScopeGate MCP/gateway base URL for integration cases (or $SCOPEGATE_GATEWAY_URL).",
     )
+    parser.addoption(
+        "--admin-url",
+        action="store",
+        default=os.getenv("SCOPEGATE_ADMIN_URL", ""),
+        help="Live ScopeGate admin-plane base URL (or $SCOPEGATE_ADMIN_URL; default http://127.0.0.1:8081 when gateway-url is set).",
+    )
 
 
 @pytest.fixture(scope="session")
@@ -51,6 +57,17 @@ def enforce(bench_mode: str) -> bool:
 @pytest.fixture(scope="session")
 def gateway_url(pytestconfig: pytest.Config) -> str:
     return str(pytestconfig.getoption("--gateway-url") or "").strip()
+
+
+@pytest.fixture(scope="session")
+def admin_url(pytestconfig: pytest.Config, gateway_url: str) -> str:
+    raw = str(pytestconfig.getoption("--admin-url") or "").strip()
+    if raw:
+        return raw
+    if gateway_url:
+        # Split-listener default: admin plane is loopback :8081 unless overridden.
+        return "http://127.0.0.1:8081"
+    return ""
 
 
 @pytest.fixture(scope="session")

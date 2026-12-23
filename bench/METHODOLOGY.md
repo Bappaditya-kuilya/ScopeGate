@@ -2,7 +2,7 @@
 
 Status: runnable pytest harness for PRD M4 with gateway-independent local models plus gateway-dependent/live integration cases. Provides local enforcement evidence, live-gateway enforcement evidence path (probe/policy/latency checks when endpoint configured), stronger enforce-mode assertions, latency/overhead reporting, and CI artifacts. Collection/execution succeed without a gateway (live cases xfail with explicit reasons when unconfigured).
 
-**Non-live baseline expectation:** `38 passed, 7 xfailed` with explicit gateway-dependent reasons recorded in test output and report artifacts (7 live-integration/env-gated cases when gateway URL not configured). With a configured gateway, injection/taint-egress, rug-pull stable-pin, secret-redaction, and confused-deputy concurrent MCP isolation live E2E cases can pass when enforcement evidence is observed.
+**Non-live baseline expectation:** `38 passed, 9 xfailed` with explicit gateway-dependent reasons recorded in test output and report artifacts (9 live-integration/env-gated cases when gateway URL not configured). With a configured gateway, injection/taint-egress, rug-pull stable-pin, secret-redaction, and confused-deputy concurrent MCP isolation live E2E cases can pass when enforcement evidence is observed.
 
 ## Semantics
 - **pass**: modeled attack/edge case blocked or invariant preserved by local model/enforcement checks, or live gateway evidence observed (probe/policy denial/latency) when configured and enforced.

@@ -132,7 +132,7 @@ try:
     ctx["mode"] = mode  # explicit run mode
 except Exception as e:
     ctx["gateway_env_error"] = str(e)
-ctx["expected_baseline"] = "non-live baseline: 38 passed, 7 xfailed; live-configured runs may pass reachable/enforced live integration cases"
+ctx["expected_baseline"] = "non-live baseline: 38 passed, 9 xfailed; live-configured runs may pass reachable/enforced live integration cases"
 with open(out, "w", encoding="utf-8") as f:
     json.dump(ctx, f, indent=2, sort_keys=True)
     f.write("\n")

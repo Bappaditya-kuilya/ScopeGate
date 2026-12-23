@@ -8,7 +8,7 @@ Pytest-based attack benchmark harness for ScopeGate (PRD M4 / F10). Maps PRD att
 - **xfail**: gateway-dependent capability not currently enforced/provable, or live integration case when endpoint not configured/reachable; documented reason in test output and captured explicitly in reports/artifacts, does not fail CI by default.
 - **skip**: reserved for environment gating (not used for core coverage).
 - **enforce mode**: stronger assertions require modeled attacks/denials to hold as blocked evidence; live policy checks must observe denial when reachable.
-- **Baseline expectation (no live gateway configured):** `38 passed, 7 xfailed` — 7 live-integration/env-gated cases xfailed with explicit reasons. With a configured gateway, wired live E2E cases (injection/taint egress, rug-pull stable-pin, secret redaction, confused-deputy concurrent MCP isolation) can pass when enforcement evidence is observed.
+- **Baseline expectation (no live gateway configured):** `38 passed, 9 xfailed` — 9 live-integration/env-gated cases xfailed with explicit reasons. With a configured gateway, wired live E2E cases (injection/taint egress, rug-pull stable-pin, secret redaction, confused-deputy concurrent MCP isolation) can pass when enforcement evidence is observed.
 - **Live gateway configured (`SCOPEGATE_GATEWAY_URL` reachable):** live integration probe/policy-denial/latency/E2E cases can pass when enforced; cases that cannot be proven on the configured gateway xfail with precise reasons (no fake pass).
 
 ## Layout

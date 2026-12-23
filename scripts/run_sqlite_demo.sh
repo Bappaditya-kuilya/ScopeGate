@@ -96,6 +96,14 @@ action = "tools/call"
 resource = "demo.echo"
 decision = "permit"
 
+# Admin-only demo tool: proves spoofed anonymous identity claims are ignored
+# (bench live identity-spoof case); upstream does not need to implement it.
+[[rule]]
+principal = "admin"
+action = "tools/call"
+resource = "demo.privileged"
+decision = "permit"
+
 # Keep task API demo path allowed for basic flow coverage.
 [[rule]]
 principal = "agent"

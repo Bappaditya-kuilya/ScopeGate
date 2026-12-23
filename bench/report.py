@@ -231,7 +231,7 @@ def _run_context(args: argparse.Namespace | None = None) -> dict[str, Any]:
     else:
         ctx["gateway_probe"] = "not_configured"
     # expected baseline evidence semantics (documented)
-    ctx["expected_baseline"] = "non-live baseline: 38 passed, 7 xfailed; live-configured runs may pass reachable/enforced live integration cases"
+    ctx["expected_baseline"] = "non-live baseline: 38 passed, 9 xfailed; live-configured runs may pass reachable/enforced live integration cases"
     return ctx
 
 
