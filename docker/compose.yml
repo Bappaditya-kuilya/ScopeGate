@@ -1,4 +1,4 @@
-# ScopeGate — preview Compose (v0.2.0)
+# ScopeGate — preview Compose (v0.5.0-beta.1)
 #
 # Default profile: gateway (distroless, SQLite WAL) + static dashboard.
 #   docker compose -f docker/compose.yml up --build
@@ -29,7 +29,7 @@ services:
       dockerfile: docker/Dockerfile.gateway
       args:
         RUST_IMAGE: ${RUST_IMAGE:-rust:1-bookworm}
-    image: ${SCOPEGATE_GATEWAY_IMAGE:-scopegate-gateway:v0.2.0}
+    image: ${SCOPEGATE_GATEWAY_IMAGE:-scopegate-gateway:v0.5.0-beta.1}
     # Bind the admin HTTP API to loopback on the host (F-08). Use a reverse
     # proxy with TLS/auth for remote access; do not publish to 0.0.0.0.
     ports:
@@ -103,7 +103,7 @@ services:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8081}
         VITE_STREAM_PATH: ${VITE_STREAM_PATH:-/v1/stream}
         VITE_API_TIMEOUT_MS: ${VITE_API_TIMEOUT_MS:-10000}
-    image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.2.0}
+    image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.5.0-beta.1}
     ports:
       - "${DASHBOARD_HOST_PORT:-3000}:8080"
     depends_on:

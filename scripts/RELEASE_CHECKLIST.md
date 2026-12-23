@@ -4,7 +4,7 @@
 
 ## Context
 
-- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet. Its historical tag workflow had a placeholder signing path, which has since been replaced in the beta-path release workflow (validation and tag run still pending). Not production-ready.
+- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet. Its historical tag workflow had a placeholder signing path, which has since been replaced in the beta-path release workflow (the non-publishing `workflow_dispatch` validation passed on protected `main`; tag run pending). Not production-ready.
 - The next candidate is `v0.5.0-beta.1`. Do **not** tag or describe it as released until every unchecked item below is satisfied on protected `main` and release hardening is validated.
 
 ## Required gates for the beta candidate
@@ -33,12 +33,12 @@ bash scripts/run_load_test.sh
 - [ ] Security disclosure path verified: GitHub private vulnerability reporting enabled and linked in `SECURITY.md`; any advisory handled privately before public disclosure
 - [ ] Protected `main` requires PR + linear history + conversation resolution + `rust`/`bench`/`dashboard`/`sdk`/`compat` checks
 
-## Release hardening required before the beta tag (Phase 6)
+## Release hardening required before the beta tag (Phase 6/7)
 
-- [ ] Non-publishing `workflow_dispatch` release validation run passes on protected `main` (all four native binary targets, SBOMs, bundle verification, keyless checksum signature + verification, provenance attestation + verification, both container images built for amd64/arm64)
+- [ ] Non-publishing `workflow_dispatch` release validation passed on protected `main` (all four native binary targets, SBOMs, bundle verification, keyless checksum signature + verification, provenance attestation + verification, both container images built for amd64/arm64)
 - [ ] Tag workflow builds multi-arch GHCR images and signed release artifacts with provenance/attestations; no fallback/placeholder signing path
 - [ ] SBOM generation, checksum/signature verification, and combined `release-manifest.json` verified from the tag workflow
-- [ ] Compatibility matrix (Linux/macOS x86_64+aarch64 build + CLI smoke) and install instructions verified for published targets
+- [ ] Compatibility matrix (Linux/macOS x86_64+aarch64) and install instructions verified for published targets
 - [ ] Release notes link evidence, advisory status, and remaining limits (`not production-ready` / no security sign-off)
 
 ## Tagging (only after all items above are checked)

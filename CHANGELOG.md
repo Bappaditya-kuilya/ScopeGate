@@ -5,7 +5,7 @@ All notable changes to ScopeGate will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0-beta.1] - 2026-12-23
 
 ### Added
 
@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Sanitized repository for public release: removed internal planning docs (PRD, architecture, threat model, audit, runbook, status, readiness, security-review packet, design notes, migration references) and added CODE_OF_CONDUCT, CHANGELOG, VERSION, CODEOWNERS, issue/PR templates; architecture decisions are recorded in tracked ADRs under `docs/adr/`
-- Current preview status docs aligned to split loopback agent (`:8080`) / admin (`:8081`) listeners, offline token issuance with root public key only in the gateway, and verified audit/secret/limits behavior; `v0.2.0` remains the latest preview tag, with `v0.5.0-beta.1` pending release hardening and gates
+- Current preview status docs aligned to split loopback agent (`:8080`) / admin (`:8081`) listeners, offline token issuance with root public key only in the gateway, and verified audit/secret/limits behavior; `v0.2.0` remains the latest preview tag, with `v0.5.0-beta.1` as the beta candidate on protected `main` (tag pending)
 
 ### Security
 

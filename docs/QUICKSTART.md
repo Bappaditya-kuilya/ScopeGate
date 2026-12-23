@@ -1,6 +1,6 @@
 # ScopeGate — quickstart (pre-beta preview)
 
-> ScopeGate is a **pre-beta preview**, not production-ready. There is **no security sign-off**. `v0.2.0` is the latest preview tag; no signed/release-hardened artifacts are published yet, and `main` carries unreleased beta-path work. Use for local evaluation only.
+> ScopeGate is a **pre-beta preview**, not production-ready. There is **no security sign-off**. `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate; no signed/release-hardened artifacts are published yet. Use for local evaluation only.
 
 ## Prerequisites
 

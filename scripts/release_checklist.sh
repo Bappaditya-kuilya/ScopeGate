@@ -30,8 +30,8 @@ Docs, security, and clean-clone proof
 - [ ] GitHub private vulnerability reporting enabled and linked in SECURITY.md; advisories handled privately first
 - [ ] Protected main requires PR + linear history + conversation resolution + rust/bench/dashboard/sdk/compat checks
 
-Release hardening before beta tag (Phase 6)
-- [ ] Non-publishing workflow_dispatch release validation passes on protected main (4 native binary targets, SBOMs, bundle verification, keyless checksum signature + verification, provenance attestation + verification, amd64/arm64 container builds)
+Release hardening before beta tag (Phase 6/7)
+- [ ] Non-publishing workflow_dispatch release validation passed on protected main (4 native binary targets, SBOMs, bundle verification, keyless checksum signature + verification, provenance attestation + verification, amd64/arm64 container builds)
 - [ ] Tag workflow builds multi-arch GHCR images + signed artifacts + provenance/attestations; no fallback/placeholder signing
 - [ ] SBOM generation, checksum/signature verification, and combined release-manifest.json verified from tag workflow
 - [ ] Compatibility matrix (Linux/macOS x86_64+aarch64 build + CLI smoke) and install docs verified
