@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# ScopeGate gateway — production multi-stage distroless image.
+# ScopeGate gateway — pre-beta preview multi-stage distroless image.
 #
 # Runtime env (defaults preserved if unset):
 #   GATEWAY_CONFIG=/app/scopegate.toml

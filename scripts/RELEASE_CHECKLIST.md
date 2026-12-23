@@ -4,8 +4,8 @@
 
 ## Context
 
-- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet and the workflow signing path is still a placeholder. Not production-ready.
-- The next candidate is `v0.5.0-beta.1`. Do **not** tag or describe it as released until every unchecked item below is satisfied on protected `main` and release hardening is complete.
+- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet. Its historical tag workflow had a placeholder signing path, which has since been replaced in the beta-path release workflow (validation and tag run still pending). Not production-ready.
+- The next candidate is `v0.5.0-beta.1`. Do **not** tag or describe it as released until every unchecked item below is satisfied on protected `main` and release hardening is validated.
 
 ## Required gates for the beta candidate
 
@@ -31,13 +31,14 @@ bash scripts/run_load_test.sh
 - [ ] Clean-clone stranger test following `README.md` / `docs/QUICKSTART.md` completes from a fresh clone; record commit, build/runtime elapsed time, commands, and observed allow/deny/audit outcomes (cold release build can take several minutes; Phase 5 measured ~8.5 min build)
 - [ ] `CHANGELOG.md`, `docs/RELEASE.md`, `README.md`, `SECURITY.md`, `VERSION`, workspace/Cargo versions, and Docker tags match the candidate version and say beta/preview honestly (never production)
 - [ ] Security disclosure path verified: GitHub private vulnerability reporting enabled and linked in `SECURITY.md`; any advisory handled privately before public disclosure
-- [ ] Protected `main` requires PR + linear history + conversation resolution + `rust`/`bench`/`dashboard`/`sdk` checks
+- [ ] Protected `main` requires PR + linear history + conversation resolution + `rust`/`bench`/`dashboard`/`sdk`/`compat` checks
 
 ## Release hardening required before the beta tag (Phase 6)
 
-- [ ] Release workflow builds multi-arch images and signed artifacts with provenance/attestations; no placeholder signing path
-- [ ] SBOM generation and artifact/manifest checks verified from the tag workflow
-- [ ] Compatibility matrix and install instructions verified for published targets
+- [ ] Non-publishing `workflow_dispatch` release validation run passes on protected `main` (all four native binary targets, SBOMs, bundle verification, keyless checksum signature + verification, provenance attestation + verification, both container images built for amd64/arm64)
+- [ ] Tag workflow builds multi-arch GHCR images and signed release artifacts with provenance/attestations; no fallback/placeholder signing path
+- [ ] SBOM generation, checksum/signature verification, and combined `release-manifest.json` verified from the tag workflow
+- [ ] Compatibility matrix (Linux/macOS x86_64+aarch64 build + CLI smoke) and install instructions verified for published targets
 - [ ] Release notes link evidence, advisory status, and remaining limits (`not production-ready` / no security sign-off)
 
 ## Tagging (only after all items above are checked)
@@ -48,7 +49,7 @@ bash scripts/run_load_test.sh
 4. Create and push the annotated tag on protected `main`:
    `git tag -a v0.5.0-beta.1 -m "ScopeGate v0.5.0-beta.1 — beta preview (not production-ready)"`
    `git push origin v0.5.0-beta.1`
-5. Verify the tag workflow publishes the expected prerelease artifacts, checksums, manifest, SBOM, and provenance; keep the release marked prerelease.
+5. Verify the tag workflow publishes the expected prerelease artifacts, checksums, manifest, SBOM, provenance, and signed multi-arch images; keep the release marked prerelease.
 
 ## Known limits (do not claim beyond evidence)
 

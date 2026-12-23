@@ -138,12 +138,12 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 - Secret scrubbing covers resolved canary values and known secret marker patterns, not arbitrary encoded or semantic exfiltration.
 - Audit append-before-return and keyed verification are proven on covered MCP and mutating admin API paths, not every lifecycle/background path.
 - `scopegate.toml.example` contains permissive local demo rules; do not use it as a secure default. `docker/scopegate.toml` keeps only the starter safe surface and a no-op rule.
-- Release workflow signing/provenance/SBOM hardening, multi-arch images, and the `v0.5.0-beta.1` tag are pending beta gates.
+- Release workflow hardening (four-target native binaries, CycloneDX SBOMs, keyless Sigstore signing, GitHub provenance attestations, multi-arch GHCR images, compatibility CI) is implemented in the beta path, but the `v0.5.0-beta.1` tag, final workflow validation, and published signed artifacts remain pending.
 
 ## Documentation
 
 - [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — quickstart (local + Docker; first release build takes several minutes)
-- [`docs/RELEASE.md`](docs/RELEASE.md) — current pre-beta state, historical `v0.2.0` notes, and release/tag path
+- [`docs/RELEASE.md`](docs/RELEASE.md) — current pre-beta state, release workflow/verification, historical `v0.2.0` notes, and release/tag path
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor lanes, gates, and PR rules
 - [`SECURITY.md`](SECURITY.md) — security policy, reporting, and current gaps
 - [`bench/README.md`](bench/README.md) / [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md) — attack bench usage and coverage

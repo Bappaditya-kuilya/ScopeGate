@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build ScopeGate release artifacts (T18 prep): build the workspace binaries,
-# copy them into dist/<version>/ with versioned names, and emit SHA256SUMS
-# plus release-manifest.json. This script does NOT build Docker images
-# (separate step: docker build -f docker/Dockerfile.gateway -t
-# scopegate-gateway:<version> .), does NOT tag, and does NOT upload/publish
-# anything. See docs/RELEASE.md and scripts/release_checklist.sh.
+# Build ScopeGate release artifacts (single host target): build workspace
+# binaries, copy them into dist/<version>/ with versioned names, and emit
+# SHA256SUMS plus release-manifest.json. This script does NOT build Docker
+# images or a multi-target bundle; CI assembles targets/SBOMs with
+# scripts/release_bundle.py. No tagging or publishing happens here. See
+# docs/RELEASE.md and scripts/release_checklist.sh.
 #
 # Usage: scripts/build_release.sh [VERSION] [--allow-dirty] [--dry-run]
 #                                [--out-dir DIR]
@@ -132,16 +132,16 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   would run:      cargo build --release --locked -p gateway -p scopegate-ctl
   would copy:     target/release/$GATEWAY_BIN -> $OUT_DIR_ABS/$GATEWAY_DEST
   would copy:     target/release/$CLI_BIN -> $OUT_DIR_ABS/$CLI_DEST
-  would write:    $OUT_DIR_ABS/SHA256SUMS
+  would write:    $OUT_DIR_ABS/SHA256SUMS (computed with python3)
   would write:    $OUT_DIR_ABS/release-manifest.json
-  docker:         not built here (separate step: docker build -f docker/Dockerfile.gateway -t scopegate-gateway:$VERSION .)
+  docker:         not built here (release workflow builds multi-arch images)
   publish/tag:    none (no uploads, no git tag)
 EOF
   exit 0
 fi
 
 # --- Preconditions ----------------------------------------------------------
-for tool in cargo rustc python3 sha256sum git; do
+for tool in cargo rustc python3 git; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "[build_release] ERROR: required tool not found: $tool" >&2
     echo "[build_release] Hint: run scripts/check_rust_toolchain.sh (and scripts/install_rust_toolchain.sh if needed)." >&2
@@ -183,9 +183,26 @@ done
 
 ARTIFACT_NAMES=("$GATEWAY_DEST" "$CLI_DEST")
 
-# --- Checksums ---------------------------------------------------------------
+# --- Checksums (cross-platform: macOS has no sha256sum) ----------------------
 echo "[build_release] writing: $OUT_DIR_ABS/SHA256SUMS"
-(cd "$OUT_DIR_ABS" && sha256sum "${ARTIFACT_NAMES[@]}" > SHA256SUMS)
+python3 - "$OUT_DIR_ABS" "${ARTIFACT_NAMES[@]}" <<'PY'
+import hashlib
+import os
+import sys
+
+out_dir = sys.argv[1]
+names = sys.argv[2:]
+lines = []
+for name in sorted(names):
+    path = os.path.join(out_dir, name)
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    lines.append(f"{digest.hexdigest()}  {name}\n")
+with open(os.path.join(out_dir, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+    fh.writelines(lines)
+PY
 
 # --- Manifest ------------------------------------------------------------------
 BUILT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

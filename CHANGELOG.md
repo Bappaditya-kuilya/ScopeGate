@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request timeout (30 s), max body size (1 MiB), and optional concurrency limits; poison-safe request-path locks (ADR-014 defers native TLS to a reverse proxy)
 - Managed attack-bench matrix (fresh local SQLite+stdio gateway per mode), parser fuzz smoke targets, and a recorded 30 s loopback load-smoke baseline (`target_met: false`)
 - CI `cargo audit` and `cargo deny check` steps
+- Release hardening: four-target native build matrix (Linux/macOS x86_64+aarch64), CycloneDX JSON SBOMs for binaries and source, macOS-safe per-target checksums and combined manifest assembly/verification (`scripts/release_bundle.py`), keyless Sigstore checksum signing, GitHub build provenance attestations, native-arch multi-arch GHCR image builds, compatibility CI, and non-publishing `workflow_dispatch` validation
 - Durable approval fields (migration 005) and Postgres advisory-lock tail serialization tests (live Postgres env-gated; S2/HA not production-validated)
 
 ### Changed
