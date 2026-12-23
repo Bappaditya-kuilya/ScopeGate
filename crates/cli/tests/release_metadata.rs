@@ -141,3 +141,20 @@ fn release_workflow_hardens_signing_sbom_provenance_and_multiarch() {
     assert!(bundle_script.contains("SHA256SUMS"));
     assert!(bundle_script.contains("CycloneDX"));
 }
+
+#[test]
+fn release_workflow_reads_pre_downloaded_image_metadata_recursively() {
+    let release = read(".github/workflows/release.yml");
+    assert!(
+        release.contains("Path(\"image-meta\").rglob(\"*.json\")"),
+        "downloaded per-arch image metadata lives in artifact subdirectories; merge must recurse"
+    );
+    assert!(
+        !release.contains("Path(\"image-meta\").glob(\"*.json\")"),
+        "non-recursive image-meta glob finds no files when downloading multiple named artifacts"
+    );
+    assert!(
+        release.contains("needs: [prepare, sign, pg-tests]"),
+        "publishing a prerelease must wait for the Postgres test job"
+    );
+}
