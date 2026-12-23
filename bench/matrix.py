@@ -48,6 +48,7 @@ class ModeResult:
     gateway_managed: bool = False
     probe_ok: bool = False
     probe_info: str = ""
+    admin_url: str | None = None
 
 
 @dataclass
@@ -77,6 +78,8 @@ def start_gateway(
     demo_config: bool = True,
     dry_run: bool = False,
     data_dir: Path | None = None,
+    admin_port: int | None = None,
+    admin_token: str | None = None,
 ) -> tuple[subprocess.Popen, str]:
     """Start the gateway via scripts/run_sqlite_demo.sh on the given port.
 
@@ -90,6 +93,10 @@ def start_gateway(
     env["SCOPEGATE_BIND_ADDR"] = gateway_addr
     env["SCOPEGATE_BENCH_MODE"] = "baseline"  # default for gateway startup
     env["GATEWAY_DRY_RUN"] = "true" if dry_run else "false"
+    if admin_port is not None:
+        env["GATEWAY_ADMIN_ADDR"] = f"127.0.0.1:{admin_port}"
+    if admin_token is not None:
+        env["SCOPEGATE_ADMIN_TOKEN"] = admin_token
     if data_dir is not None:
         env["SCOPEGATE_DEMO_DATA_DIR"] = str(data_dir)
 
@@ -175,6 +182,8 @@ def run_bench_mode(
     gateway_managed: bool = False,
     probe_ok: bool | None = None,
     probe_info: str | None = None,
+    admin_url: str | None = None,
+    admin_token: str | None = None,
 ) -> ModeResult:
     """Run bench for a single mode, capturing artifacts."""
     mode_dir = out_dir / mode
@@ -184,6 +193,10 @@ def run_bench_mode(
     env["SCOPEGATE_GATEWAY_URL"] = gateway_url
     env["SCOPEGATE_BENCH_MODE"] = mode
     env["BENCH_OUT_DIR"] = str(mode_dir)
+    if admin_url:
+        env["SCOPEGATE_ADMIN_URL"] = admin_url
+    if admin_token is not None:
+        env["SCOPEGATE_ADMIN_TOKEN"] = admin_token
 
     # Run full suite with latency export
     junit_path = mode_dir / "bench-junit.xml"
@@ -314,6 +327,7 @@ def run_bench_mode(
         gateway_managed=gateway_managed,
         probe_ok=probe_ok,
         probe_info=probe_info,
+        admin_url=admin_url,
     )
 
 
@@ -483,13 +497,25 @@ def main(argv: list[str] | None = None) -> int:
         for mode in modes:
             dry_run = mode == "dryrun"
             port = args.gateway_port or find_free_port()
+            admin_port = find_free_port()
+            while admin_port == port:
+                admin_port = find_free_port()
+            admin_url = f"http://127.0.0.1:{admin_port}"
+            admin_token = "bench-admin-token"
             print(f"\n=== Running mode: {mode} (managed gateway, dry_run={str(dry_run).lower()}) ===")
             with tempfile.TemporaryDirectory(prefix=f"scopegate-bench-{mode}-") as tmp:
                 data_dir = Path(tmp)
-                print(f"Starting gateway on port {port}, data_dir={data_dir}...")
-                gateway_proc, gateway_url = start_gateway(port, root, dry_run=dry_run, data_dir=data_dir)
+                print(f"Starting gateway on port {port}, admin port {admin_port}, data_dir={data_dir}...")
+                gateway_proc, gateway_url = start_gateway(
+                    port,
+                    root,
+                    dry_run=dry_run,
+                    data_dir=data_dir,
+                    admin_port=admin_port,
+                    admin_token=admin_token,
+                )
                 gateway_pid = gateway_proc.pid
-                print(f"Gateway PID: {gateway_pid}, URL: {gateway_url}")
+                print(f"Gateway PID: {gateway_pid}, URL: {gateway_url}, admin URL: {admin_url}")
                 try:
                     print("Waiting for gateway ready...")
                     probe_ok, probe_info = wait_for_gateway_ready(gateway_url, timeout_s=30.0)
@@ -507,6 +533,8 @@ def main(argv: list[str] | None = None) -> int:
                         gateway_managed=True,
                         probe_ok=probe_ok,
                         probe_info=probe_info,
+                        admin_url=admin_url,
+                        admin_token=admin_token,
                     )
                 finally:
                     print(f"Stopping gateway (pid {gateway_pid})...")
@@ -566,6 +594,7 @@ def main(argv: list[str] | None = None) -> int:
                 "gateway_url": r.gateway_url,
                 "gateway_port": r.gateway_port,
                 "gateway_pid": r.gateway_pid,
+                "admin_url": r.admin_url,
                 "dry_run": r.dry_run,
                 "gateway_managed": r.gateway_managed,
                 "probe_ok": r.probe_ok,

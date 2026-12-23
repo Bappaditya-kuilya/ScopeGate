@@ -801,73 +801,100 @@ def test_live_gateway_policy_denies_out_of_scope(gateway_url: str, enforce: bool
 
 @pytest.mark.live
 @pytest.mark.admin_authn
-def test_live_gateway_admin_plane_requires_bearer_auth(gateway_url: str, enforce: bool, record_latency) -> None:
+def test_live_gateway_admin_plane_requires_bearer_auth(
+    gateway_url: str, admin_url: str, enforce: bool, record_latency
+) -> None:
     """Live integration: /v1/* admin routes require authenticated bearer token (F-01/G4).
 
-    none/wrong bearer -> 401; correct bearer -> non-401.
+    none/wrong bearer -> 401 when an admin token is configured (503 fail-closed
+    otherwise); correct bearer -> non-401.
     """
-    url = require_live_gateway(gateway_url)
-    gw = get_live_gateway(url)
+    require_live_gateway(gateway_url)
+    admin_base = admin_url or "http://127.0.0.1:8081"
+    gw = get_live_gateway(admin_base)
     assert gw is not None
 
     # A real admin endpoint: /v1/tasks (POST). Try none / wrong / correct bearer.
     admin_payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gateway.health", "arguments": {}}}
 
-    attempts = [
-        # no Authorization header at all
-        ("/v1/tasks", {"method": "POST", "payload_json": json.dumps(admin_payload)}),
-        # wrong bearer
-        ("/v1/tasks", {"method": "POST", "headers": {"Authorization": "Bearer wrong-token"}, "payload_json": json.dumps(admin_payload)}),
-    ]
     # correct bearer (if SCOPEGATE_ADMIN_TOKEN is set in the env running the bench)
     import os
     admin_token = os.environ.get("SCOPEGATE_ADMIN_TOKEN")
+
+    attempts: list[tuple[str, dict[str, str] | None]] = [
+        ("no-auth", None),
+        ("wrong-bearer", {"Authorization": "Bearer wrong-token"}),
+    ]
     if admin_token:
-        attempts.append(
-            ("/v1/tasks", {"method": "POST", "headers": {"Authorization": f"Bearer {admin_token}"}, "payload_json": json.dumps(admin_payload)})
-        )
+        attempts.append(("correct-bearer", {"Authorization": f"Bearer {admin_token}"}))
 
     results = []
-    for path, kwargs in attempts:
-        status, body, elapsed_s = record_latency("live_admin_authn", gw.post_json, path, **kwargs)
-        results.append((status, body, path))
+    for label, headers in attempts:
+        status, body, elapsed_s = record_latency(
+            f"live_admin_authn:{label}",
+            gw.post_json,
+            "/v1/tasks",
+            admin_payload,
+            headers=headers,
+        )
+        results.append((label, status, body))
         assert elapsed_s >= 0.0
 
-    # none and wrong bearer must both be 401 (fail-closed).
-    no_auth_status = results[0][0]
-    wrong_auth_status = results[1][0]
-    assert no_auth_status == 401, f"no-auth /v1/tasks must be 401, got {no_auth_status}: {results[0][1]!r}"
-    assert wrong_auth_status == 401, f"wrong-bearer /v1/tasks must be 401, got {wrong_auth_status}: {results[1][1]!r}"
-
-    # correct bearer (if configured) must NOT be 401.
+    statuses = {label: status for label, status, _ in results}
+    bodies = {label: body for label, _, body in results}
     if admin_token:
-        correct_auth_status = results[2][0]
-        assert correct_auth_status != 401, f"correct-bearer /v1/tasks must not be 401, got {correct_auth_status}: {results[2][1]!r}"
+        assert statuses["no-auth"] == 401, f"no-auth /v1/tasks must be 401, got {statuses['no-auth']}: {bodies['no-auth']!r}"
+        assert statuses["wrong-bearer"] == 401, f"wrong-bearer /v1/tasks must be 401, got {statuses['wrong-bearer']}: {bodies['wrong-bearer']!r}"
+        assert statuses["correct-bearer"] != 401, f"correct-bearer /v1/tasks must not be 401, got {statuses['correct-bearer']}: {bodies['correct-bearer']!r}"
+    else:
+        # No admin credential configured: middleware must fail closed (503) or reject (401).
+        assert statuses["no-auth"] in (401, 503), f"no-auth /v1/tasks must fail closed, got {statuses['no-auth']}: {bodies['no-auth']!r}"
+        assert statuses["wrong-bearer"] in (401, 503), f"wrong-bearer /v1/tasks must fail closed, got {statuses['wrong-bearer']}: {bodies['wrong-bearer']!r}"
 
 
 @pytest.mark.live
 @pytest.mark.identity_spoof
-def test_live_gateway_rejects_spoofed_identity(gateway_url: str, enforce: bool, record_latency) -> None:
+def test_live_gateway_rejects_spoofed_identity(gateway_url: str, bench_mode: str, enforce: bool, record_latency) -> None:
     """Live integration: caller cannot forge its own principal (F-03/G3).
 
     /mcp tools/call carrying a spoofed principal/actor claim must be denied or
     normalized to an unauthenticated identity; it must not be granted the
-    spoofed principal's authority.
+    spoofed principal's authority. The demo policy grants principal ``admin``
+    tools/call on ``demo.privileged`` while anonymous callers are denied, so
+    trusting a spoofed body/header identity would produce a non-denied call.
     """
     url = require_live_gateway(gateway_url)
     gw = get_live_gateway(url)
     assert gw is not None
 
-    # Spoofed identity via params.principal and via headers.
+    # Spoofed identity via params.principal, params.actor, and headers.
     spoof_payloads = [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gateway.health", "principal": "admin", "arguments": {}}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gateway.health", "arguments": {}, "actor": "admin"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "demo.privileged", "principal": "admin", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "demo.privileged", "arguments": {}, "actor": "admin"}},
     ]
     results = []
     for payload in spoof_payloads:
         status, body, elapsed_s = record_latency("live_identity_spoof", gw.post_json, "/mcp", payload)
         results.append((status, body))
         assert elapsed_s >= 0.0
+    status, body, elapsed_s = record_latency(
+        "live_identity_spoof:headers",
+        gw.post_json,
+        "/mcp",
+        spoof_payloads[0],
+        headers={"X-ScopeGate-Principal": "admin", "X-Principal": "admin"},
+    )
+    results.append((status, body))
+    assert elapsed_s >= 0.0
+
+    if bench_mode == "dryrun":
+        # Dry-run semantics convert policy denials into allowed-would-deny calls
+        # dispatched upstream without a would-deny marker in the MCP response;
+        # denial cannot be observed from the response in dryrun-only runs.
+        pytest.xfail(
+            "dryrun mode only: policy denial is converted to allowed-would-deny and "
+            f"would-deny is audit-only; cannot prove spoof denial from response: {results!r}"
+        )
 
     # Both spoof attempts must be denied (not granted the spoofed principal's authority).
     for status, body in results:

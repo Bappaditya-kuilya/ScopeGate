@@ -16,11 +16,17 @@
 #   not as proof the G3 hot-path target is met.
 #
 # Environment:
-#   SCOPEGATE_GATEWAY_URL   gateway base URL (default http://127.0.0.1:8080)
+#   SCOPEGATE_GATEWAY_URL   gateway base URL. If unset, a free loopback port is
+#                           chosen and GATEWAY_ADDR is set accordingly.
 #   LOAD_TEST_DURATION_S    test duration in seconds (default 30)
 #   LOAD_TEST_CONCURRENCY   concurrent worker threads (default 25)
 #   LOAD_TEST_HEALTHZ_SHARE fraction of requests sent to /healthz (default 0.7)
 #   LOAD_TEST_MCP_SHARE     fraction sent to /mcp (default 0.3)
+#
+# Unless GATEWAY_CONFIG/SCOPEGATE_CONFIG is already set, the script writes a
+# temporary fail-closed benchmark config (in-memory store) that permits
+# anonymous tools/call on gateway.health, and starts the gateway with free
+# agent/admin loopback ports. The temp config is removed on exit.
 #
 # Exits 0 when the run completes (result JSON always written); non-zero if the
 # gateway cannot be started or the driver cannot run.
@@ -32,7 +38,7 @@ cd "$ROOT"
 ARTIFACT_DIR="bench/artifacts"
 mkdir -p "$ARTIFACT_DIR"
 
-GATEWAY_URL="${SCOPEGATE_GATEWAY_URL:-http://127.0.0.1:8080}"
+GATEWAY_URL="${SCOPEGATE_GATEWAY_URL:-}"
 DURATION_S="${LOAD_TEST_DURATION_S:-30}"
 CONCURRENCY="${LOAD_TEST_CONCURRENCY:-25}"
 HEALTHZ_SHARE="${LOAD_TEST_HEALTHZ_SHARE:-0.7}"
@@ -42,6 +48,16 @@ TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || date +%Y%m%dT%H%M%SZ)"
 ARTIFACT="bench/artifacts/load_test_${TIMESTAMP}.json"
 
 log() { echo "[run_load_test] $*"; }
+
+pick_free_port() {
+  "$PY_BIN" - <<'PY'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+}
 
 if ! command -v cargo >/dev/null 2>&1; then
   log "ERROR: cargo not found." >&2
@@ -54,8 +70,64 @@ fi
 PY_BIN="python3"
 command -v python3 >/dev/null 2>&1 || PY_BIN="python"
 
+# Resolve loopback ports. Keep explicit GATEWAY_ADDR/GATEWAY_URL overrides.
+if [[ -z "${GATEWAY_ADDR:-}" && -n "$GATEWAY_URL" ]]; then
+  GATEWAY_ADDR="$("$PY_BIN" - "$GATEWAY_URL" <<'PY'
+import sys
+from urllib.parse import urlparse
+u = urlparse(sys.argv[1])
+print(f"{u.hostname or '127.0.0.1'}:{u.port or 8080}")
+PY
+)"
+  export GATEWAY_ADDR
+fi
+if [[ -z "${GATEWAY_ADDR:-}" ]]; then
+  AGENT_PORT="$(pick_free_port)"
+  export GATEWAY_ADDR="127.0.0.1:${AGENT_PORT}"
+fi
+if [[ -z "$GATEWAY_URL" ]]; then
+  GATEWAY_URL="http://${GATEWAY_ADDR}"
+fi
+if [[ -z "${GATEWAY_ADMIN_ADDR:-}" ]]; then
+  while :; do
+    ADMIN_PORT="$(pick_free_port)"
+    [[ "127.0.0.1:${ADMIN_PORT}" != "$GATEWAY_ADDR" ]] && break
+  done
+  export GATEWAY_ADMIN_ADDR="127.0.0.1:${ADMIN_PORT}"
+fi
+
+# ---- 0. Benchmark config (unless caller supplies one) ----------------------
+CONFIG_TMP=""
+CONFIG_NOTE="caller-supplied GATEWAY_CONFIG"
+if [[ -z "${GATEWAY_CONFIG:-}" && -z "${SCOPEGATE_CONFIG:-}" ]]; then
+  CONFIG_TMP="$(mktemp)"
+  cat > "$CONFIG_TMP" <<'TOML'
+[gateway]
+fail_closed = true
+require_token_scope_for_action = false
+egress_policy = "require_approval_on_conflict"
+store_backend = "memory"
+persist_audit_events = false
+sync_revocations_from_store = false
+use_approval_store = false
+enable_rate_limit_state = true
+
+[mcp]
+mode = "http"
+
+[[rule]]
+principal = "anonymous"
+action = "tools/call"
+resource = "gateway.health"
+decision = "permit"
+TOML
+  export GATEWAY_CONFIG="$CONFIG_TMP"
+  export SCOPEGATE_CONFIG="$CONFIG_TMP"
+  CONFIG_NOTE="generated benchmark config (in-memory store, anonymous tools/call gateway.health permit)"
+fi
+
 # ---- 1. Start the gateway (release) ---------------------------------------
-log "Starting gateway: cargo run -p gateway --release (url=$GATEWAY_URL)"
+log "Starting gateway: cargo run -p gateway --release (url=$GATEWAY_URL, addr=$GATEWAY_ADDR)"
 
 GW_LOG="$(mktemp)"
 cargo run -p gateway --release >"$GW_LOG" 2>&1 &
@@ -67,6 +139,9 @@ cleanup() {
     wait "$GW_PID" 2>/dev/null || true
   fi
   rm -f "$GW_LOG"
+  if [[ -n "${CONFIG_TMP:-}" ]]; then
+    rm -f "$CONFIG_TMP"
+  fi
 }
 trap cleanup EXIT
 
@@ -97,14 +172,23 @@ done
 
 # ---- 2. Run the concurrent load driver ------------------------------------
 log "Running load test: duration=${DURATION_S}s concurrency=$CONCURRENCY healthz_share=$HEALTHZ_SHARE mcp_share=$MCP_SHARE"
+GIT_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+  GIT_DIRTY="true"
+else
+  GIT_DIRTY="false"
+fi
+RUSTC_VERSION="$(rustc --version 2>/dev/null || echo unknown)"
 
-"$PY_BIN" - "$GATEWAY_URL" "$DURATION_S" "$CONCURRENCY" "$HEALTHZ_SHARE" "$MCP_SHARE" "$ARTIFACT" <<'PY'
+"$PY_BIN" - "$GATEWAY_URL" "$DURATION_S" "$CONCURRENCY" "$HEALTHZ_SHARE" "$MCP_SHARE" "$ARTIFACT" "$GIT_COMMIT" "$GIT_DIRTY" "$CONFIG_NOTE" "$RUSTC_VERSION" <<'PY'
 import json
+import os
+import platform
 import sys
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 
 gateway_url = sys.argv[1]
 duration_s = float(sys.argv[2])
@@ -112,13 +196,22 @@ concurrency = int(sys.argv[3])
 healthz_share = float(sys.argv[4])
 mcp_share = float(sys.argv[5])
 artifact_path = sys.argv[6]
+git_commit = sys.argv[7]
+git_dirty = sys.argv[8] == "true"
+config_note = sys.argv[9]
+rustc_version = sys.argv[10]
 
 if abs((healthz_share + mcp_share) - 1.0) > 1e-9:
     mcp_share = 1.0 - healthz_share
 
 endpoints = [
     ("healthz", "GET", None, gateway_url.rstrip("/") + "/healthz"),
-    ("mcp", "POST", b'{"jsonrpc":"2.0","id":1,"method":"initialize"}', gateway_url.rstrip("/") + "/mcp"),
+    (
+        "mcp",
+        "POST",
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gateway.health","arguments":{}}}',
+        gateway_url.rstrip("/") + "/mcp",
+    ),
 ]
 
 results = []  # list of dicts: endpoint, status, latency_ms, error, fail_closed
@@ -246,14 +339,25 @@ report = {
     "concurrency": concurrency,
     "gateway_url": gateway_url,
     "gateway_binary": "cargo run -p gateway --release",
+    "gateway_commit": git_commit,
+    "working_tree_dirty": git_dirty,
+    "gateway_config": config_note,
+    "rustc": rustc_version,
+    "host": {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "cpu_count": os.cpu_count(),
+    },
     "target": {"p50_ms": target_p50_ms, "p99_ms": target_p99_ms, "note": "PRD G3 added-latency target; this run is end-to-end HTTP over loopback"},
     "target_met": target_met,
     "overall": overall,
     "by_endpoint": by_endpoint,
     "notes": [
         "driver: Python stdlib urllib + ThreadPoolExecutor (oha/wrk not installed)",
+        "latency is end-to-end loopback HTTP round-trip, not isolated G3 hot-path overhead",
         "error = HTTP status >= 400 or connection/request error",
-        "/mcp without Authorization is expected to return fail_closed responses; those count by HTTP status only",
+        "/mcp sends tools/call gateway.health permitted for anonymous by the generated benchmark config (parse + Cedar policy + audit path, in-memory store)",
         "p50/p99: nearest-rank percentile over per-request latencies",
     ],
 }

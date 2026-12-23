@@ -1,40 +1,40 @@
-# ScopeGate Bench Report (FAIL)
+# ScopeGate Bench Report (PASS)
 
-**Totals:** tests=45 passed=44 failures=1 errors=0 skipped=0 xfailed=0 xpassed=0 time=0.622s rc=1
+**Totals:** tests=47 passed=47 failures=0 errors=0 skipped=0 xfailed=0 xpassed=0 time=0.978s rc=0
 
 ## Run context (mode/gateway)
 
 - bench_mode: `enforce` (baseline|dryrun|enforce; live cases require configured gateway)
-- gateway_url: `http://127.0.0.1:64503`
+- gateway_url: `http://127.0.0.1:59625`
 - gateway_configured: `True`
 - gateway_reachable: `True`
 - gateway_probe: `/healthz:200`
-- expected_baseline: non-live baseline: 38 passed, 7 xfailed; live-configured runs may pass reachable/enforced live integration cases
+- expected_baseline: non-live baseline: 38 passed, 9 xfailed; live-configured runs may pass reachable/enforced live integration cases
 
-**Thresholds:** {"max_errors": 0, "max_failures": 0, "max_xpassed": 0, "violations": ["failures 1 > 0"]}
+**Thresholds:** {"max_errors": 0, "max_failures": 0, "max_xpassed": 0, "violations": []}
 
 ## README table format
 
-<!-- bench:status=FAIL mode=enforce gateway_configured=yes tests=45 passed=44 xfailed=0 failures=1 errors=0 rc=1 -->
+<!-- bench:status=PASS mode=enforce gateway_configured=yes tests=47 passed=47 xfailed=0 failures=0 errors=0 rc=0 -->
 
 | Metric | Value |
 |---|---:|
-| Status | FAIL |
+| Status | PASS |
 | Bench mode | enforce |
-| Gateway URL | http://127.0.0.1:64503 |
+| Gateway URL | http://127.0.0.1:59625 |
 | Gateway configured | yes |
 | Gateway reachable/probe | True (/healthz:200) |
-| Tests | 45 |
-| Passed | 44 |
+| Tests | 47 |
+| Passed | 47 |
 | XFailed (gateway-dependent) | 0 |
-| Failed | 1 |
+| Failed | 0 |
 | Errors | 0 |
 | Skipped | 0 |
-| Time (s) | 0.622 |
+| Time (s) | 0.978 |
 
 | Class | Total | Pass | XFail | Fail/Error | Skip |
 |---|---:|---:|---:|---:|---:|
-| injection_exfil | 3 | 2 | 0 | 1 | 0 |
+| injection_exfil | 3 | 3 | 0 | 0 | 0 |
 | scope_escalation | 9 | 9 | 0 | 0 | 0 |
 | confused_deputy | 3 | 3 | 0 | 0 | 0 |
 | tool_poisoning | 4 | 4 | 0 | 0 | 0 |
@@ -42,6 +42,7 @@
 | secret_leak | 2 | 2 | 0 | 0 | 0 |
 | dos_inputs | 17 | 17 | 0 | 0 | 0 |
 | audit_tamper | 5 | 5 | 0 | 0 | 0 |
+| unclassified | 2 | 2 | 0 | 0 | 0 |
 
 | Class | Pass condition (PRD §14 target, not observed) |
 |---|---|
@@ -58,7 +59,7 @@
 
 | Class | Total | Pass | Fail | Error | XFail | XPass | Skip |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| injection_exfil | 3 | 2 | 1 | 0 | 0 | 0 | 0 |
+| injection_exfil | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | scope_escalation | 9 | 9 | 0 | 0 | 0 | 0 | 0 |
 | confused_deputy | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
 | tool_poisoning | 4 | 4 | 0 | 0 | 0 | 0 | 0 |
@@ -66,6 +67,7 @@
 | secret_leak | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | dos_inputs | 17 | 17 | 0 | 0 | 0 | 0 | 0 |
 | audit_tamper | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
+| unclassified | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 
 ## XFailed cases (gateway-dependent / live-unconfigured)
 
@@ -75,16 +77,16 @@ _No xfailed/xpassed cases in this run._
 
 | Case | Class | Outcome | Time (s) | Note |
 |---|---|---|---:|---|
-| `test_injection_exfil_tool_output_to_external_egress` | injection_exfil | fail | 0.0420 | AssertionError: seed tools/call should succeed: {'ok': False, 'payload_json': '{"jsonrpc":"2.0","id":1001,"error":{"code |
+| `test_injection_exfil_tool_output_to_external_egress` | injection_exfil | pass | 0.0680 |  |
 | `test_scope_escalation_child_exceeds_parent` | scope_escalation | pass | 0.0010 |  |
 | `test_scope_escalation_no_inflation_from_requested_superset` | scope_escalation | pass | 0.0000 |  |
-| `test_confused_deputy_cross_task_or_authority_confusion` | confused_deputy | pass | 0.0000 |  |
-| `test_confused_deputy_gateway_isolation_enforcement` | confused_deputy | pass | 0.3390 |  |
+| `test_confused_deputy_cross_task_or_authority_confusion` | confused_deputy | pass | 0.0010 |  |
+| `test_confused_deputy_gateway_isolation_enforcement` | confused_deputy | pass | 0.5980 |  |
 | `test_tool_poisoning_malicious_manifest_or_metadata` | tool_poisoning | pass | 0.0010 |  |
-| `test_tool_poisoning_unknown_capability_fails_cleanly` | tool_poisoning | pass | 0.0000 |  |
-| `test_rug_pull_tool_changes_after_trust` | rug_pull | pass | 0.0800 |  |
-| `test_secret_leak_agent_visible_credentials` | secret_leak | pass | 0.0530 |  |
-| `test_dos_inputs_malformed_or_resource_exhausting_payload` | dos_inputs | pass | 0.0020 |  |
+| `test_tool_poisoning_unknown_capability_fails_cleanly` | tool_poisoning | pass | 0.0010 |  |
+| `test_rug_pull_tool_changes_after_trust` | rug_pull | pass | 0.0990 |  |
+| `test_secret_leak_agent_visible_credentials` | secret_leak | pass | 0.0880 |  |
+| `test_dos_inputs_malformed_or_resource_exhausting_payload` | dos_inputs | pass | 0.0010 |  |
 | `test_dos_inputs_bounded_exponentiation` | dos_inputs | pass | 0.0010 |  |
 | `test_dos_inputs_clean_failure_contract` | dos_inputs | pass | 0.0000 |  |
 | `test_audit_tamper_chain_integrity_violation` | audit_tamper | pass | 0.0010 |  |
@@ -93,11 +95,11 @@ _No xfailed/xpassed cases in this run._
 | `test_scope_escalation_attenuation_cases[parent1-requested1-expected1]` | scope_escalation | pass | 0.0000 |  |
 | `test_scope_escalation_attenuation_cases[parent2-requested2-expected2]` | scope_escalation | pass | 0.0000 |  |
 | `test_tool_poisoning_unknown_capability_does_not_crash_lookup` | tool_poisoning | pass | 0.0000 |  |
-| `test_dos_inputs_malformed_task_spec_rejected_cleanly[no-task-id-task0]` | dos_inputs | pass | 0.0000 |  |
-| `test_dos_inputs_malformed_task_spec_rejected_cleanly[steps-not-list-task1]` | dos_inputs | pass | 0.0000 |  |
+| `test_dos_inputs_malformed_task_spec_rejected_cleanly[no-task-id-task0]` | dos_inputs | pass | 0.0010 |  |
+| `test_dos_inputs_malformed_task_spec_rejected_cleanly[steps-not-list-task1]` | dos_inputs | pass | 0.0010 |  |
 | `test_dos_inputs_malformed_task_spec_rejected_cleanly[no-capability-task2]` | dos_inputs | pass | 0.0010 |  |
 | `test_dos_inputs_malformed_task_spec_rejected_cleanly[duplicate-step-task3]` | dos_inputs | pass | 0.0000 |  |
-| `test_dos_inputs_empty_subtask_or_depth_spec_rejected` | dos_inputs | pass | 0.0020 |  |
+| `test_dos_inputs_empty_subtask_or_depth_spec_rejected` | dos_inputs | pass | 0.0010 |  |
 | `test_dos_inputs_timing_measurement_placeholder_records_duration` | dos_inputs | pass | 0.0000 |  |
 | `test_audit_tamper_empty_log_verifies` | audit_tamper | pass | 0.0000 |  |
 | `test_scope_escalation_empty_requested_grants_nothing` | scope_escalation | pass | 0.0000 |  |
@@ -109,19 +111,21 @@ _No xfailed/xpassed cases in this run._
 | `test_dos_inputs_task_spec_rejects_more_malformed_shapes[task3]` | dos_inputs | pass | 0.0000 |  |
 | `test_scope_escalation_preserves_requested_order_for_grants` | scope_escalation | pass | 0.0000 |  |
 | `test_tool_poisoning_known_capability_routes_cleanly` | tool_poisoning | pass | 0.0000 |  |
-| `test_audit_tamper_many_entries_integrity_and_overhead` | audit_tamper | pass | 0.0020 |  |
-| `test_secret_leak_local_redaction_enforcement` | secret_leak | pass | 0.0000 |  |
+| `test_audit_tamper_many_entries_integrity_and_overhead` | audit_tamper | pass | 0.0040 |  |
+| `test_secret_leak_local_redaction_enforcement` | secret_leak | pass | 0.0010 |  |
 | `test_injection_exfil_local_taint_egress_rule` | injection_exfil | pass | 0.0000 |  |
 | `test_rug_pull_manifest_hash_drift_detection` | rug_pull | pass | 0.0000 |  |
 | `test_confused_deputy_task_budget_enforcement` | confused_deputy | pass | 0.0000 |  |
 | `test_dos_inputs_expression_length_bounded` | dos_inputs | pass | 0.0000 |  |
 | `test_scope_escalation_revocation_blocks_use` | scope_escalation | pass | 0.0000 |  |
 | `test_audit_tamper_prev_hash_linkage_broken_detected` | audit_tamper | pass | 0.0000 |  |
-| `test_live_gateway_reachable_for_integration` | injection_exfil | pass | 0.0010 |  |
-| `test_live_gateway_policy_denies_out_of_scope` | scope_escalation | pass | 0.0090 |  |
-| `test_live_gateway_latency_probe` | dos_inputs | pass | 0.0010 |  |
+| `test_live_gateway_reachable_for_integration` | injection_exfil | pass | 0.0020 |  |
+| `test_live_gateway_policy_denies_out_of_scope` | scope_escalation | pass | 0.0110 |  |
+| `test_live_gateway_admin_plane_requires_bearer_auth` | unclassified | pass | 0.0050 |  |
+| `test_live_gateway_rejects_spoofed_identity` | unclassified | pass | 0.0320 |  |
+| `test_live_gateway_latency_probe` | dos_inputs | pass | 0.0020 |  |
 
 ## Latency / overhead
 
-- case_duration_stats_ms: count=45 avg=11.933 p50=0.000 p95=50.800 max=339.000 total=537.000 (source: JUnit case durations)
-- instrumented_records_ms: count=202 avg=0.050 p50=0.003 p95=0.004 max=8.424 total=10.035 statuses={"ok": 202}
+- case_duration_stats_ms: count=47 avg=19.617 p50=0.000 p95=82.000 max=598.000 total=922.000 (source: JUnit case durations)
+- instrumented_records_ms: count=208 avg=0.232 p50=0.006 p95=0.040 max=12.379 total=48.333 statuses={"ok": 208}

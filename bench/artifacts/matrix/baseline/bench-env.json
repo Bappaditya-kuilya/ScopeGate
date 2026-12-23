@@ -1,13 +1,17 @@
 {
   "configured": true,
   "cwd": "/teamspace/studios/this_studio/Multi-tool_Orchestrator_Agent",
+  "dry_run": false,
   "gateway_configured": true,
-  "gateway_url": "http://127.0.0.1:64503",
+  "gateway_managed": true,
+  "gateway_pid": 62309,
+  "gateway_port": 57435,
+  "gateway_url": "http://127.0.0.1:57435",
   "mode": "baseline",
   "probe": "/healthz:200",
   "pytest_rc": 0,
   "python": "3.12.3",
   "reachable": true,
   "report_rc": 0,
-  "timestamp_utc": "2026-12-02T18:29:26Z"
+  "timestamp_utc": "2026-12-23T16:22:41Z"
 }

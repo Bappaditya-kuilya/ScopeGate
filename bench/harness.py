@@ -299,10 +299,19 @@ class LiveGateway:
                 continue
         return False, last_err
 
-    def post_json(self, path: str, payload: Mapping[str, Any]) -> tuple[int, Any, float]:
+    def post_json(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> tuple[int, Any, float]:
         data = json.dumps(payload).encode("utf-8")
+        request_headers = {"Content-Type": "application/json"}
+        if headers:
+            request_headers.update(headers)
         req = urllib.request.Request(
-            self._url(path), data=data, method="POST", headers={"Content-Type": "application/json"}
+            self._url(path), data=data, method="POST", headers=request_headers
         )
         start = time.perf_counter()
         try:
