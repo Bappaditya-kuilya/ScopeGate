@@ -66,7 +66,12 @@ impl RedisEventBus {
         if guard.is_none() {
             *guard = Some(self.connect_stream().await?);
         }
-        let stream = guard.as_mut().expect("stream just connected");
+        let Some(stream) = guard.as_mut() else {
+            *guard = None;
+            return Err(invalid_data(
+                "redis stream unavailable after connect".to_string(),
+            ));
+        };
         if let Err(e) = stream.write_all(&bytes).await {
             *guard = None;
             return Err(e);
