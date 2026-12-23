@@ -58,13 +58,13 @@ curl -s -H "Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN" http://127.0.0.1:8081/
 ```bash
 ./target/release/scopegatectl status
 ./target/release/scopegatectl tasks
-./target/release/scopegatectl policies
+./target/release/scopegatectl policies   # empty store: prints "no active policy (fail-closed)" and exits 1
 ./target/release/scopegatectl audit list --limit 10
 ./target/release/scopegatectl audit verify
 ./target/release/scopegatectl tui   # interactive terminal; q to quit
 ```
 
-Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8081`, the admin plane) and `--token` / `SCOPEGATE_TOKEN` (the admin bearer token from `SCOPEGATE_ADMIN_TOKEN`). The CLI is a client only — it talks to the v1 HTTP API.
+Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8081`, the admin plane) and `--token` / `SCOPEGATE_TOKEN` (set it to the admin token from `SCOPEGATE_ADMIN_TOKEN`; in a new terminal export `SCOPEGATE_TOKEN` explicitly). The CLI is a client only — it talks to the v1 HTTP API.
 
 ### 5. Docker (optional)
 
@@ -142,7 +142,7 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 
 ## Documentation
 
-- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — 5-minute quickstart (local + Docker)
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — quickstart (local + Docker; first release build takes several minutes)
 - [`docs/RELEASE.md`](docs/RELEASE.md) — current pre-beta state, historical `v0.2.0` notes, and release/tag path
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor lanes, gates, and PR rules
 - [`SECURITY.md`](SECURITY.md) — security policy, reporting, and current gaps

@@ -1034,7 +1034,7 @@ if [[ "$API_FLOW" == "1" ]]; then
   run_step "api_flow" "$LOG_DIR/api_flow.step.log" run_managed_api_flow || true
 elif [[ "$RUN_GATEWAY" == "1" ]]; then
   echo "[demo_flow] Step 2/4: Run gateway attempt (foreground/cargo run or binary)"
-  echo "[demo_flow] NOTE: runtime may be incomplete; use a separate terminal for long-lived runs." | tee "$LOG_DIR/run_gateway.log"
+  echo "[demo_flow] NOTE: pre-beta preview; not production-hardened. Use a separate terminal for long-lived runs." | tee "$LOG_DIR/run_gateway.log"
   if [[ "$GATEWAY_TIMEOUT" =~ ^[0-9]+$ ]] && [[ "$GATEWAY_TIMEOUT" -gt 0 ]] && command -v timeout >/dev/null 2>&1; then
     run_step "run_gateway(timeout)" "$LOG_DIR/run_gateway.log" timeout "${GATEWAY_TIMEOUT}s" "$SCRIPTS/run_gateway.sh" || true
   else

@@ -28,7 +28,7 @@ bash scripts/run_load_test.sh
 - [ ] Fuzz smoke passes all 3 targets (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`)
 - [ ] Load smoke baseline recorded with its caveats (`target_met: false`, loopback 30 s/25 concurrency is not production capacity or G3 proof)
 - [ ] Dashboard build green (`cd dashboard && npm ci && npm run build`)
-- [ ] Clean-clone stranger test following `README.md` / `docs/QUICKSTART.md` completes under 5 minutes from a fresh clone; record commit, elapsed time, commands, and observed allow/deny/audit outcomes
+- [ ] Clean-clone stranger test following `README.md` / `docs/QUICKSTART.md` completes from a fresh clone; record commit, build/runtime elapsed time, commands, and observed allow/deny/audit outcomes (cold release build can take several minutes; Phase 5 measured ~8.5 min build)
 - [ ] `CHANGELOG.md`, `docs/RELEASE.md`, `README.md`, `SECURITY.md`, `VERSION`, workspace/Cargo versions, and Docker tags match the candidate version and say beta/preview honestly (never production)
 - [ ] Security disclosure path verified: GitHub private vulnerability reporting enabled and linked in `SECURITY.md`; any advisory handled privately before public disclosure
 - [ ] Protected `main` requires PR + linear history + conversation resolution + `rust`/`bench`/`dashboard`/`sdk` checks

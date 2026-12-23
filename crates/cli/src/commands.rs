@@ -455,7 +455,7 @@ pub fn doctor(config: &str) -> Result<(), String> {
     }
 }
 
-/// Run a 5-minute blocked-attack demo flow against a running gateway.
+/// Run a blocked-attack demo flow against a running gateway.
 pub fn demo(url: &str, token_env: &str) -> Result<(), String> {
     println!("demo: ScopeGate blocked-attack flow against {url}");
 

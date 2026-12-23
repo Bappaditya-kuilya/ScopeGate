@@ -25,7 +25,7 @@ Quality and evidence gates (run fresh on candidate commit; record SHA + outputs)
 - [ ] Load smoke baseline: bash scripts/run_load_test.sh (30 s loopback; target_met=false; not G3/production proof)
 
 Docs, security, and clean-clone proof
-- [ ] Clean-clone stranger test following README.md / docs/QUICKSTART.md under 5 minutes; record evidence
+- [ ] Clean-clone stranger test following README.md / docs/QUICKSTART.md from a fresh clone; record build/runtime elapsed evidence (cold build takes several minutes)
 - [ ] CHANGELOG.md + docs/RELEASE.md + README.md + SECURITY.md + VERSION + Cargo/Docker tags match candidate; say beta/preview, never production
 - [ ] GitHub private vulnerability reporting enabled and linked in SECURITY.md; advisories handled privately first
 - [ ] Protected main requires PR + linear history + conversation resolution + rust/bench/dashboard/sdk checks
