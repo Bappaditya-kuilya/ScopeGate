@@ -1,8 +1,13 @@
-# ScopeGate Release Checklist (v0.2.0 preview)
+# ScopeGate Release Checklist (v0.2.0 preview history; v0.5.0-beta.1 candidate gate)
 
-> Preview release notes, **not** production sign-off. Run the commands fresh and attach evidence; do not rely on historical snapshots.
+> Preview checks, **not** production sign-off. Run the commands fresh on the candidate commit and attach evidence; do not rely on historical snapshots or artifact paths from another machine.
 
-## Required checks for v0.2.0
+## Context
+
+- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet and the workflow signing path is still a placeholder. Not production-ready.
+- The next candidate is `v0.5.0-beta.1`. Do **not** tag or describe it as released until every unchecked item below is satisfied on protected `main` and release hardening is complete.
+
+## Required gates for the beta candidate
 
 ```bash
 cargo fmt --all -- --check
@@ -10,27 +15,48 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all --all-features
 cargo audit
 cargo deny check
+
+python3 -m pip install -r bench/requirements.txt
+python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
+BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
+bash scripts/fuzz_smoke.sh
+bash scripts/run_load_test.sh
 ```
 
-- [ ] Rust checks green (record commit SHA, toolchain, and output summary)
-- [ ] `scopegatectl` + gateway clean-clone stranger test completed (quickstart under 5 minutes)
-- [ ] Private GitHub security advisory published for `v0.1.0` issues fixed in `v0.2.0`
-- [ ] `docs/RELEASE.md` and `CHANGELOG.md` match the tagged version
-- [ ] `v0.2.0` annotated tag created on protected `main` and pushed (triggers release workflow)
+- [ ] Rust checks green (record commit SHA, toolchain, and output summary; only known allowed advisory is `RUSTSEC-2026-0543`)
+- [ ] Attack bench managed matrix rc 0 with fresh artifacts: baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed (dry-run audit-only denials)
+- [ ] Fuzz smoke passes all 3 targets (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`)
+- [ ] Load smoke baseline recorded with its caveats (`target_met: false`, loopback 30 s/25 concurrency is not production capacity or G3 proof)
+- [ ] Dashboard build green (`cd dashboard && npm ci && npm run build`)
+- [ ] Clean-clone stranger test following `README.md` / `docs/QUICKSTART.md` completes from a fresh clone; record commit, build/runtime elapsed time, commands, and observed allow/deny/audit outcomes (cold release build can take several minutes; Phase 5 measured ~8.5 min build)
+- [ ] `CHANGELOG.md`, `docs/RELEASE.md`, `README.md`, `SECURITY.md`, `VERSION`, workspace/Cargo versions, and Docker tags match the candidate version and say beta/preview honestly (never production)
+- [ ] Security disclosure path verified: GitHub private vulnerability reporting enabled and linked in `SECURITY.md`; any advisory handled privately before public disclosure
+- [ ] Protected `main` requires PR + linear history + conversation resolution + `rust`/`bench`/`dashboard`/`sdk` checks
 
-## Preview release steps
+## Release hardening required before the beta tag (Phase 6)
 
-1. Verify `VERSION`, workspace `Cargo.toml`, `crates/cli/Cargo.toml`, and preview Compose tags are `0.2.0`.
-2. Build release binaries (`cargo build --release -p gateway -p scopegate-ctl`) or use tag workflow artifacts.
-3. Run `./scripts/run_sqlite_demo.sh` and follow `docs/QUICKSTART.md` from a clean clone.
-4. Push tag `v0.2.0`; verify the prerelease workflow publishes binaries, `SHA256SUMS`, `release-manifest.json`, and best-effort SBOM.
-5. Verify release notes link the security advisory and clearly say preview / not production-ready.
+- [ ] Release workflow builds multi-arch images and signed artifacts with provenance/attestations; no placeholder signing path
+- [ ] SBOM generation and artifact/manifest checks verified from the tag workflow
+- [ ] Compatibility matrix and install instructions verified for published targets
+- [ ] Release notes link evidence, advisory status, and remaining limits (`not production-ready` / no security sign-off)
 
-## Known limits (still deferred to beta)
+## Tagging (only after all items above are checked)
 
-- Cedar is optional and not yet the single decision source with a starter policy pack.
-- Full `rmcp` upstream execution, transport-edge secret injection/scrubbing proof, keyed audit proof across every path, and durable append-before-return audit guarantees remain incomplete.
-- Postgres tail serialization, fuzzing duration, real-gateway load numbers, TLS termination, signed provenance/SBOM hardening, and beta gates are not complete.
-- No hosted demo, HA/multi-tenancy, OAuth refresh, security sign-off, or production support.
+1. Verify version consistency across `VERSION`, workspace `Cargo.toml`, `crates/cli/Cargo.toml`, docs, and Docker tags for `0.5.0-beta.1`.
+2. Run the stranger test again from a fresh clone of the exact release commit.
+3. Verify `v0.2.0` historical tag remains untouched; do not tag a feature branch.
+4. Create and push the annotated tag on protected `main`:
+   `git tag -a v0.5.0-beta.1 -m "ScopeGate v0.5.0-beta.1 — beta preview (not production-ready)"`
+   `git push origin v0.5.0-beta.1`
+5. Verify the tag workflow publishes the expected prerelease artifacts, checksums, manifest, SBOM, and provenance; keep the release marked prerelease.
 
-See `docs/RELEASE.md`, `SECURITY.md`, and `docs/QUICKSTART.md`.
+## Known limits (do not claim beyond evidence)
+
+- No security sign-off, external audit, hosted demo, SSO/OAuth, HA/multi-tenancy, or production support.
+- Native TLS is not built into the gateway binary; terminate at a reverse proxy (ADR-014).
+- Postgres/S2 is optional/experimental with env-gated live tests; not production-validated.
+- `[[rule]]` resource globs compile as exact literal matches under Cedar 4.15; store policy can veto but cannot grant.
+- Secret scrubbing is heuristic (resolved canaries/marker patterns), not a DLP guarantee; audit append-before-return is proven on covered request paths, not every lifecycle path.
+- Fuzz evidence is a smoke run; the load baseline is loopback smoke evidence only.
+
+See `docs/RELEASE.md`, `SECURITY.md`, `docs/QUICKSTART.md`, `bench/LOAD_TEST.md`, and `scripts/release_checklist.sh`.

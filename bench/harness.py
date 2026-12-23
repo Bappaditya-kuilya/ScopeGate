@@ -406,7 +406,7 @@ def require_enforcement(enforce: bool, condition: bool, msg: str) -> None:
 
 
 def validate_task_spec(task: Any) -> None:
-    """Minimal local-model validator for malformed task specs (CRASH-05 shapes)."""
+    """Minimal local-model validator for malformed task specs."""
     if not isinstance(task, Mapping):
         raise ValueError("task must be an object")
     if not isinstance(task.get("task_id"), str) or not task.get("task_id"):

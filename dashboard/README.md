@@ -58,6 +58,6 @@ When unset/unreachable, screens use mock data/fallback behavior and stream falls
 - Audit view supports store-backed chain verification via `/v1/audit/verify` when available.
 - `/v1/upstreams` is not an implemented gateway route in current builds; the Upstreams screen remains forward-compatible and falls back to mock data.
 - Gateway responses are envelope-wrapped (`status/body/fail_closed/error`) in current axum handlers; client unwraps with error handling.
-- Runtime/enforcement remains partial (no real Biscuit/Cedar/full `rmcp` runtime, limited auth/secret handling, durability not production-proven). Treat dashboard as scaffold/integration UI, not production admin evidence.
+- The gateway now compiles Cedar as its single MCP policy source (starter safe-surface pack + config/Cedar rules, filtered `tools/list`), verifies signed Biscuit tokens when configured, supports optional keyed audit and stdio upstream forwarding, and enforces split listener admin auth. Beta hardening, signed release provenance, native TLS (use a reverse proxy), and security sign-off remain incomplete. The dashboard is still a preview UI with mock fallback and is not an admin security boundary; route `/v1/*` calls through an auth-injecting TLS proxy where needed.
 
 See `README.md` for build and run instructions.

@@ -1,11 +1,19 @@
-# FINAL S1 Evidence (fast pass)
+# FINAL S1 Evidence (historical snapshot)
 
-Scope: `e2e/logs/**` artifacts reviewed. Note: `e2e/logs/` is gitignored and
-not present in the repository, so the evidence captures below cannot be
-reproduced from a clean clone. They are retained as historical records only,
-not as release sign-off. See SECURITY.md for the factual posture.
+> **Historical record only (captured 2026-11-21; superseded).** This file preserves an
+> earlier evidence pass and predates Cedar single-source policy, keyed audit,
+> transport-edge secret scrubbing, request limits, split-listener admin auth tests,
+> and the 2026-12-23 managed bench matrix / loopback load baseline. Current evidence
+> lives in `bench/artifacts/bench-matrix-report.md` and `bench/LOAD_TEST.md`; current
+> claims and gaps are in `README.md` and `SECURITY.md`. Do not use this snapshot for
+> current status or release sign-off.
+>
+> Scope: `e2e/logs/**` artifacts reviewed. Note: `e2e/logs/` is gitignored and
+> not present in the repository, so the evidence captures below cannot be
+> reproduced from a clean clone. They are retained as historical records only,
+> not as release sign-off. See SECURITY.md for the factual posture.
 
-Concise summary of captured S1/restart evidence.
+Concise summary of captured S1/restart evidence (historical).
 
 ## Key captures
 

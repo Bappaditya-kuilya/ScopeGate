@@ -5,7 +5,7 @@ set -euo pipefail
 # Sets durable sqlite_wal defaults and, by default, generates a live demo config
 # with the real stdio upstream demo server (e2e/stdio_demo_mcp_server.py) for
 # allow/deny/approval/audit evidence flows when no explicit upstream env is set.
-# Runtime surfaces remain partial; this script does not claim production readiness.
+# Pre-beta preview: SQLite WAL + optional stdio upstream; not production-hardened and no security sign-off.
 #
 # Usage:
 #   ./scripts/run_sqlite_demo.sh
@@ -123,7 +123,7 @@ else
   export SCOPEGATE_CONFIG="$GATEWAY_CONFIG"
 fi
 
-echo "[run_sqlite_demo] SQLite S1 preview (best-effort)"
+echo "[run_sqlite_demo] SQLite WAL pre-beta preview (best-effort)"
 echo "[run_sqlite_demo] config=$GATEWAY_CONFIG addr=$GATEWAY_ADDR"
 echo "[run_sqlite_demo] store_backend=$GATEWAY_STORE_BACKEND database_url=$GATEWAY_DATABASE_URL"
 if [[ -n "${GATEWAY_MCP_UPSTREAM_URL:-}" || -n "${GATEWAY_MCP_UPSTREAM_CMD:-}" ]]; then

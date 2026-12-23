@@ -61,7 +61,7 @@ except ScopeGateHTTPError as e:
 
 ## Preview limitations
 
-- Gateway enforcement/runtime is partial (no real Biscuit/Cedar/full `rmcp`, limited broker/secret handling, durability not production-proven).
-- MCP tool execution/proxy support is minimal; denied/fail-closed responses are expected in many cases.
-- No token attenuation/auth flows, retries/backoff, structured stream consumer, integration tests, or publish workflow.
+- Gateway policy/audit/secret enforcement is preview-strength and not security-signed-off: Cedar policy, signed tokens, optional keyed audit, and stdio upstream dispatch are implemented, but native TLS, hardened release signing, and independent audit are not.
+- MCP tool execution/proxy support depends on the deployed gateway policy; denied/fail-closed responses are expected in many cases.
+- No token attenuation/auth flows in the SDK, retries/backoff, structured stream consumer, integration tests, or publish workflow.
 - Verify against the running gateway build.

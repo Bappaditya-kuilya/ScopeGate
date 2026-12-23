@@ -5,10 +5,12 @@ Covers implemented gateway surfaces where available: `/healthz`, `/readyz`,
 `/v1/audit/verify`, `/v1/approvals` (list/get/create/resolve), `/v1/policies`,
 `/v1/stream` (SSE endpoint helper/stream open), and `/mcp` (JSON-RPC dispatch).
 
-Preview/scaffold: no real Biscuit/Cedar/full `rmcp` runtime, limited auth/secret
-handling, and durability/enforcement semantics are partial and not production-proven.
-Treat responses as best-effort envelopes and verify behavior against the running gateway.
-See docs/STATUS.md and README.md.
+Pre-beta preview client: the gateway implements Cedar single-source policy, signed
+Biscuit verification, optional keyed audit, split admin/agent listeners, and stdio
+upstream dispatch, but the SDK itself is a thin stdlib HTTP wrapper without live
+integration tests or security sign-off. Native TLS, hardened release signing, and
+production guarantees remain incomplete. Treat responses as envelopes and verify
+behavior against the running gateway. See README.md and SECURITY.md.
 """
 
 from __future__ import annotations

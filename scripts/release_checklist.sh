@@ -1,44 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Printable v0.2.0 preview release checklist. Does not claim checks pass.
+# Printable release checklist (v0.2.0 preview history; v0.5.0-beta.1 candidate gate).
+# This script only prints the checklist; it does not claim checks pass.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 cat <<'EOF'
-ScopeGate release checklist (v0.2.0 Secure-Core Preview — not production sign-off)
-====================================================================================
+ScopeGate release checklist (v0.2.0 preview history; v0.5.0-beta.1 candidate — not production sign-off)
+=========================================================================================================
 
-Quality gates (run fresh, record commit SHA + outputs)
+Quality and evidence gates (run fresh on candidate commit; record SHA + outputs)
 - [ ] cargo fmt --all -- --check
 - [ ] cargo clippy --all-targets --all-features -- -D warnings
 - [ ] cargo test --all --all-features
 - [ ] cargo audit
 - [ ] cargo deny check
-- [ ] Dashboard build (optional for gateway quickstart): (cd dashboard && npm ci && npm run build)
-- [ ] Attack bench: python3 -m pytest bench -q (xfails are expected without a live gateway)
+- [ ] Dashboard build: (cd dashboard && npm ci && npm run build)
+- [ ] Attack bench unconfigured: python3 -m pytest bench -q (expected 38 passed, 9 xfailed)
+- [ ] Managed matrix: BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
+      (expected fresh artifacts: baseline/enforce 47 passed/0 xfailed; dryrun 45 passed/2 xfailed)
+- [ ] Fuzz smoke: bash scripts/fuzz_smoke.sh (3 targets)
+- [ ] Load smoke baseline: bash scripts/run_load_test.sh (30 s loopback; target_met=false; not G3/production proof)
 
-Preview release evidence
-- [ ] Clean-clone stranger test following docs/QUICKSTART.md (under 5 minutes)
-- [ ] Private GitHub security advisory for v0.1.0 issues fixed in v0.2.0 published
-- [ ] CHANGELOG.md + docs/RELEASE.md + VERSION all say 0.2.0 / preview
-- [ ] GitHub private vulnerability reporting enabled and linked in SECURITY.md
-- [ ] Protected main requires PR + linear history + conversation resolution + status checks
+Docs, security, and clean-clone proof
+- [ ] Clean-clone stranger test following README.md / docs/QUICKSTART.md from a fresh clone; record build/runtime elapsed evidence (cold build takes several minutes)
+- [ ] CHANGELOG.md + docs/RELEASE.md + README.md + SECURITY.md + VERSION + Cargo/Docker tags match candidate; say beta/preview, never production
+- [ ] GitHub private vulnerability reporting enabled and linked in SECURITY.md; advisories handled privately first
+- [ ] Protected main requires PR + linear history + conversation resolution + rust/bench/dashboard/sdk checks
 
-Build and tag
+Release hardening before beta tag (Phase 6)
+- [ ] Multi-arch image build + signed artifacts + provenance/attestations; placeholder signing removed
+- [ ] SBOM generation and manifest/checksum verification from tag workflow
+- [ ] Compatibility matrix and install docs verified
+
+Tag (only after all above gates pass)
 - [ ] cargo build --release -p gateway -p scopegate-ctl
 - [ ] Docker preview smoke: docker compose -f docker/compose.yml up --build
-- [ ] Tag on protected main: git tag -a v0.2.0 -m "ScopeGate v0.2.0 — Secure-Core Preview"
-- [ ] Push tag: git push origin v0.2.0
-- [ ] Verify prerelease workflow artifacts (binaries, SHA256SUMS, manifest, SBOM)
+- [ ] Tag on protected main: git tag -a v0.5.0-beta.1 -m "ScopeGate v0.5.0-beta.1 — beta preview (not production-ready)"
+- [ ] Push tag: git push origin v0.5.0-beta.1
+- [ ] Verify prerelease workflow artifacts (multi-arch images, checksums, manifest, SBOM, provenance)
 
-Still deferred to beta (do not claim as shipped)
-- [ ] Cedar single decision source + starter policy pack + live tools/list filtering
-- [ ] Keyed audit proof, hidden secrets at transport edge with canary scrub, append-before-return audit
-- [ ] TLS/timeout/body/concurrency hardening, no request-path panics
-- [ ] Real-gateway bench, 1-hour fuzz, load numbers, dependency gates
-- [ ] Signed release provenance, multi-arch images, compatibility matrix, beta docs/claims
+Still not claimed (beta limits)
+- [ ] No security sign-off, external audit, hosted demo, HA/S2 production validation, or native TLS (reverse proxy via ADR-014)
+- [ ] Postgres/S2 optional/experimental; [[rule]] globs compile exact literal; store veto-only
+- [ ] Secret scrubbing heuristic; fuzz smoke only; load baseline not production capacity
 
+v0.2.0 is the historical preview tag (no published hardened artifacts; workflow signing is placeholder); do not relabel it beta or production.
 See docs/RELEASE.md and scripts/RELEASE_CHECKLIST.md for details.
 EOF

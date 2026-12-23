@@ -5,6 +5,7 @@
 ## Current state (factual)
 
 - `package.json`: `@scopegate/sdk` (`0.0.1-dev`, private), exports `src/index.ts`.
+- Thin preview HTTP client (not security-signed-off); gateway-side enforcement includes Cedar single-source policy, signed Biscuit tokens, optional keyed audit, and stdio upstream dispatch, but the SDK itself only sends requests and surfaces fail-closed responses.
 - `src/index.ts` implements `ScopeGateClient` (uses `fetch`) for current gateway surfaces:
   - ops: `GET /healthz`, `GET /readyz`, `GET /metrics`
   - tasks: `GET/POST /v1/tasks`, `GET /v1/tasks/{id}`, `POST /v1/tasks/{id}/revoke`
@@ -35,8 +36,8 @@ console.log(await client.tools.call("gateway.health"));
 
 ## Remaining gaps
 
-- Real Biscuit/Cedar-aware auth flows, token attenuation helpers, stable decision/error semantics across all failure modes.
+- Stable client-side auth helpers beyond the optional bearer token/header; token issuance/attenuation remains in `scopegatectl`, not the SDK.
 - Approval wait/poll/stream consumers, richer retry/backoff strategies, tracing propagation, build artifacts/publish workflow.
-- Integration tests against live gateway and S1/S2 configuration.
+- Integration tests against a live gateway and S2 configuration (env-gated only elsewhere; SDK has none yet).
 
 See `README.md` for build and run instructions.

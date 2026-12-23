@@ -1,12 +1,12 @@
 # ScopeGate
 
-Least-privilege MCP gateway for AI agents (Rust workspace). **Preview core merged to `main`; not production-ready and no security/release sign-off.**
+Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.2.0` is the latest preview tag; `main` carries unreleased beta-path work. Not production-ready and no security or release sign-off.**
 
-ScopeGate sits between AI agents and upstream MCP tools. It verifies signed Biscuit task tokens (when configured), evaluates typed permit/forbid policy rules from config or the active store policy, runs taint checks, enforces four-eyes approvals, injects/redacts secrets at the transport edge through a credential broker, and appends hash-chained audit entries before returning results.
+ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions are evaluated by a single compiled Cedar policy set at startup: a built-in starter pack (protocol handshake/list and `gateway.health` only) merged with configured Cedar policy and validated `[[rule]]` entries. Store-backed policy bodies can veto (forbid) but cannot grant. `tools/list` is filtered per principal. The gateway verifies signed Biscuit tokens when a root public key is configured, enforces taint/egress rules and four-eyes approvals bound to `args_hash`, injects resolved credentials at the transport edge while scrubbing canary markers from agent-visible output, and appends sealed hash-chained audit entries on covered request paths before returning (fail-closed if the audit append fails).
 
-Tokens are issued offline via `scopegatectl token issue` (the gateway holds the root **public** key only, never the private key). The default audit chain is SHA-256 hash-chained (tamper-evidence only); an HMAC keyed variant is available via config.
+Tokens are issued offline via `scopegatectl token issue`; the private root key stays client-side and the gateway is configured with the root **public** key only. The default audit chain is unkeyed SHA-256 (tamper-evidence only). Optional `audit_algorithm = "hmac-sha256"` with an `audit_key` stores per-entry HMAC signatures; the key is supplied to the gateway at runtime and is not persisted in the store.
 
-> **Status:** Preview. See `SECURITY.md` — do not treat this repository as production-hardened or security-audited. Enforcement, durable audit, and S2/HA are incomplete.
+> **Status:** Pre-beta preview. See [`SECURITY.md`](SECURITY.md) — do not treat this repository as production-hardened or security-audited. Native TLS, security sign-off, HA/S2 validation, hosted demo, and published hardened signed release artifacts remain incomplete.
 
 ## Quickstart
 
@@ -15,18 +15,18 @@ Tokens are issued offline via `scopegatectl token issue` (the gateway holds the 
 - Rust toolchain (see `rust-toolchain.toml`)
 - Python 3 + `pytest` (attack bench)
 - Node + npm (dashboard; optional)
-- Docker + Docker Compose (optional; one-container demo)
+- Docker + Docker Compose (optional; local demo)
 
 ### 1. Build
 
 ```bash
-cargo build -p gateway --release
-cargo build -p scopegate-ctl --release
+cargo build --release -p gateway
+cargo build --release -p scopegate-ctl
 ```
 
-Binary: `target/release/gateway`, `target/release/scopegatectl`.
+Binaries: `target/release/gateway`, `target/release/scopegatectl`.
 
-### 2. Run the gateway (local, SQLite preview)
+### 2. Run the gateway (local, SQLite demo)
 
 ```bash
 export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
@@ -58,13 +58,13 @@ curl -s -H "Authorization: Bearer $SCOPEGATE_ADMIN_TOKEN" http://127.0.0.1:8081/
 ```bash
 ./target/release/scopegatectl status
 ./target/release/scopegatectl tasks
-./target/release/scopegatectl policies
+./target/release/scopegatectl policies   # empty store: prints "no active policy (fail-closed)" and exits 1
 ./target/release/scopegatectl audit list --limit 10
 ./target/release/scopegatectl audit verify
 ./target/release/scopegatectl tui   # interactive terminal; q to quit
 ```
 
-Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8081`, the admin plane) and `--token` / `SCOPEGATE_TOKEN` (the admin bearer token from `SCOPEGATE_ADMIN_TOKEN`). The CLI is a client only — it talks to the v1 HTTP API.
+Global flags: `--url` / `SCOPEGATE_URL` (default `http://127.0.0.1:8081`, the admin plane) and `--token` / `SCOPEGATE_TOKEN` (set it to the admin token from `SCOPEGATE_ADMIN_TOKEN`; in a new terminal export `SCOPEGATE_TOKEN` explicitly). The CLI is a client only — it talks to the v1 HTTP API.
 
 ### 5. Docker (optional)
 
@@ -75,27 +75,30 @@ docker compose -f docker/compose.yml up --build
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only (secure-by-default: permits nothing until rules are configured). The gateway host port is bound to `127.0.0.1` only; put a TLS reverse proxy in front for remote access. Postgres + Redis run only under `--profile s2`. The compose default audit hash algorithm is `sha256`. The dashboard image is a static preview: its `/v1/*` calls now need an `Authorization: Bearer` header, so use an auth-injecting reverse proxy (tokens are deliberately not baked into the dashboard image).
+Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (which permits only `initialize`, `ping`, `tools/list`, and `tools/call gateway.health`), no upstream tool is permitted until an operator configures explicit rules. The gateway host ports are bound to `127.0.0.1` only; put a TLS reverse proxy in front for remote access (ADR-014). Postgres + Redis run only under the experimental, unvalidated `--profile s2`. The compose default audit hash algorithm is `sha256`. The dashboard image is a static preview: its `/v1/*` calls need an `Authorization: Bearer` header, so use an auth-injecting reverse proxy (admin tokens are deliberately not baked into the dashboard image).
 
 ## What's in the box
 
-- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`); agent plane on `:8080`, admin plane on `:8081` (loopback default; `/v1/*` and `/metrics` require the admin bearer token)
-- `crates/core` — Biscuit tokens, typed policy rules, taint, audit, rate-limit primitives; Cedar policy engine adapter (compiled when `cedar_policy` config is set)
-- `crates/broker` — credential broker (upstream secrets injected at call time, never exposed to the agent)
-- `crates/store` — SQLite WAL (default), Postgres, in-memory store adapters; migration 005 adds durable approval four-eyes fields
-- `crates/mcp-pool` / `crates/mcp-front` — MCP client pool and dispatch front
-- `crates/cli` — `scopegatectl` operator CLI: `status`, `tui`, `tasks`, `approvals`, `audit`, `policies`, `init`, `doctor`, `demo`, `token issue/attenuate/revoke/inspect`
-- `dashboard/` — Vite + React + TypeScript dashboard (timeline, approvals, tasks, policies); static preview, CSP headers
-- `sdk/python` / `sdk/ts` — preview HTTP/MCP clients
-- `docker/` — distroless gateway image, nginx-unprivileged dashboard image, production Compose (gateway host port bound to `127.0.0.1` only)
+- `crates/gateway` — Axum HTTP/MCP-dispatch server (`/healthz`, `/readyz`, `/metrics`, `/v1/*`, `/mcp`); split agent `:8080` / admin `:8081` listeners (loopback default); request timeout, body-size and concurrency limits; helper CLI (`init`, `doctor`, `demo`, `token issue/attenuate/revoke/inspect`)
+- `crates/core` — Biscuit tokens, Cedar policy engine and starter policy pack, typed `[[rule]]` compilation, taint, audit (unkeyed SHA-256 and keyed HMAC-SHA256), rate-limit primitives
+- `crates/broker` — credential broker (resolves secrets and injects them at the upstream transport edge with redaction metadata)
+- `crates/store` — SQLite WAL (default), experimental optional Postgres, and in-memory adapters; migrations 005 (durable approval four-eyes fields) and 006 (keyed audit `signature`)
+- `crates/mcp-pool` / `crates/mcp-front` — MCP client pool and dispatch front; stdio upstream forwarding plus `mcp-pool`'s `rmcp` stdio client behind the optional `rmcp` feature (exercised by `--all-features` tests)
+- `crates/cli` — `scopegatectl` operator CLI/TUI: status, tasks, approvals, audit, policies, token issue/attenuate/revoke/inspect
+- `dashboard/` — Vite + React + TypeScript preview dashboard with mock fallback and CSP headers
+- `sdk/python` / `sdk/ts` — thin preview HTTP/MCP clients
+- `docker/` — distroless gateway image, nginx-unprivileged dashboard image, loopback-bound preview Compose
 - `fuzz/` — parser fuzz targets (JSON-RPC, token, policy) run via `scripts/fuzz_smoke.sh`
+- `bench/` — pytest attack bench, managed live-gateway matrix, and recorded loopback load baseline
 
 ## Local checks
 
 ```bash
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all --all-features
+cargo audit
+cargo deny check
 ```
 
 Dashboard:
@@ -104,26 +107,47 @@ Dashboard:
 cd dashboard && npm ci && npm run build && cd ..
 ```
 
-Load smoke baseline (end-to-end loopback; not a G3/production performance sign-off):
+Attack bench and managed matrix:
+
+```bash
+python3 -m pip install -r bench/requirements.txt
+python3 -m pytest bench -q          # unconfigured baseline: 38 passed, 9 xfailed
+./bench/ci_artifacts.sh matrix     # managed baseline/enforce: 47 passed, 0 xfailed; dryrun: 45 passed, 2 xfailed
+```
+
+Fuzz smoke (three parser targets, short smoke run — not a long fuzz campaign):
+
+```bash
+bash scripts/fuzz_smoke.sh
+```
+
+Load smoke baseline (30 s loopback, `target_met: false`, not a production capacity or G3 proof):
 
 ```bash
 bash scripts/run_load_test.sh
 ```
 
-See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded baseline numbers, environment, and non-goals.
+See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environment, and non-goals.
 
-Attack bench:
+## Known beta-path limits
 
-```bash
-python3 -m pytest bench -q
-```
+- No security sign-off or external audit; no hosted demo.
+- Native TLS is not built into the gateway binary; terminate TLS at a reverse proxy ([ADR-014](docs/adr/ADR-014-tls-termination.md)).
+- Postgres tail serialization uses an advisory lock, but live Postgres tests are env-gated and Postgres/S2/HA are not validated for production.
+- Config `[[rule]]` resource globs (`*`/`?`) compile as exact literal resource matches under Cedar 4.15; use exact resources or a Cedar policy. Store permits cannot grant (veto-only).
+- Secret scrubbing covers resolved canary values and known secret marker patterns, not arbitrary encoded or semantic exfiltration.
+- Audit append-before-return and keyed verification are proven on covered MCP and mutating admin API paths, not every lifecycle/background path.
+- `scopegate.toml.example` contains permissive local demo rules; do not use it as a secure default. `docker/scopegate.toml` keeps only the starter safe surface and a no-op rule.
+- Release workflow signing/provenance/SBOM hardening, multi-arch images, and the `v0.5.0-beta.1` tag are pending beta gates.
 
 ## Documentation
 
-- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — 5-minute quickstart (local + Docker)
-- [`docs/RELEASE.md`](docs/RELEASE.md) — release plan, artifacts, tag strategy
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute
-- [`SECURITY.md`](SECURITY.md) — security policy and reporting
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — quickstart (local + Docker; first release build takes several minutes)
+- [`docs/RELEASE.md`](docs/RELEASE.md) — current pre-beta state, historical `v0.2.0` notes, and release/tag path
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor lanes, gates, and PR rules
+- [`SECURITY.md`](SECURITY.md) — security policy, reporting, and current gaps
+- [`bench/README.md`](bench/README.md) / [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md) — attack bench usage and coverage
+- [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) — recorded load baseline and caveats
 - [`crates/cli/README.md`](crates/cli/README.md) — `scopegatectl` CLI/TUI usage
 - [`sdk/python/README.md`](sdk/python/README.md) — Python SDK
 - [`sdk/ts/README.md`](sdk/ts/README.md) — TypeScript SDK

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run ScopeGate gateway (cargo/binary-oriented). Prefers real cargo run when
-# toolchain/build is available. Factual: runtime may be scaffold/partial (no
-# complete MCP/HTTP/ops surfaces yet); this script attempts execution and fails
-# clearly with context.
+# Run ScopeGate gateway (cargo/binary-oriented). Prefers a built binary or
+# real cargo run when the toolchain/build is available. Pre-beta preview:
+# not production-hardened; this script fails clearly with context.
 #
 # Store configuration (all optional; preserves gateway defaults when unset):
 # - SCOPEGATE_STORE_BACKEND / GATEWAY_STORE_BACKEND: e.g. inmemory (default), sqlite_wal, sqlite
@@ -82,7 +81,7 @@ echo "[run_gateway] store_backend=${STORE_BACKEND:-<gateway-default>} database_u
 if [[ -n "${GATEWAY_MCP_UPSTREAM_URL:-}" || -n "${GATEWAY_MCP_UPSTREAM_CMD:-}" ]]; then
   echo "[run_gateway] upstream_env=present id=${GATEWAY_MCP_UPSTREAM_ID:-<default>} default=${GATEWAY_MCP_DEFAULT_UPSTREAM:-<auto>}"
 fi
-echo "[run_gateway] NOTE: gateway runtime may be scaffold/partial; expect limited behavior until durable/runtime surfaces are complete."
+echo "[run_gateway] NOTE: pre-beta preview; not production-hardened or security-signed-off."
 
 run_binary() {
   local bin="$1"
@@ -136,6 +135,6 @@ else
   exit 0
 fi
 
-echo "[run_gateway] Unable to run gateway via cargo (package/binary target may differ or runtime incomplete)." >&2
+echo "[run_gateway] Unable to run gateway via cargo (package/binary target may differ or build failed)." >&2
 echo "[run_gateway] Try: cargo run -p gateway -- --help (or inspect crates/gateway/Cargo.toml)." >&2
 exit 1

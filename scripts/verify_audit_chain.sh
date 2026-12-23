@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify ScopeGate audit chain primitives (unit-test proxy) and optionally probe
-# runtime verification surfaces. Factual: core/store expose FNV-1a
-# (non-cryptographic) hash-chain append/verify primitives and in-memory/store
-# scaffolds; persisted runtime audit integrity guarantees/export remain incomplete.
-# Runtime endpoint probes (when configured) are best-effort evidence only and must
-# not be treated as complete persisted runtime proof.
+# Verify ScopeGate audit-chain primitives (focused tests) and optionally probe
+# the runtime admin verification endpoint. Core/SQLite implement SHA-256
+# hash-chaining (tamper-evidence only) and optional keyed HMAC-SHA256 signatures
+# persisted in the store; covered request paths seal append-before-return.
+# Runtime endpoint probes require admin bearer auth and are best-effort evidence
+# only, not an independent security audit.
 #
-# Optional runtime probe (no claim of persisted proof):
-# - SCOPEGATE_AUDIT_VERIFY_URL: full URL to GET (e.g. http://127.0.0.1:8080/v1/audit/verify)
+# Optional runtime probe:
+# - SCOPEGATE_AUDIT_VERIFY_URL: full URL to GET (e.g. http://127.0.0.1:8081/v1/audit/verify)
 # - SCOPEGATE_GATEWAY_URL / SCOPEGATE_BASE_URL: base URL; script probes /v1/audit/verify
-# - SCOPEGATE_AUDIT_LOG_PATH: informational path hint (no persisted runtime verifier yet)
+# - SCOPEGATE_TOKEN / SCOPEGATE_ADMIN_TOKEN: admin bearer token for the probe
+# - SCOPEGATE_AUDIT_LOG_PATH: informational local DB/log path hint (not parsed here)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -30,30 +31,36 @@ echo "[verify_audit_chain] verify_url=${VERIFY_URL:-<none>}"
 if [[ -n "$LOG_PATH" ]]; then
   echo "[verify_audit_chain] requested audit log path: $LOG_PATH"
   if [[ ! -e "$LOG_PATH" ]]; then
-    echo "[verify_audit_chain] audit log path does not exist; runtime audit export not available yet." >&2
+    echo "[verify_audit_chain] requested path does not exist; pass the actual SQLite/DB path or use the admin verify endpoint." >&2
   else
-    echo "[verify_audit_chain] persisted runtime audit verification/export tooling is not implemented; path hint recorded only." >&2
+    echo "[verify_audit_chain] path hint noted; this script does not parse local DB files — use /v1/audit/verify or the full Rust test gate." >&2
   fi
 fi
 
 if [[ -n "$VERIFY_URL" ]]; then
-  echo "[verify_audit_chain] Runtime probe: GET $VERIFY_URL (best-effort; not persisted runtime proof)"
+  echo "[verify_audit_chain] Runtime probe: GET $VERIFY_URL (best-effort endpoint evidence)"
+  token="${SCOPEGATE_TOKEN:-${SCOPEGATE_ADMIN_TOKEN:-}}"
+  if [[ -z "$token" ]]; then
+    echo "[verify_audit_chain] NOTE: no SCOPEGATE_TOKEN/SCOPEGATE_ADMIN_TOKEN set; admin endpoint expects bearer auth and fails closed." >&2
+  fi
   if command -v curl >/dev/null 2>&1; then
+    curl_args=(-sS)
+    if [[ -n "$token" ]]; then curl_args+=(-H "Authorization: Bearer $token"); fi
     probe_out="${SCOPEGATE_AUDIT_VERIFY_PROBE_OUT:-}"
     if [[ -n "$probe_out" ]]; then
       mkdir -p "$(dirname "$probe_out")" 2>/dev/null || true
-      if curl -sS -D "${probe_out}.headers" -o "$probe_out" "$VERIFY_URL"; then
+      if curl "${curl_args[@]}" -D "${probe_out}.headers" -o "$probe_out" "$VERIFY_URL"; then
         echo "[verify_audit_chain] runtime probe captured: $probe_out"
       else
         echo "[verify_audit_chain] runtime probe request failed (gateway unavailable or endpoint error)." >&2
       fi
     else
-      curl -sS "$VERIFY_URL" || echo "[verify_audit_chain] runtime probe request failed (gateway unavailable or endpoint error)." >&2
+      curl "${curl_args[@]}" "$VERIFY_URL" || echo "[verify_audit_chain] runtime probe request failed (gateway unavailable or endpoint error)." >&2
     fi
   else
     echo "[verify_audit_chain] curl unavailable; skipping runtime probe." >&2
   fi
-  echo "[verify_audit_chain] NOTE: runtime probe reflects gateway/store-reported verification state only; it does not replace durable persisted-log verification evidence."
+  echo "[verify_audit_chain] NOTE: runtime probe reflects gateway/store-reported verification state for covered paths; it is not an external audit."
 fi
 
 if ! command -v cargo >/dev/null 2>&1; then
@@ -62,10 +69,10 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 127
 fi
 
-echo "[verify_audit_chain] Running unit primitive proxy checks (core/store tests; non-cryptographic, library-level)..."
+echo "[verify_audit_chain] Running focused core/store audit checks..."
 # Try focused audit filters first; fall back to package tests if filters differ.
 cargo test -p core audit -- --nocapture || cargo test -p scopegate-core audit -- --nocapture || cargo test -p core -- --nocapture
 cargo test -p store -- --nocapture || cargo test -p scopegate-store -- --nocapture || true
 
-echo "[verify_audit_chain] NOTE: Unit tests verify library primitives only (non-cryptographic/in-memory scaffolds), not persisted runtime audit integrity. Runtime probes, when used, are best-effort endpoint checks."
+echo "[verify_audit_chain] NOTE: focused tests cover library/store audit primitives only; run cargo test --all --all-features for gateway keyed-audit and request-path coverage."
 exit 0

@@ -59,7 +59,7 @@ enum Command {
         #[arg(long, default_value = "scopegate.toml")]
         config: String,
     },
-    /// Demo: run a 5-minute blocked-attack flow (requires gateway running)
+    /// Demo: run a blocked-attack flow (requires gateway running)
     Demo {
         #[arg(long, default_value = "http://127.0.0.1:8080")]
         url: String,

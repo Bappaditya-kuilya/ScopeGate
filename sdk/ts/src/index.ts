@@ -6,9 +6,11 @@
  * (list/get/create/resolve where available), /v1/policies, /v1/stream, and /mcp
  * (JSON-RPC dispatch). Integration-oriented scaffold, not hardened/complete.
  *
- * Factual state: gateway runtime/enforcement remains partial (no real Biscuit/Cedar/
- * full rmcp runtime, limited auth/secret handling, durability semantics depend on
- * store wiring and are not production-proven). Track progress in docs/STATUS.md.
+ * Factual state: gateway policy is Cedar single-source with signed Biscuit
+ * verification, optional keyed audit, split agent/admin listeners, and stdio
+ * upstream dispatch. Native TLS, hardened release provenance, and security
+ * sign-off remain incomplete; this SDK is a thin preview HTTP client without
+ * live integration tests. See README.md and SECURITY.md.
  */
 
 export const VERSION = "0.0.1-dev";
