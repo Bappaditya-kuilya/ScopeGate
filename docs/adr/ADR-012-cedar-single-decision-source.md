@@ -122,4 +122,4 @@ Cedar 4.15 (schema-less, empty entity set) does **not** provide `like`/`startsWi
 
 ---
 
-Implementation complete on branch `p1-1-cedar-single-decision-source` (red tests → implementation → gate → PR/merge into protected `main`).
+Implemented and merged to protected `main` (commit `a843e67`); post-merge hardening continues on `main` under the beta gates.

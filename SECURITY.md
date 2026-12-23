@@ -1,6 +1,6 @@
 # Security Policy
 
-**Status (preview):** ScopeGate is a preview / partial implementation. Do **not** treat this repository as production-hardened or security-audited.
+**Status (pre-beta preview):** ScopeGate is pre-beta preview software. Do **not** treat this repository as production-hardened, externally audited, or security-signed-off.
 
 ## Reporting a vulnerability
 
@@ -17,22 +17,30 @@
 
 ## Supported versions
 
-ScopeGate is pre-release preview software. No released version is currently security-supported, and there are no backport or long-term-support guarantees. Security fixes target the latest `main`. The current preview tag is `v0.2.0`; use it or a later preview instead of `v0.1.0`.
+ScopeGate is pre-release preview software. No released version is currently security-supported, and there are no backport or long-term-support guarantees. Security fixes target the latest `main`.
+
+The current preview tag is `v0.2.0`; the next planned beta tag is `v0.5.0-beta.1`, which has **not** been cut and is pending beta gates. Use `v0.2.0` or a later `main` commit for local preview evaluation only; do not use `v0.1.0`, which predates the `v0.2.0` security fixes.
 
 ## Current security posture (important)
 
-- **Not production-ready / no sign-off:** SHA-256 hash-chaining is the gateway default (unkeyed/unsigned, tamper-evident only); there is no production hardening sign-off, live enforce-mode proof, S1/S2 production validation, hosted demo, or signed release supply chain yet.
-- **Implemented in this preview:**
-  - `/v1/*` and `/metrics` require an admin bearer token (`SCOPEGATE_ADMIN_TOKEN` or labeled `[[gateway.admin_credentials]]`; only SHA-256 digests are configured), admin listeners default to loopback, and the gateway refuses a non-loopback bind without a token. Approval resolution trusts only the authenticated admin credential label.
-  - MCP derives the policy principal only from a verified signed Biscuit token (encoded tokens only; unsigned JSON token objects are rejected) or falls back to `anonymous`; token scopes use `action[:resource-glob]`, issued/attenuated tokens carry distinct revocation ids, and `max_calls` is enforced at dispatch.
-  - Store policy bodies are parsed as typed JSON with deny precedence; empty rule sets deny-all; taint and egress controls fail closed.
-  - Approvals bind to `args_hash`, reject unbound calls, enforce a resolver distinct from the requester, and reject re-resolution of terminal approvals.
-  - Offline token revocations persist idempotently and are audited; the pre-publication security fixes are covered by regression tests.
-- A private repository advisory (GHSA-v63c-9v84-g5jp) covers the `v0.1.0` authentication/authorization issues fixed in `v0.2.0`.
+- **Not production-ready / no sign-off:** There is no production hardening sign-off, external security review, live enforce-mode independent validation, hosted demo, or hardened release supply chain yet. `v0.2.0` is a preview tag; no hardened release artifacts are published yet, and the tag workflow's signing path is a placeholder that must be replaced before beta.
+- **Audit hashing:** The default audit algorithm is unkeyed SHA-256 hash-chaining (tamper-evident only, not a cryptographic authorship signature). Optional `audit_algorithm = "hmac-sha256"` with runtime `audit_key` (config/env, never persisted in the store) stores per-entry HMAC-SHA256 signatures; `/v1/audit/verify` verifies keyed chains and fails closed on tamper, unsigned entries, or wrong key. On covered MCP and mutating admin API paths, audit append failures fail closed before success is returned.
+- **Implemented and covered by repository tests:**
+  - `/v1/*` and `/metrics` require an admin bearer token (`SCOPEGATE_ADMIN_TOKEN` or labeled `[[gateway.admin_credentials]]`; only SHA-256 digests are configured). Admin listeners default to loopback, and the gateway refuses a non-loopback bind without a token. Approval resolution trusts only the authenticated admin credential label.
+  - MCP derives the policy principal only from a verified signed Biscuit token (encoded tokens only; unsigned JSON token objects and untrusted headers/params are rejected) or falls back to `anonymous`. Tokens are issued/attenuated offline via `scopegatectl` using the client-held root private key; the gateway accepts only the configured root public key. Scopes use `action[:resource-glob]`; revocation ids are unique; `max_calls` is enforced at dispatch.
+  - MCP grants come from one compiled Cedar policy set at startup: built-in starter pack (`initialize`, `ping`, `tools/list`, `tools/call gateway.health`) merged with `cedar_policy`/`cedar_policy_path` and validated `[[rule]]` entries; both Cedar sources set is rejected. Unknown/malformed policy fails closed. Store-backed policy bodies are typed JSON and can veto (forbid) but cannot grant. `tools/list` is filtered to Cedar-permitted tools for the verified principal.
+  - Approvals bind to `args_hash`, reject unbound calls, require a resolver distinct from the requester, reject re-resolution of terminal approvals, and persist durable fields on SQLite WAL. A concurrency test proves exactly one terminal resolution wins.
+  - Credential broker refs resolve at the transport edge and are injected into upstream requests; resolved values and canary markers are scrubbed/redacted from agent-visible output, with fail-closed behavior on scrub errors for covered paths.
+  - Request guards: 30 s request timeout, 1 MiB default max body, optional concurrency limit (unlimited unless configured), and poison-safe request-path mutex handling covered by a regression test.
+  - Config/policy/token/JSON-RPC parser fuzz smoke targets exist and are run by `scripts/fuzz_smoke.sh`.
+- **Security advisory:** A private repository advisory (`GHSA-v63c-9v84-g5jp`) covers the `v0.1.0` authentication/authorization issues fixed in `v0.2.0`.
 - **Known gaps / blockers:**
-  - Cedar is an optional adapter, not yet the single decision source with a starter policy pack; live `tools/list` proof and full `rmcp` front↔pool↔upstream execution remain incomplete.
-  - Transport-edge secret injection/output scrubbing and keyed audit chains need end-to-end proof across every path; durable append-before-return audit guarantees are not complete.
-  - Postgres audit-tail serialization is not validated end-to-end; HA/multi-node, TLS termination, fuzzing duration, load numbers, and signed release artifacts/SBOM/provenance are not complete.
-  - The `v0.1.0` tag predates the current security fixes; use `main` for preview evaluation only.
+  - No security sign-off or independent audit. Native TLS is not built into the gateway binary (terminate at a reverse proxy; ADR-014).
+  - Postgres support is optional/experimental and env-gated; advisory-lock tail tests are not a production validation. Multi-node/HA/S2, hosted demo, OAuth/SSO, and tenancy are not supported or signed off.
+  - `[[rule]]` resource globs (`*`/`?`) compile as exact literal matches under Cedar 4.15; use exact resources or a Cedar policy.
+  - Secret scrubbing is heuristic (resolved values plus known secret marker patterns), not a guarantee against encoded, transformed, or semantic exfiltration. Postgres/Redis paths are not part of the default local gate.
+  - Audit append-before-return and keyed verification are proven on covered MCP/mutating admin API paths; they are not proven for every lifecycle, background, or future path.
+  - Fuzzing evidence is a short smoke run, not a long fuzz campaign. The load baseline is a 30 s loopback smoke run with `target_met: false`, not production capacity or a hot-path proof.
+  - Release workflow artifacts, SBOM/provenance, signed multi-arch images, and compatibility validation still need release hardening before the `v0.5.0-beta.1` tag.
 
-For factual limits, see [`README.md`](README.md) and [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+For factual limits, see [`README.md`](README.md), [`docs/QUICKSTART.md`](docs/QUICKSTART.md), and [`docs/RELEASE.md`](docs/RELEASE.md).

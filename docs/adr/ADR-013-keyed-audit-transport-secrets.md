@@ -1,7 +1,7 @@
 # ADR-013: Keyed audit, append-before-return sealing, transport-edge secrets + canary scrub
 
 Date: 2026-12-22
-Status: Proposed (awaiting review)
+Status: Accepted (implemented and merged to `main` in commit `a9dfb1e`)
 Supersedes: none (adds to P0-8/P0-9/P0-10 scope)
 
 ## Context
@@ -74,7 +74,3 @@ Implement end-to-end keyed audit + sealed append-before-return + enforced transp
 ## Open item
 
 Migration execution path: `sqlite.rs` unit tests call `connect()`+`migrate()` against real temp DBs (lines 1342, 1648, 1775). Version-6 `ALTER TABLE ... ADD COLUMN signature` runs once per fresh DB. Validated against sqlite syntax; no `IF NOT EXISTS` for sqlite ADD COLUMN, but migration tracking ensures single execution.
-
----
-
-Review requested: confirm this spec, then I will create branch `p2-1-keyed-audit-secrets`, write red tests, implement, gate, and PR/merge into protected `main`.

@@ -1,60 +1,89 @@
-# Contributing to ScopeGate (S1 preview)
+# Contributing to ScopeGate
 
-ScopeGate is a preview/partial implementation: runtime integrations, enforcement paths, and release evidence are evolving. Keep contributions factual, scoped, and fail-closed in intent.
+ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and fail-closed in intent.
 
 ## Before you start
 
-- Read [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- Discuss significant/security-sensitive changes first (token/policy/audit/taint semantics, approvals, store behavior, MCP dispatch).
+- Read [`README.md`](README.md), [`SECURITY.md`](SECURITY.md), and [`docs/QUICKSTART.md`](docs/QUICKSTART.md).
+- Discuss significant or security-sensitive changes first (token/policy/audit/taint semantics, approvals, store behavior, MCP dispatch, release workflows).
+- Report vulnerabilities privately through GitHub Security Advisories as described in [`SECURITY.md`](SECURITY.md). Never put exploit details or proof-of-concept code in a public issue or PR. Fix vulnerabilities through a private advisory fork first.
 
 ## Scope and honesty
 
-- Do not claim runtime/security guarantees or verification results that are not implemented and evidenced.
-- Current reality: partial gateway HTTP/MCP-dispatch runtime with in-memory default and optional SQLite wiring in places; SDKs target current APIs; e2e/scripts can capture best-effort evidence. Production deps/enforcement, durable/crypto audit guarantees, live enforce-mode proof, S1/S2 validation, hosted demo, and release sign-off remain incomplete.
-- Coordinate cross-workstream edits; avoid changing files outside the scope you own.
+- Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
+- Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
+- Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hardened signed multi-arch release provenance/SBOM, Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
-## Local checks (capture evidence)
+## Contributor lanes
 
-### Rust
+Pick one primary lane per PR (split unrelated work into separate PRs):
+
+| Lane | Scope | First checks |
+|---|---|---|
+| Gateway runtime | `crates/gateway`, `crates/core`, `crates/broker`, `crates/store`, `crates/mcp-pool`, `crates/mcp-front` | Rust gate + relevant integration tests |
+| Clients & UI | `crates/cli`, `sdk/python`, `sdk/ts`, `dashboard/` | Rust gate for CLI; `npm ci && npm run build` for dashboard; SDK behavior against a local gateway |
+| Bench, fuzz & CI | `bench/`, `fuzz/`, `scripts/`, `.github/workflows/` | Attack bench, managed matrix, fuzz smoke, load smoke as applicable |
+| Docs & security policy | `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/`, `docker/` comments | `cargo test -p scopegate-ctl --test docs_hygiene --test security_policy --test release_metadata` plus a claims check against tests |
+
+Cross-lane changes are fine when necessary (for example a config change that requires a docs update), but call out every affected lane in the PR. CODEOWNERS lists the default reviewer.
+
+## Local gates (capture evidence)
+
+### Rust (pre-beta gate)
+
 ```bash
 ./scripts/check_rust_toolchain.sh
 # CI-parity (if appropriate): CHECK_RUST_RUN=1 ./scripts/check_rust_toolchain.sh
 
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo check --all
-cargo test --all
+cargo test --all --all-features
+cargo audit
+cargo deny check
 ```
 
-### Bench
+Record the commit SHA, toolchain, and output summary. `cargo audit` currently reports the known allowed chrono advisory `RUSTSEC-2026-0543`; do not hide new advisories.
+
+### Attack bench, matrix, fuzz, load
+
 ```bash
-python3 -m pip install -r bench/requirements.txt  # if needed
-python3 -m pytest bench -q
-# or: ./scripts/run_bench.sh baseline
+python3 -m pip install -r bench/requirements.txt
+python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
+./bench/ci_artifacts.sh matrix            # managed live-gateway matrix, fresh ports/data
+bash scripts/fuzz_smoke.sh                # builds and runs 3 parser fuzz smoke targets
+bash scripts/run_load_test.sh             # 30 s loopback load smoke baseline; target_met=false
 ```
-Record mode (`baseline|dryrun|enforce`), commit, env, and full output. Current snapshot: **38 passed, 7 xfailed** (not live enforce-mode proof).
+
+Expected latest clean managed matrix (2026-12-23): baseline `47 passed, 0 xfailed`; dryrun `45 passed, 2 xfailed` (dryrun audit-only policy denials cannot be hard-denied, explicitly xfailed); enforce `47 passed, 0 xfailed`. These are local loopback evidence, not independent security review or production capacity proof. See [`bench/README.md`](bench/README.md), [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md), and [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md). When testing admin bearer behavior, configure `SCOPEGATE_ADMIN_TOKEN`; managed bench scripts set it for live admin probes.
 
 ### Dashboard
+
 ```bash
 cd dashboard
 npm ci
 npm run build
 ```
 
-### E2E / demo evidence (best-effort)
+### E2E / demo evidence
+
 ```bash
 ./e2e/demo_flow.sh
 # or: ./e2e/capture_live_evidence.sh
 ```
-These may depend on local toolchain/runtime availability; artifacts/logs are evidence, not proof of complete guarantees.
+
+These are best-effort local evidence harnesses; artifacts/logs are not proof of complete security guarantees or release sign-off.
 
 ## Pull requests
 
-1. Keep changes focused and consistent with existing patterns.
-2. Run relevant checks and include commands + outcomes (or environment limits).
+1. Keep changes focused and consistent with existing patterns; add a failing test or red proof first for behavioral changes.
+2. Run the relevant checks and include commands + outcomes (or environment limits).
 3. Describe behavior/docs impact and remaining gaps/risks.
-4. Keep docs accurate; remove anything that is no longer true.
+4. Keep docs accurate; remove anything that is no longer true. Do not add claims that tests do not prove.
+5. Use conventional commit messages. Do not add AI/tool co-author trailers.
+6. Never mention outside inspiration sources in files, commits, or PR descriptions.
 
 ## Security
 
-See [`SECURITY.md`](SECURITY.md). Do not disclose exploit details in public issues.
+See [`SECURITY.md`](SECURITY.md). Report privately; do not disclose exploit details in public issues or PRs.
