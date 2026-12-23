@@ -10,8 +10,10 @@
 #   docker compose -f docker/compose.yml --profile s2 up --build
 #
 # Important:
-# - docker/scopegate.toml is secure-by-default (permits nothing). Replace its
-#   no-op rule with least-privilege rules or a Cedar policy before use.
+# - docker/scopegate.toml permits no upstream tool by default beyond the Cedar
+#   starter safe surface (`initialize`, `ping`, `tools/list`, `tools/call
+#   gateway.health`). Replace its no-op rule with least-privilege rules or a
+#   Cedar policy before use.
 # - VITE_API_BASE_URL is baked into the dashboard at build time and must be a
 #   URL reachable from the visitor's browser. For local Compose use the
 #   default http://localhost:8081 (admin host port). For a public deploy,

@@ -1,10 +1,12 @@
-# ScopeGate production image configuration template.
+# ScopeGate Docker configuration template (pre-beta preview; not production-hardened).
 #
-# Secure by default: no tool is permitted until an operator replaces the
-# no-op rule below with real policy rules or a Cedar policy. The gateway is
-# deny-by-default and fail-closed; do not add broad anonymous permits here.
-# Inject secrets and database URLs through environment variables or mounted
-# files — never commit real secrets to this template.
+# No upstream tool call is permitted by default. The built-in Cedar starter pack
+# permits only the safe MCP surface (`initialize`, `ping`, `tools/list`, and
+# `tools/call gateway.health`); replace the no-op rule below with explicit,
+# least-privilege rules or a Cedar policy before exposing real tools. The gateway
+# is deny-by-default and fail-closed beyond the starter pack; never add broad
+# anonymous permits here. Inject secrets and database URLs through environment
+# variables or mounted files — never commit real secrets to this template.
 
 [gateway]
 fail_closed = true
@@ -19,8 +21,10 @@ sync_revocations_from_store = true
 use_approval_store = true
 enable_rate_limit_state = true
 
-# Intentionally permits nothing. Replace with least-privilege rules, for
-# example one exact principal/action/resource permit per approved tool path.
+# Intentionally grants no upstream tool. Replace with least-privilege rules,
+# for example one exact principal/action/resource permit per approved tool path.
+# Optional keyed audit: set audit_algorithm = "hmac-sha256" and supply audit_key
+# at runtime via environment/mounted secret (hex or base64); never commit it.
 [[rule]]
 principal = "__unconfigured__"
 action = "__unconfigured__"

@@ -3,8 +3,11 @@
 # Copy to `scopegate.toml` (or point GATEWAY_CONFIG at this file) and adjust.
 # Loader reads: [gateway], [[rule]], [mcp], [[mcp_upstream]].
 # Unknown sections/keys may be ignored by the current runtime loader; safe defaults
-# are fail-closed/deny-by-default. Production integrations remain incomplete
-# (Biscuit/Cedar/full rmcp runtime/persistent guarantees) — treat as preview config.
+# are fail-closed/deny-by-default. This is a pre-beta preview config: signed Biscuit
+# verification, Cedar single-source policy (starter pack + config rules), keyed audit,
+# and stdio upstream dispatch are wired, but native TLS, security sign-off, and
+# production hardening remain outstanding. Secrets and audit keys belong in env or
+# mounted files, never in committed config.
 
 [gateway]
 # Runtime safety defaults.
@@ -33,8 +36,10 @@ enable_rate_limit_state = true
 # Optional static revocations (token IDs), comma-separated in env GATEWAY_REVOKED_TOKEN_IDS.
 # revoked_token_ids = []
 
-# Minimal demo-safe rules (explicit permits; everything else denied/fails closed).
-# gateway main also injects a small default set only when no rules are loaded.
+# Broad local demo rules (NOT a secure default — replace with least-privilege
+# exact rules before any real use). A built-in Cedar starter pack always permits
+# initialize/ping/tools/list and tools/call gateway.health; every other tool call
+# is denied unless a [[rule]] or Cedar policy permits it.
 [[rule]]
 principal = "agent"
 action = "tool.invoke"
