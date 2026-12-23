@@ -14,8 +14,9 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 - Split listeners: agent `127.0.0.1:8080` (`/healthz`, `/readyz`, `/mcp`) and admin `127.0.0.1:8081` (`/v1/*`, `/metrics` requiring bearer admin auth or fail-closed 503); non-loopback admin bind refused without a token. Request guards: 30 s timeout, 1 MiB default max body, optional concurrency limit (unlimited unless configured), poison-safe request-path locks.
 - Regression/evidence tooling: attack bench managed matrix (fresh SQLite+stdio gateway per mode on free loopback ports; baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed audit-only dry-run denials), refreshed matrix artifacts, parser fuzz smoke (`scripts/fuzz_smoke.sh`), G3-style loopback load smoke baseline (`target_met: false`; see `bench/LOAD_TEST.md`), and CI `cargo audit` + `cargo deny check` steps.
 - Optional Postgres adapter includes advisory-lock audit-tail serialization and migrations 005/006, but live Postgres tests remain env-gated and S2/HA are not validated for production.
+- Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`). `workflow_dispatch` validates the pipeline without publishing.
 
-**Remaining beta gates:** native TLS is deliberately deferred to a reverse proxy (ADR-014). Release workflow multi-arch images, signed provenance/attestations, SBOM hardening, compatibility checks, final clean-clone stranger test, and the `v0.5.0-beta.1` annotated tag on protected `main` remain pending.
+**Remaining beta gates:** native TLS is deliberately deferred to a reverse proxy (ADR-014). Final release workflow validation (`workflow_dispatch` and the tag run), the final clean-clone stranger test, and the `v0.5.0-beta.1` annotated tag on protected `main` remain pending; no beta release artifacts are published yet.
 
 ## Version
 
@@ -49,6 +50,35 @@ Artifacts on current `main`:
 
 - `target/release/gateway` — built by `scripts/build_release.sh` as `scopegate-gateway-<version>-<target>`
 - `target/release/scopegatectl` — built as `scopegatectl-<version>-<target>`
+- `scripts/build_release.sh` writes per-target `SHA256SUMS` and `release-manifest.json` without requiring GNU `sha256sum` (macOS-safe)
+- `scripts/release_bundle.py assemble` / `verify` checks per-target manifests, SBOMs, and combined release bundles; run `python3 -m unittest discover -s scripts/tests -v` for its unit tests
+
+## Release workflow and verification
+
+The release workflow builds and verifies native artifacts on Linux and macOS x86_64/aarch64 (also smoke-built by the PR `compat` matrix), generates CycloneDX JSON SBOMs for every binary plus the source tree, assembles and verifies a combined bundle, keyless-signs `SHA256SUMS` with cosign (OIDC identity bound to `.github/workflows/release.yml` at the GitHub ref), records GitHub artifact provenance attestations with `actions/attest`, and builds multi-arch GHCR images on native runners. Tag pushes publish a GitHub prerelease plus `v<version>`/`sha-<short>` multi-arch image tags and sign the image digests; `workflow_dispatch` runs the same build, SBOM, assembly, signing, and attestation steps without publishing or creating a release.
+
+No beta release has been published yet. After a validated tag run, verify downloaded assets from the release directory:
+
+```bash
+sha256sum -c SHA256SUMS                 # macOS: shasum -a 256 -c SHA256SUMS
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/Bappaditya-kuilya/ScopeGate/.github/workflows/release.yml@refs/tags/v0.5.0-beta.1" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+gh attestation verify <artifact-name> --repo Bappaditya-kuilya/ScopeGate
+```
+
+Use the identity ref of the actual release tag. For a published container image digest from `container-images.json`:
+
+```bash
+cosign verify \
+  --certificate-identity "https://github.com/Bappaditya-kuilya/ScopeGate/.github/workflows/release.yml@refs/tags/v0.5.0-beta.1" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/bappaditya-kuilya/scopegate-gateway@sha256:<digest>
+```
+
+Container images built on tag pushes are published to `ghcr.io/<owner>/scopegate-gateway` and `ghcr.io/<owner>/scopegate-dashboard` for `linux/amd64` and `linux/arm64`.
 
 ## Local Docker preview
 
@@ -75,8 +105,8 @@ At the `v0.2.0` tag the release was a preview only: not production-ready, no sec
 - Admin auth on `/v1/*` and `/metrics` with fail-closed 503 without a configured credential, loopback admin listener default (`:8081`), and public health probes.
 - Private vulnerability reporting channel in `SECURITY.md` and advisory `GHSA-v63c-9v84-g5jp` for `v0.1.0` authentication/authorization issues.
 
-At that tag Cedar was still an optional adapter rather than the single decision source; the post-tag work listed above addresses that and the audit/secret/limits gaps but has not yet been beta-tagged. No release artifacts were published for `v0.2.0`; the tag workflow still contains a placeholder signing path that must be hardened before the beta release. Use `v0.2.0` or later `main` for local preview evaluation only; do not use `v0.1.0`.
+At that tag Cedar was still an optional adapter rather than the single decision source; the post-tag work listed above addresses that and the audit/secret/limits gaps but has not yet been beta-tagged. No release artifacts were published for `v0.2.0`; its tag workflow still contained a placeholder signing path. The release workflow has since been hardened in the post-tag beta-path work; `v0.2.0` remains a tag-only preview. Use `v0.2.0` or later `main` for local preview evaluation only; do not use `v0.1.0`.
 
 ## Tag and release
 
-`v0.2.0` is an annotated tag on protected `main`; do not tag a feature branch. The next candidate tag, `v0.5.0-beta.1`, must only be cut on protected `main` after the release workflow is hardened (multi-arch images, signed provenance/SBOM), all beta gates and the clean-clone stranger test pass on the release commit, and the release notes record evidence and remaining limits. Record stranger-test evidence and advisory links in release notes; keep hosted launch announcements deferred until the beta gates are green.
+`v0.2.0` is an annotated tag on protected `main`; do not tag a feature branch. The next candidate tag, `v0.5.0-beta.1`, must only be cut on protected `main` after the release workflow passes its non-publishing `workflow_dispatch` validation, all beta gates and the clean-clone stranger test pass on the release commit, and the release notes record evidence and remaining limits. Record stranger-test evidence and advisory links in release notes; keep hosted launch announcements deferred until the beta gates are green.

@@ -96,7 +96,7 @@ Expect: HTTP 403 with a fail-closed JSON-RPC denial, an audit entry recording `t
 
 ## Honest scope
 
-- Pre-beta preview only: no hosted demo URL, no security sign-off, and no published hardened signed release supply chain yet (`v0.2.0` is a tag-only preview).
+- Pre-beta preview only: no hosted demo URL, no security sign-off, and no published hardened signed release supply chain yet (`v0.2.0` is a tag-only preview; release-workflow hardening is in the beta path but the beta tag has not been cut).
 - Native TLS is terminated at a reverse proxy, not in the gateway binary. Postgres/S2/HA remain experimental and unvalidated.
 - MCP grants come from one compiled Cedar policy set (starter pack + Cedar config + `[[rule]]` entries); store policy can veto but cannot grant, and `[[rule]]` resource globs currently compile as exact literals.
 - Keyed audit (`hmac-sha256` with runtime `audit_key`) and canary secret scrubbing are tested on covered paths; this is not an external security audit or a DLP guarantee. See [`SECURITY.md`](../SECURITY.md).

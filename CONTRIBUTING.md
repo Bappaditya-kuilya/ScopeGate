@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hardened signed multi-arch release provenance/SBOM, Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), final release-workflow validation/tag and published signed artifacts, Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. Release workflow hardening (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) is in the beta path but remains unvalidated until the `workflow_dispatch`/tag runs pass. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -50,6 +50,7 @@ Record the commit SHA, toolchain, and output summary. `cargo audit` currently re
 
 ```bash
 python3 -m pip install -r bench/requirements.txt
+python3 -m unittest discover -s scripts/tests -v   # release bundle assembler/verifier tests
 python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
 ./bench/ci_artifacts.sh matrix            # managed live-gateway matrix, fresh ports/data
 bash scripts/fuzz_smoke.sh                # builds and runs 3 parser fuzz smoke targets

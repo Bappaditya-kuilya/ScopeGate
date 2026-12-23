@@ -97,3 +97,47 @@ fn workflows_declare_least_privilege_permissions_and_release_is_prerelease() {
         "release publish job needs explicit contents: write"
     );
 }
+
+#[test]
+fn release_workflow_hardens_signing_sbom_provenance_and_multiarch() {
+    let release = read(".github/workflows/release.yml");
+    for required in [
+        "workflow_dispatch:",
+        "release_bundle.py assemble",
+        "release_bundle.py verify",
+        "syft dir:.",
+        "cosign sign-blob",
+        "cosign verify-blob",
+        "cosign sign --yes",
+        "cosign verify",
+        "actions/attest@",
+        "gh attestation verify",
+        "linux/amd64",
+        "linux/arm64",
+        "if-no-files-found: error",
+        "id-token: write",
+        "attestations: write",
+        "artifact-metadata: write",
+    ] {
+        assert!(
+            release.contains(required),
+            "release workflow missing: {required}"
+        );
+    }
+    for forbidden in [
+        "COSIGN_KEY",
+        "COSIGN_EXPERIMENTAL",
+        "placeholder",
+        "unsigned SHA256SUMS",
+        "|| true",
+    ] {
+        assert!(
+            !release.contains(forbidden),
+            "release workflow still contains forbidden fallback: {forbidden}"
+        );
+    }
+    let bundle_script = read("scripts/release_bundle.py");
+    assert!(bundle_script.contains("class BundleError"));
+    assert!(bundle_script.contains("SHA256SUMS"));
+    assert!(bundle_script.contains("CycloneDX"));
+}

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# ScopeGate dashboard — production static build served by nginx.
+# ScopeGate dashboard — pre-beta preview static build served by nginx.
 #
 # VITE_API_BASE_URL is a build-time value because Vite inlines import.meta.env
 # into the browser bundle. For a deployed dashboard, set it to the public URL

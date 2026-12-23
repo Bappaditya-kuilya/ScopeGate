@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Workspace version to validate without publishing (defaults to the workspace version)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,154 +22,641 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      mode: ${{ steps.meta.outputs.mode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve and verify version consistency
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          CLI_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("crates/cli/Cargo.toml", "rb"))["package"]["version"])')"
+          FILE_VERSION="$(tr -d '\r\n' < VERSION)"
+          if [[ "$VERSION" != "$CLI_VERSION" || "$VERSION" != "$FILE_VERSION" ]]; then
+            echo "ERROR: version mismatch: Cargo=$VERSION cli=$CLI_VERSION VERSION=$FILE_VERSION" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v${VERSION}" ]]; then
+              echo "ERROR: tag $GITHUB_REF_NAME does not match workspace version v${VERSION}" >&2
+              exit 1
+            fi
+            TAG="$GITHUB_REF_NAME"
+            MODE="publish"
+          else
+            if [[ -n "${INPUT_VERSION:-}" && "$INPUT_VERSION" != "$VERSION" ]]; then
+              echo "ERROR: workflow_dispatch version $INPUT_VERSION does not match workspace version $VERSION" >&2
+              exit 1
+            fi
+            TAG="v${VERSION}"
+            MODE="validation"
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "mode=$MODE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Prepared version=$VERSION tag=$TAG mode=$MODE"
+
   build-release:
-    name: Build release artifacts
-    runs-on: ${{ matrix.os }}
+    name: Build release artifacts (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    needs: prepare
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-latest
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - name: macos-aarch64
+            runner: macos-latest
+          - name: macos-x86_64
+            runner: macos-15-intel
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
         with:
-          components: rustfmt, clippy
+          python-version: "3.12"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
-      - name: Verify version consistency
+      - name: Build and verify per-target artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          CARGO_VERSION="$(awk '/^\[workspace\.package\]/{f=1} f && /^version/{gsub(/[^0-9.]/,"",$3); print $3; exit}' Cargo.toml)"
-          if [[ "$TAG" != "$CARGO_VERSION" ]]; then
-            echo "ERROR: tag $TAG != Cargo version $CARGO_VERSION" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          bash scripts/build_release.sh "$VERSION"
+          python3 scripts/release_bundle.py verify "dist/$VERSION" --version "$VERSION"
 
-      - name: Build release artifacts
-        run: bash scripts/build_release.sh "$TAG" --allow-dirty
-
-      - name: Verify manifest + checksums
-        run: |
-          DIST="dist/${GITHUB_REF_NAME#v}"
-          test -f "$DIST/SHA256SUMS"
-          test -f "$DIST/release-manifest.json"
-          (cd "$DIST" && sha256sum -c SHA256SUMS)
-          python3 -c "import json; m=json.load(open('$DIST/release-manifest.json')); print('manifest ok:', m['version'], m['commit']['short'])"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload per-target artifacts
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: release-artifacts-${{ matrix.os }}
-          path: dist/${GITHUB_REF_NAME#v}/
+          name: build-${{ matrix.name }}
+          path: dist/${{ needs.prepare.outputs.version }}/
           if-no-files-found: error
+          retention-days: 7
 
   sbom:
-    name: Generate SBOM
+    name: Generate SBOMs
     runs-on: ubuntu-latest
-    needs: [build-release]
+    needs: [prepare, build-release]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
-          name: release-artifacts-ubuntu-latest
-          path: sbom-work
+          pattern: build-*
+          path: sbom-work/raw
 
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
+        uses: anchore/sbom-action/download-syft@v0.24.4
 
-      - name: Generate CycloneDX SBOM for binaries
+      - name: Generate CycloneDX SBOMs for binaries and source
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          mkdir -p sbom-work/sbom
-          for f in sbom-work/scopegate-gateway-* sbom-work/scopegatectl-*; do
-            [ -f "$f" ] || continue
-            syft "$f" -o cyclonedx-json="sbom-work/sbom/$(basename "$f").cdx.json" || true
+          set -euo pipefail
+          mkdir -p sbom-work/out
+          binaries=()
+          while IFS= read -r file; do
+            binaries+=("$file")
+          done < <(find sbom-work/raw -type f \( -name "scopegate-gateway-${VERSION}-*" -o -name "scopegatectl-${VERSION}-*" \) | sort)
+          if [[ "${#binaries[@]}" -ne 8 ]]; then
+            echo "ERROR: expected 8 release binaries, found ${#binaries[@]}" >&2
+            exit 1
+          fi
+          for file in "${binaries[@]}"; do
+            base="$(basename "$file")"
+            syft "$file" -o "cyclonedx-json=sbom-work/out/${base}.cdx.json"
           done
-          ls -la sbom-work/sbom/
+          syft dir:. \
+            --exclude './target/**' \
+            --exclude './.git/**' \
+            --exclude './dashboard/node_modules/**' \
+            --exclude './e2e/logs/**' \
+            --exclude './sbom-work/**' \
+            --exclude './dist/**' \
+            --source-name scopegate \
+            --source-version "$VERSION" \
+            -o cyclonedx-json=sbom-work/out/scopegate-source.cdx.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
 
-      - name: Upload SBOM
-        uses: actions/upload-artifact@v4
+          files = sorted(Path("sbom-work/out").glob("*.cdx.json"))
+          if len(files) != 9:
+              raise SystemExit(f"expected 9 SBOM files, got {len(files)}")
+          for path in files:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              if data.get("bomFormat") != "CycloneDX":
+                  raise SystemExit(f"{path}: not CycloneDX")
+              components = data.get("components", [])
+              if not data.get("specVersion") or not isinstance(components, list):
+                  raise SystemExit(f"{path}: invalid CycloneDX fields")
+              if path.name == "scopegate-source.cdx.json" and not components:
+                  raise SystemExit(f"{path}: source SBOM has no components")
+          print(f"SBOMs verified: {len(files)} files")
+          PY
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: sbom
-          path: sbom-work/sbom/
-          if-no-files-found: warn
+          path: sbom-work/out/*.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  images-build:
+    name: Build ${{ matrix.image }} image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: prepare
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway-amd64
+            image: gateway
+            dockerfile: docker/Dockerfile.gateway
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - name: gateway-arm64
+            image: gateway
+            dockerfile: docker/Dockerfile.gateway
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - name: dashboard-amd64
+            image: dashboard
+            dockerfile: docker/Dockerfile.dashboard
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - name: dashboard-arm64
+            image: dashboard
+            dockerfile: docker/Dockerfile.dashboard
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve image reference
+        id: image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "ref=ghcr.io/${owner}/scopegate-${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build and push per-architecture image
+        if: github.event_name == 'push'
+        id: push
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: ${{ steps.image.outputs.ref }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build local validation image
+        if: github.event_name != 'push'
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: local/scopegate-${{ matrix.image }}:${{ matrix.arch }}-validation
+          provenance: false
+          sbom: false
+
+      - name: Write image metadata
+        env:
+          IMAGE: ${{ matrix.image }}
+          REF: ${{ steps.image.outputs.ref }}
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          published = os.environ["EVENT_NAME"] == "push"
+          digest = os.environ.get("DIGEST", "")
+          if published and not digest.startswith("sha256:"):
+              raise SystemExit(f"missing pushed image digest: {digest!r}")
+          data = {
+              "image": os.environ["IMAGE"],
+              "ref": os.environ["REF"],
+              "arch": os.environ["ARCH"],
+              "platform": os.environ["PLATFORM"],
+              "version": os.environ["VERSION"],
+              "published": published,
+              "digest": digest if published else None,
+          }
+          if not published:
+              data["local_tag"] = f"local/scopegate-{data['image']}:{data['arch']}-validation"
+          Path("image-meta.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload image metadata
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: image-meta-${{ matrix.name }}
+          path: image-meta.json
+          if-no-files-found: error
+          retention-days: 7
+
+  images-merge:
+    name: Merge multi-arch image manifests
+    runs-on: ubuntu-latest
+    needs: [prepare, images-build]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download image metadata
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: image-meta-*
+          path: image-meta
+
+      - name: Login to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge or record validation metadata
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          commit_sha = os.environ["COMMIT_SHA"]
+          event_name = os.environ["EVENT_NAME"]
+          metas = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path("image-meta").glob("*.json"))]
+          got = {(meta["image"], meta["arch"]) for meta in metas}
+          required = {("gateway", "amd64"), ("gateway", "arm64"), ("dashboard", "amd64"), ("dashboard", "arm64")}
+          if got != required:
+              raise SystemExit(f"image metadata mismatch: got {sorted(got)}, expected {sorted(required)}")
+
+          if event_name != "push":
+              for meta in metas:
+                  if meta.get("published") or meta.get("digest"):
+                      raise SystemExit(f"validation run unexpectedly published image: {meta}")
+              document = {
+                  "version": version,
+                  "published": False,
+                  "images": [],
+                  "validated": sorted(metas, key=lambda item: (item["image"], item["arch"])),
+              }
+              Path("container-images.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+              print("container-images.json written for validation build (nothing pushed)")
+              raise SystemExit(0)
+
+          images = []
+          for image in ("gateway", "dashboard"):
+              selected = {meta["arch"]: meta for meta in metas if meta["image"] == image}
+              if set(selected) != {"amd64", "arm64"}:
+                  raise SystemExit(f"missing architectures for {image}: {sorted(selected)}")
+              refs = {meta["ref"] for meta in selected.values()}
+              if len(refs) != 1:
+                  raise SystemExit(f"inconsistent image refs for {image}: {sorted(refs)}")
+              ref = refs.pop()
+              source_refs = []
+              for arch in ("amd64", "arm64"):
+                  digest = selected[arch].get("digest")
+                  if not isinstance(digest, str) or not digest.startswith("sha256:"):
+                      raise SystemExit(f"missing digest for {image}/{arch}: {digest!r}")
+                  source_refs.append(f"{ref}@{digest}")
+              tags = [f"{ref}:v{version}", f"{ref}:sha-{commit_sha[:12]}"]
+              create_cmd = ["docker", "buildx", "imagetools", "create"]
+              for tag in tags:
+                  create_cmd.extend(["-t", tag])
+              create_cmd.extend(source_refs)
+              subprocess.run(create_cmd, check=True)
+              inspect = subprocess.run(
+                  [
+                      "docker",
+                      "buildx",
+                      "imagetools",
+                      "inspect",
+                      tags[0],
+                      "--format",
+                      "{{json .Manifest}}",
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              manifest = json.loads(inspect.stdout)
+              platforms = sorted(
+                  {
+                      f"{entry['platform']['os']}/{entry['platform']['architecture']}"
+                      for entry in manifest.get("manifests", [])
+                      if isinstance(entry.get("platform"), dict)
+                      and entry["platform"].get("os") == "linux"
+                      and entry["platform"].get("architecture") in {"amd64", "arm64"}
+                  }
+              )
+              if platforms != ["linux/amd64", "linux/arm64"]:
+                  raise SystemExit(f"{image}: expected linux/amd64+linux/arm64, got {platforms}")
+              digest = manifest.get("digest")
+              if not isinstance(digest, str) or not digest.startswith("sha256:"):
+                  raise SystemExit(f"{image}: missing merged digest: {digest!r}")
+              images.append(
+                  {
+                      "name": f"scopegate-{image}",
+                      "ref": ref,
+                      "digest": digest,
+                      "tags": tags,
+                      "platforms": platforms,
+                  }
+              )
+          document = {
+              "version": version,
+              "published": True,
+              "images": sorted(images, key=lambda item: item["name"]),
+          }
+          Path("container-images.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(document, indent=2))
+          PY
+
+      - name: Upload container metadata
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: container-images
+          path: container-images.json
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Assemble release bundle
+    runs-on: ubuntu-latest
+    needs: [prepare, build-release, sbom, images-merge]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download per-target build artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: build-*
+          path: raw
+
+      - name: Download SBOMs
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: sbom
+          path: sbom
+
+      - name: Download container metadata
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: container-images
+          path: containers
+
+      - name: Assemble and verify bundle
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_bundle.py assemble \
+            --version "$VERSION" \
+            --raw-dir raw \
+            --sbom-dir sbom \
+            --out-dir bundle \
+            --containers-json containers/container-images.json
+          python3 scripts/release_bundle.py verify bundle --version "$VERSION"
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-bundle
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 7
 
   sign:
-    name: Sign release artifacts
+    name: Sign and attest release bundle
     runs-on: ubuntu-latest
-    needs: [build-release]
+    needs: [prepare, package]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+      packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/checkout@v7.0.1
         with:
-          name: release-artifacts-ubuntu-latest
-          path: sign-work
+          persist-credentials: false
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-bundle
+          path: bundle
+
+      - name: Verify bundle before signing
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release_bundle.py verify bundle --version "$VERSION"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.5.0
+        uses: sigstore/cosign-installer@v4.1.4
 
-      - name: Sign SHA256SUMS (keyless)
-        env:
-          COSIGN_EXPERIMENTAL: 1
+      - name: Read published image metadata
+        id: images
         run: |
-          if [ -z "${{ secrets.COSIGN_KEY }}" ]; then
-            echo "COSIGN_KEY not set; producing unsigned SHA256SUMS.sig placeholder"
-            : > sign-work/${GITHUB_REF_NAME#v}/SHA256SUMS.sig
-          else
-            cosign sign-blob --key env://COSIGN_KEY \
-              --output-signature sign-work/${GITHUB_REF_NAME#v}/SHA256SUMS.sig \
-              --output-certificate sign-work/${GITHUB_REF_NAME#v}/SHA256SUMS.pem \
-              sign-work/${GITHUB_REF_NAME#v}/SHA256SUMS
-          fi
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
 
-      - name: Upload signatures
-        uses: actions/upload-artifact@v4
+          data = json.load(open("bundle/container-images.json", encoding="utf-8"))
+          print(f"published={'true' if data.get('published') else 'false'}")
+          for image in data.get("images", []):
+              key = {"scopegate-gateway": "gateway", "scopegate-dashboard": "dashboard"}.get(image.get("name"))
+              if key:
+                  print(f"{key}_ref={image['ref']}")
+                  print(f"{key}_digest={image['digest']}")
+          PY
+
+      - name: Login to GHCR for image signing
+        if: steps.images.outputs.published == 'true'
+        uses: docker/login-action@v4.8.0
         with:
-          name: signatures
-          path: sign-work/${GITHUB_REF_NAME#v}/SHA256SUMS.sig*
-          if-no-files-found: warn
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign SHA256SUMS keyless and verify signature
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --bundle bundle/SHA256SUMS.sigstore.json bundle/SHA256SUMS
+          cosign verify-blob \
+            --bundle bundle/SHA256SUMS.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            bundle/SHA256SUMS
+
+      - name: Attest release bundle provenance
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: |
+            bundle/scopegate-gateway-*
+            bundle/scopegatectl-*
+            bundle/*.cdx.json
+            bundle/release-manifest.json
+            bundle/container-images.json
+            bundle/SHA256SUMS
+
+      - name: Verify bundle provenance attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify bundle/release-manifest.json --repo "$GITHUB_REPOSITORY"
+
+      - name: Sign and verify multi-arch image digests
+        if: steps.images.outputs.published == 'true'
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+          GATEWAY_REF: ${{ steps.images.outputs.gateway_ref }}
+          GATEWAY_DIGEST: ${{ steps.images.outputs.gateway_digest }}
+          DASHBOARD_REF: ${{ steps.images.outputs.dashboard_ref }}
+          DASHBOARD_DIGEST: ${{ steps.images.outputs.dashboard_digest }}
+        run: |
+          set -euo pipefail
+          sign_verify_image() {
+            local ref="$1"
+            local digest="$2"
+            local target="${ref}@${digest}"
+            cosign sign --yes "$target"
+            cosign verify \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$target" > /tmp/cosign-image-verify.log
+            cat /tmp/cosign-image-verify.log
+          }
+          sign_verify_image "$GATEWAY_REF" "$GATEWAY_DIGEST"
+          sign_verify_image "$DASHBOARD_REF" "$DASHBOARD_DIGEST"
+
+      - name: Upload signed release assets
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-assets
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 7
 
   release:
-    name: Create GitHub release
+    name: Publish GitHub prerelease
     runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    needs: [prepare, sign]
     permissions:
       contents: write
-    needs: [build-release, sbom, sign]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/checkout@v7.0.1
         with:
-          name: release-artifacts-ubuntu-latest
-          path: release-work
+          persist-credentials: false
 
-      - name: Download SBOM
-        uses: actions/download-artifact@v4
+      - name: Download signed release assets
+        uses: actions/download-artifact@v8.0.2
         with:
-          name: sbom
-          path: release-work/sbom
+          name: release-assets
+          path: release-assets
 
-      - name: Download signatures
-        uses: actions/download-artifact@v4
-        with:
-          name: signatures
-          path: release-work/signatures
+      - name: Verify signed release bundle
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release_bundle.py verify release-assets --version "$VERSION"
 
-      - name: Create release
-        id: create_release
-        uses: softprops/action-gh-release@v2
+      - name: Create GitHub prerelease
+        uses: softprops/action-gh-release@v3.1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -172,14 +665,46 @@ jobs:
           draft: false
           prerelease: true
           generate_release_notes: true
-          files: |
-            release-work/SHA256SUMS
-            release-work/release-manifest.json
-            release-work/scopegate-gateway-*
-            release-work/scopegatectl-*
-            release-work/sbom/*.cdx.json
-            release-work/signatures/SHA256SUMS.sig*
-            release-work/signatures/SHA256SUMS.pem*
+          body: |
+            **Beta preview — not production-ready and not security-signed-off.**
+
+            Release artifacts (binaries, SBOMs, manifest) are covered by `SHA256SUMS`
+            and its keyless Sigstore bundle `SHA256SUMS.sigstore.json`. The bundle
+            also has a GitHub build provenance attestation. Container image digests
+            in `container-images.json` are keyless-signed with cosign.
+
+            Verify checksums (Linux; on macOS use `shasum -a 256 -c SHA256SUMS`):
+
+            ```bash
+            sha256sum -c SHA256SUMS
+            ```
+
+            Verify the checksum signature and provenance:
+
+            ```bash
+            cosign verify-blob \
+              --bundle SHA256SUMS.sigstore.json \
+              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              SHA256SUMS
+            gh attestation verify scopegate-gateway-<version>-<target> --repo ${{ github.repository }}
+            ```
+
+            Verify a container image signature using the digest from
+            `container-images.json`:
+
+            ```bash
+            cosign verify \
+              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              ghcr.io/<owner>/scopegate-gateway@sha256:<digest>
+            ```
+
+            Mark binaries executable after download (`chmod +x`). Supported release
+            targets are listed in `release-manifest.json`. Native TLS remains
+            terminated at a reverse proxy; see SECURITY.md and docs/RELEASE.md for
+            remaining limits. Do not describe this release as production-ready.
+          files: release-assets/*
 
   pg-tests:
     name: Postgres tests (audit tail serialization)
@@ -199,13 +724,15 @@ jobs:
           --health-retries 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: Run Postgres-gated store tests
         env:
