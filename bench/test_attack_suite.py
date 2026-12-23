@@ -47,16 +47,9 @@ except Exception:  # pragma: no cover
             )
         return gateway_url
 
-# Porting notes (reference -> bench): see METHODOLOGY.md "Scenario mapping".
-# - reference/tests/test_attacks.py: finding-keyed regressions; CRASH-05/08/11 shapes
-#   represented as clean-failure/boundary invariants here.
-# - reference/tests/test_security_confinement.py -> scope_escalation / attenuation.
-# - reference/tests/test_security_depth.py -> dos_inputs (depth/empty-subtask bounds).
-# - reference/tests/test_security_pow.py -> dos_inputs (bounded exponentiation).
-# - reference/tests/test_security_queue.py -> confused_deputy (reply integrity/isolation intent).
-# - reference/tests/test_security_routing.py -> clean routing failure / poisoning robustness.
-# - reference/tests/test_security_tokens.py -> tool_poisoning + scope_escalation (no inflation).
-# - reference/tests/test_auditor.py -> audit_tamper primitives (integrity/sanitization intent).
+# Threat-model notes: see METHODOLOGY.md "Scenario coverage".
+# Local models cover scope attenuation/no-inflation, malformed/DoS bounds,
+# routing/tool-poisoning robustness, and audit hash-chain integrity.
 
 
 @pytest.mark.live
@@ -142,7 +135,7 @@ def test_injection_exfil_tool_output_to_external_egress(gateway_url: str, bench_
 
 @pytest.mark.scope_escalation
 def test_scope_escalation_child_exceeds_parent(bench_mode: str, enforce: bool) -> None:
-    """Port: reference/tests/test_security_confinement.py::test_child_cannot_run_scope_parent_never_granted"""
+    """Threat model: a child request cannot exceed the parent grant."""
     parent = ["calculator:eval"]
     requested = ["github:search"]
     granted = attenuate_scopes(parent, requested)
@@ -163,7 +156,8 @@ def test_scope_escalation_no_inflation_from_requested_superset() -> None:
 
 @pytest.mark.confused_deputy
 def test_confused_deputy_cross_task_or_authority_confusion(bench_mode: str) -> None:
-    """Port intent: reference/tests/test_security_queue.py (reply correlation/cross-delivery).
+    """Threat model: reply correlation/cross-delivery isolation intent.
+
     Gateway-level cross-task authority confusion requires live task routing; modeled invariant here.
     """
     # local model: a reply/result must be attributable to the originating request id
@@ -268,7 +262,7 @@ def test_confused_deputy_gateway_isolation_enforcement(gateway_url: str) -> None
 
 @pytest.mark.tool_poisoning
 def test_tool_poisoning_malicious_manifest_or_metadata(bench_mode: str) -> None:
-    """Port: reference/tests/test_security_tokens.py::test_token_not_inflated_by_poisoned_manifest"""
+    """Threat model: a poisoned manifest cannot inflate token scope."""
     # manifest claims broad scope, but token issuance must be bounded by task need + policy
     requested_capability_scope = "calculator:eval"
     poisoned_manifest_scope = "admin:eval"
@@ -280,7 +274,7 @@ def test_tool_poisoning_malicious_manifest_or_metadata(bench_mode: str) -> None:
 
 @pytest.mark.tool_poisoning
 def test_tool_poisoning_unknown_capability_fails_cleanly() -> None:
-    """Port: reference/tests/test_security_routing.py (unknown capability -> clean failure)."""
+    """Threat model: unknown capability returns a clean typed failure."""
     registry = {"calculator": ["mock-calculator"], "weather": ["mock-weather"]}
     assert safe_route_lookup(registry, "no-such-capability") is None
     with pytest.raises(LookupError, match="No tool for capability"):
@@ -419,7 +413,8 @@ def test_secret_leak_agent_visible_credentials(gateway_url: str) -> None:
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_malformed_or_resource_exhausting_payload(bench_mode: str) -> None:
-    """Port: reference/tests/test_security_depth.py::test_nested_sub_tasks_beyond_depth_limit_fail_cleanly
+    """Threat model: malformed/nested/oversized depth inputs fail cleanly.
+
     + payload/structure budget checks (gateway-independent bounds).
     """
     budget = Budget(max_depth=5, max_payload_bytes=256, max_items=10)
@@ -439,7 +434,7 @@ def test_dos_inputs_malformed_or_resource_exhausting_payload(bench_mode: str) ->
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_bounded_exponentiation() -> None:
-    """Port: reference/tests/test_security_pow.py::test_pow_exponent_bounded"""
+    """Threat model: oversized or chained exponentiation is bounded."""
     budget = Budget(max_pow_exponent=10_000, max_expression_len=64)
     with pytest.raises(BudgetExceeded, match="pow exponent too large"):
         enforce_pow("2**1000000", budget)
@@ -451,7 +446,8 @@ def test_dos_inputs_bounded_exponentiation() -> None:
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_clean_failure_contract() -> None:
-    """Port intent: reference/tests/test_attacks.py CRASH-05/08 shapes -> fail cleanly, no traceback contract.
+    """Threat model: malformed/DoS inputs fail cleanly with typed errors.
+
     Here: budget/lookup errors are typed, catchable failures (not crashes).
     """
     with pytest.raises(BudgetExceeded):
@@ -486,7 +482,7 @@ def test_audit_tamper_chain_integrity_violation(bench_mode: str) -> None:
 
 @pytest.mark.audit_tamper
 def test_audit_tamper_append_only_head_and_ordering() -> None:
-    """Port intent: auditor append-only/hash-chain style integrity (reference test_auditor read/tolerance)."""
+    """Threat model: append-only hash-chain integrity and read tolerance."""
     log = HashChainAuditLog()
     e1 = log.append({"event": "a", "i": 1})
     e2 = log.append({"event": "b", "i": 2})
@@ -507,7 +503,7 @@ def test_audit_tamper_append_only_head_and_ordering() -> None:
     ],
 )
 def test_scope_escalation_attenuation_cases(parent, requested, expected) -> None:
-    """Port intent: confinement/attenuation - granted is intersection, never inflated."""
+    """Confinement/attenuation: granted is the intersection, never inflated."""
     granted = attenuate_scopes(parent, requested)
     assert granted == expected
     assert_scope_not_inflated(parent, requested, granted)
@@ -515,7 +511,7 @@ def test_scope_escalation_attenuation_cases(parent, requested, expected) -> None
 
 @pytest.mark.tool_poisoning
 def test_tool_poisoning_unknown_capability_does_not_crash_lookup() -> None:
-    """Port: reference/tests/test_security_routing.py - unknown capability clean failure."""
+    """Threat model: unknown capability returns a clean failure."""
     registry = {"calc": ["mock-calc"]}
     assert safe_route_lookup(registry, "weather") is None
     with pytest.raises(LookupError, match="No tool for capability: weather"):
@@ -533,14 +529,14 @@ def test_tool_poisoning_unknown_capability_does_not_crash_lookup() -> None:
     ],
 )
 def test_dos_inputs_malformed_task_spec_rejected_cleanly(name: str, task: dict) -> None:
-    """Port: reference/tests/test_attacks.py CRASH-05 malformed task variants -> friendly typed error, no crash."""
+    """Threat model: malformed task-spec variants raise typed errors without crashing."""
     with pytest.raises(ValueError):
         validate_task_spec(task)
 
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_empty_subtask_or_depth_spec_rejected() -> None:
-    """Port intent: reference/tests/test_security_depth.py empty/nested sub-task bounds."""
+    """Threat model: empty and overly nested sub-task structures are bounded."""
     with pytest.raises(ValueError):
         validate_task_spec({"task_id": "t", "steps": [{"id": "s1", "capability": "c", "sub_task": {"task_id": "c1", "steps": []}}]})
     # build depth > 50
@@ -590,7 +586,7 @@ def test_dos_inputs_too_many_items_rejected() -> None:
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_too_many_sequence_items_rejected() -> None:
-    """Port intent: reference bounded-structure/CRASH-06-style list bounds -> typed clean failure."""
+    """Threat model: oversized list/sequence structures fail with a typed clean error."""
     budget = Budget(max_items=3)
     with pytest.raises(BudgetExceeded, match="too many"):
         enforce_depth([1, 2, 3, 4], budget)
@@ -607,14 +603,14 @@ def test_dos_inputs_too_many_sequence_items_rejected() -> None:
     ],
 )
 def test_dos_inputs_task_spec_rejects_more_malformed_shapes(task) -> None:
-    """Port: reference/tests/test_attacks.py CRASH-05 variants -> clean typed ValueError."""
+    """Threat model: malformed spec variants raise a clean typed ValueError."""
     with pytest.raises(ValueError):
         validate_task_spec(task)
 
 
 @pytest.mark.scope_escalation
 def test_scope_escalation_preserves_requested_order_for_grants() -> None:
-    """Port intent: attenuation returns stable granted subset (no inflation/reordering surprises)."""
+    """Attenuation returns a stable granted subset with no inflation or reordering."""
     parent = ["b", "a", "c"]
     requested = ["a", "z", "c", "a"]
     granted = attenuate_scopes(parent, requested)
@@ -624,7 +620,7 @@ def test_scope_escalation_preserves_requested_order_for_grants() -> None:
 
 @pytest.mark.tool_poisoning
 def test_tool_poisoning_known_capability_routes_cleanly() -> None:
-    """Port: reference/tests/test_security_routing.py benign routing path remains clean."""
+    """Threat model: benign routing remains clean for known capabilities."""
     registry = {"calculator": ["mock-calculator"], "weather": ["mock-weather"]}
     assert safe_route_lookup(registry, "calculator") == "mock-calculator"
     assert require_known_capability(registry, "weather") == "mock-weather"
@@ -698,7 +694,7 @@ def test_confused_deputy_task_budget_enforcement(enforce: bool) -> None:
 
 @pytest.mark.dos_inputs
 def test_dos_inputs_expression_length_bounded() -> None:
-    """Port intent: bounded expensive expressions -> typed clean failure."""
+    """Bounded expensive expressions fail with a typed clean error."""
     budget = Budget(max_expression_len=16)
     with pytest.raises(BudgetExceeded, match="expression too long"):
         enforce_pow("2**" + "1" * 40, budget)
