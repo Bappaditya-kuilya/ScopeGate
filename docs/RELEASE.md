@@ -16,7 +16,7 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 - Optional Postgres adapter includes advisory-lock audit-tail serialization and migrations 005/006, but live Postgres tests remain env-gated and S2/HA are not validated for production.
 - Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`). `workflow_dispatch` validates the pipeline without publishing.
 
-**Remaining beta gates:** native TLS is deliberately deferred to a reverse proxy (ADR-014). The non-publishing `workflow_dispatch` release validation passed on protected `main`; the remaining gate is the `v0.5.0-beta.1` annotated tag run on protected `main`, followed by verifying the published prerelease artifacts (signatures, SBOMs, manifest, provenance, multi-arch images). No beta release artifacts are published yet.
+**Remaining limits:** native TLS is deliberately deferred to a reverse proxy (ADR-014). The `v0.5.0-beta.1` annotated tag is cut on protected `main` and its release run passed; published artifacts are pre-beta prerelease only. Remaining before any production consideration: Postgres/HA/S2 validation, long fuzz campaigns, production load proof, external security review. Not production-ready; no security sign-off; no beta release artifacts beyond this prerelease.
 
 ## Version
 
