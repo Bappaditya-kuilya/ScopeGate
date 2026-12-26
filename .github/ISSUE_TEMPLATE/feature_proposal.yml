@@ -1,0 +1,53 @@
+name: Feature proposal
+description: Propose a new feature or improvement for ScopeGate
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem are you trying to solve? How does it affect users of ScopeGate?
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: Why should ScopeGate address this? What benefit does it bring?
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected outcome
+      description: What does the implemented feature look like? What behaviors change?
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: Relevant files or areas
+      description: Files or crate areas likely to be involved (e.g. crates/gateway, crates/core, dashboard, sdk/python).
+      placeholder: e.g. crates/gateway/src/mcp.rs
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any alternative approaches you considered, and why this one is preferred.
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        ## Issue claiming
+        Comment on this issue with your planned approach and wait for a maintainer to assign you before starting. Work on one or two issues at a time.
+
+        Security-sensitive changes (auth, Cedar, Biscuit, audit, credentials, approvals, MCP dispatch) require discussion before implementation and explicit human maintainer review.

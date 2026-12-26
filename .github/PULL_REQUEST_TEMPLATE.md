@@ -4,6 +4,7 @@ about: Propose a change to ScopeGate
 title: "[CHANGE] "
 labels: []
 assignees: ""
+---
 
 ## Description
 
@@ -11,19 +12,41 @@ Describe what this PR changes and why.
 
 ## Related issue
 
-Links to or references the issue this addresses (if any).
+Link to the issue this resolves (e.g. `Closes #123`). Every PR should reference an issue.
 
-## Checklist
+## Implementation summary
 
-- [ ] I ran `cargo fmt --all -- --check`
-- [ ] I ran `cargo clippy --all-targets --all-features -- -D warnings`
-- [ ] I ran `cargo test --all --all-features`
-- [ ] I ran `cargo audit` and `cargo deny check` when dependencies changed
-- [ ] I ran relevant bench/fuzz/load or dashboard checks and attached outcomes
-- [ ] I updated affected documentation (README, docs, CONTRIBUTING, SECURITY)
-- [ ] I did not claim guarantees that are not implemented and evidenced
-- [ ] Security: this PR contains no exploit details or proof-of-concept data; security-sensitive work was coordinated through a private GitHub security advisory per `SECURITY.md`
+A concise summary of the changes, per file where helpful.
+
+## Testing evidence
+
+Include actual command output or CI evidence that your change was tested (e.g. `cargo test --all --all-features`, `cd dashboard && npm run build`, `python3 -m pytest bench -q`). Do not claim tests you did not run. For bench/fuzz/load, attach outcomes or note environment limits.
+
+## Documentation impact
+
+Documentation changed (README, docs, CONTRIBUTING, SECURITY) or `none`.
+
+## Security considerations
+
+Is this security-sensitive (auth, authorization, Biscuit tokens, Cedar policy, credentials, approvals, audit, MCP dispatch)?
+- If yes: it was coordinated through a private GitHub security advisory per `SECURITY.md` and requires explicit human maintainer review before merge.
+- If no: state `none`.
+
+This PR contains no exploit details or proof-of-concept data.
+
+## Screenshots (UI work)
+
+Add screenshots for dashboard/UI changes.
+
+## AI assistance disclosure
+
+Did you use AI coding assistance? `none` / `minor` / `substantial`.
+If substantial, describe how and confirm you understand every line, verified the output, and understand this is not a security sign-off.
+
+## WOCS labels
+
+Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge. Difficulty is assigned by a maintainer or mentor — do not self-assign.
 
 ## Security note
 
-ScopeGate is a pre-beta preview; do not treat this change as production-hardened, security-audited, or release-signed-off. Do not disclose exploit details in public issues or PRs — report privately through `SECURITY.md`.
+ScopeGate is pre-beta preview: not production-hardened, not externally security-audited, not release-signed-off. Do not describe changes as production-ready. Do not disclose exploit details in public issues or PRs — report privately through `SECURITY.md`.

@@ -1,0 +1,38 @@
+# Release Drafter configuration.
+# Generates DRAFT release notes from merged PRs targeting main.
+# Never publishes a release automatically. release.yml owns published
+# prereleases/tags/versioning. Keep draft-only.
+
+name-template: "$NEXT_PATCH_VERSION"
+tag-template: "$NEXT_PATCH_VERSION"
+categories:
+  - title: "Features"
+    labels:
+      - "enhancement"
+  - title: "Fixes"
+    labels:
+      - "bug"
+  - title: "Documentation"
+    labels:
+      - "documentation"
+  - title: "Maintenance"
+    labels:
+      - "dependencies"
+      - "area:devops"
+      - "chore"
+      - "area:testing"
+change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+change-title-escapes: '\<*_&'
+no-changes-template: "## None"
+contributors:
+  - "*@$AUTHOR ($CONTRIBUTORS)"
+exclude-labels:
+  - "skip-changelog"
+version-resolver:
+  major:
+    labels:
+      - "breaking"
+  minor:
+    labels:
+      - "enhancement"
+  default: patch

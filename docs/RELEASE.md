@@ -1,6 +1,6 @@
 # ScopeGate — Release Notes and Beta Path
 
-> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate and is covered by the local/CI gates plus a validated non-publishing `workflow_dispatch` release run. The annotated `v0.5.0-beta.1` tag remains pending.
+> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. `v0.2.0` is the latest preview tag; `v0.5.0-beta.1` is published as a beta prerelease on protected `main` (signed checksums, SBOMs, provenance attestations, multi-arch container images). Covered by local/CI gates.
 
 ## Current `main` (pre-beta; next tag pending)
 
@@ -20,7 +20,7 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 
 ## Version
 
-Workspace version in `Cargo.toml`, `crates/cli/Cargo.toml`, and `VERSION` is `0.5.0-beta.1` on protected `main`. The tag has not been cut yet; do not label `v0.2.0`, `0.5.0-beta.1` on `main`, or any build as beta-released or production until the tag workflow succeeds and the release is verified.
+Workspace version in `Cargo.toml`, `crates/cli/Cargo.toml`, and `VERSION` is `0.5.0-beta.1` on protected `main`. The `v0.5.0-beta.1` tag has been cut as a prerelease; do not label `v0.2.0`, `0.5.0-beta.1` on `main`, or any build as beta-released or production until the release is verified.
 
 ## Build and verify from source
 
@@ -57,7 +57,7 @@ Artifacts on current `main`:
 
 The release workflow builds and verifies native artifacts on Linux and macOS x86_64/aarch64 (also smoke-built by the PR `compat` matrix), generates CycloneDX JSON SBOMs for every binary plus the source tree, assembles and verifies a combined bundle, keyless-signs `SHA256SUMS` with cosign (OIDC identity bound to `.github/workflows/release.yml` at the GitHub ref), records GitHub artifact provenance attestations with `actions/attest`, and builds multi-arch GHCR images on native runners. Tag pushes publish a GitHub prerelease plus `v<version>`/`sha-<short>` multi-arch image tags and sign the image digests; `workflow_dispatch` runs the same build, SBOM, assembly, signing, and attestation steps without publishing or creating a release.
 
-No beta release has been published yet. After a validated tag run, verify downloaded assets from the release directory:
+The `v0.5.0-beta.1` prerelease has been published. After a validated tag run, verify downloaded assets from the release directory:
 
 ```bash
 sha256sum -c SHA256SUMS                 # macOS: shasum -a 256 -c SHA256SUMS

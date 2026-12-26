@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: WOCS contributor guidelines
+    url: https://woc.codesocial.tech/guidelines
+    about: WOCS 2026 rules, labels, difficulty levels, and AI policy.
+  - name: Report a vulnerability (private)
+    url: https://github.com/Bappaditya-kuilya/ScopeGate/security/advisories/new
+    about: Use GitHub private vulnerability reporting for security issues. Never post exploit details in public issues.
+  - name: Read CONTRIBUTING.md
+    url: https://github.com/Bappaditya-kuilya/ScopeGate/blob/main/CONTRIBUTING.md
+    about: Contribution process, issue claiming, and project AI policy.
