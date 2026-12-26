@@ -1,0 +1,64 @@
+# Automated area labeling based on changed paths (actions/labeler v7).
+# Additive ONLY via `sync-labels: false` in the workflow — this file never
+# removes labels. It never maps WOCS participation labels (`wocs`,
+# `level 1/2/3`), difficulty, priority, or `security-review` labels, which
+# remain maintainer-assigned.
+
+area:gateway:
+- changed-files:
+  - any-glob-to-any-file:
+    - crates/gateway/**
+
+area:core:
+- changed-files:
+  - any-glob-to-any-file:
+    - crates/core/**
+
+area:security:
+- changed-files:
+  - any-glob-to-any-file:
+    - crates/broker/**
+    - crates/store/**
+
+area:cli:
+- changed-files:
+  - any-glob-to-any-file:
+    - crates/cli/**
+
+area:dashboard:
+- changed-files:
+  - any-glob-to-any-file:
+    - dashboard/**
+
+area:sdk:
+- changed-files:
+  - any-glob-to-any-file:
+    - sdk/python/**
+    - sdk/ts/**
+
+area:testing:
+- changed-files:
+  - any-glob-to-any-file:
+    - bench/**
+    - fuzz/**
+    - e2e/**
+
+area:documentation:
+- changed-files:
+  - any-glob-to-any-file:
+    - README.md
+    - CONTRIBUTING.md
+    - SECURITY.md
+    - docs/**
+    - CHANGELOG.md
+    - "*.md"
+
+area:devops:
+- changed-files:
+  - any-glob-to-any-file:
+    - .github/**
+    - docker/**
+    - Cargo.toml
+    - Cargo.lock
+    - deny.toml
+    - rust-toolchain.toml

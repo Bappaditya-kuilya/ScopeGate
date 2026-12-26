@@ -1,0 +1,37 @@
+name: Documentation improvement
+description: Report incorrect, missing, or unclear documentation
+title: "[DOCS] "
+labels: ["documentation"]
+body:
+  - type: textarea
+    id: location
+    attributes:
+      label: Location
+      description: Which file or page is affected? Include the section if relevant.
+      placeholder: e.g. README.md line 3, docs/QUICKSTART.md section "Quickstart"
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is wrong or missing
+      description: Describe the inaccuracy, outdated claim, or gap. Quote the current text where helpful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix
+      description: What should the text say instead? Propose the corrected wording.
+    validations:
+      required: false
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: How to verify
+      description: How can a reviewer confirm the fix is accurate (e.g. matching code path, command output)?
+    validations:
+      required: false

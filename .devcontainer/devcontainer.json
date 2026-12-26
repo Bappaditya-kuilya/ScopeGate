@@ -1,0 +1,25 @@
+{
+  "name": "ScopeGate Rust development",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-1-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "20"
+    },
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml"
+      ]
+    }
+  },
+  "postCreateCommand": "rustup component add rustfmt clippy && python3 -m pip install -r bench/requirements.txt",
+  "mounts": [
+    "source=${localEnv:HOME}/.cargo,target=/root/.cargo,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.rustup,target=/root/.rustup,type=bind,consistency=cached"
+  ]
+}

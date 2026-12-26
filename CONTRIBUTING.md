@@ -88,3 +88,140 @@ These are best-effort local evidence harnesses; artifacts/logs are not proof of 
 ## Security
 
 See [`SECURITY.md`](SECURITY.md). Report privately; do not disclose exploit details in public issues or PRs.
+
+## Developer setup
+
+### Prerequisites
+
+- Rust toolchain matching [`rust-toolchain.toml`](rust-toolchain.toml) (stable channel)
+- Python 3 + `pytest` (attack bench)
+- Node + npm (dashboard; optional)
+- Docker + Docker Compose (optional; local demo)
+
+### Rust toolchain setup
+
+```bash
+rustup component add rustfmt clippy
+cargo --version
+```
+
+### Local environment setup
+
+```bash
+# Clone your fork and add the upstream
+git remote add upstream https://github.com/Bappaditya-kuilya/ScopeGate.git
+git fetch upstream
+git checkout main
+```
+
+Copy [`scopegate.toml.example`](scopegate.toml.example) to `.scopegate/scopegate.toml` and adjust for local demo use. The example contains permissive local demo rules — do not use it as a secure default.
+
+### Building the workspace
+
+```bash
+cargo build --release -p gateway
+cargo build --release -p scopegate-ctl
+```
+
+Binaries: `target/release/gateway`, `target/release/scopegate-ctl`.
+
+### Running tests
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all --all-features
+cargo audit
+cargo deny check
+```
+
+`cargo audit` currently reports the known allowed chrono advisory `RUSTSEC-2026-0543`; do not hide new advisories.
+
+### Running the dashboard
+
+```bash
+cd dashboard
+npm ci
+npm run build
+cd ..
+```
+
+### Working with SDKs
+
+- Python SDK (`sdk/python/`): stdlib-only HTTP/MCP client scaffold; compile check `python3 -m py_compile sdk/python/src/scopegate_sdk/__init__.py`.
+- TypeScript SDK (`sdk/ts/`): `npx -p typescript tsc -p tsconfig.json --noEmit`.
+- Verify SDK behavior against a local running gateway where practical.
+
+## Contributor workflow
+
+`Discover → Read → Choose issue → Claim → Implement → Test → Open PR → Automated review → Human review → Merge`
+
+### Issue claiming
+
+1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
+2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
+3. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
+4. Do not claim issues someone else is already working on.
+
+### Branch naming
+
+Create one branch per issue, never work directly on `main`:
+
+```
+<type>/<issue-number>-<short-description>
+```
+
+Examples: `fix/42-tool-list-filter`, `docs/57-readme-stale-claim`, `feat/88-sdk-typecheck`.
+
+### Commit conventions
+
+Use conventional commit messages (e.g. `feat(gateway): ...`, `fix(core): ...`, `docs(readme): ...`).
+- Keep commits small and focused.
+- Do not add AI/tool co-author trailers.
+- Do not mention outside inspiration sources in files, commits, or PR descriptions.
+
+### Pull request process
+
+1. Fork the repository, push your branch, and open a PR against `main`.
+2. Use the PR template and link the issue (`Closes #N`).
+3. Include testing evidence: actual command output or CI results (do not claim tests you did not run).
+4. Describe documentation impact and security considerations.
+5. Add screenshots for dashboard/UI changes.
+6. Disclose substantial AI assistance (see AI policy below).
+7. Respond to CodeRabbit and CI feedback; resolve merge conflicts before requesting review.
+
+### Security-sensitive change restrictions
+
+Changes involving authentication, authorization, Biscuit tokens, Cedar policy, credentials, approvals, audit, or MCP dispatch:
+- Must be discussed in the issue before implementation.
+- Must be coordinated through a private GitHub security advisory per `SECURITY.md`.
+- Require explicit human maintainer or mentor review before merge.
+- Automated approval (CodeRabbit or any bot) is never sufficient.
+
+### WOCS contribution requirements
+
+- Register at https://woc.codesocial.tech before the coding period (Nov 1, 2026 – Jan 31, 2027).
+- Comment to claim an issue and wait for assignment.
+- Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge; difficulty is not self-assigned.
+- Every WOCS-scored PR needs a human maintainer review; auto-merge is not used.
+- Labels must be present before merging; points are recorded at merge time.
+
+### AI contribution policy
+
+AI-assisted contributions are permitted, with these rules:
+
+- You are accountable for every line you submit, whether you wrote it or a tool did.
+- Only submit code you can explain; maintainers and mentors may ask how your change works.
+- Run and test AI-generated code before submitting; check for invented APIs, outdated dependencies, security problems, and licensing issues.
+- Disclose substantial AI assistance in your PR description.
+- Write issue comments and PR descriptions in your own words.
+- Fabricated test results are prohibited.
+- Bulk, auto-generated, or copy-pasted PRs without meaningful understanding are not acceptable and may be closed without review.
+- Security-sensitive changes require human review.
+
+This policy is consistent with the WOCS AI-assisted contribution policy. Project rules can be stricter than WOCS defaults but never override WOCS scoring, difficulty labels, review, or fair access.
+
+### Stars
+
+Starring ScopeGate is optional and never required to open an issue, fork, or submit a PR. Contribution quality is determined by the work, tests, review, and maintainership — not star status. Never star repositories on behalf of others.
+

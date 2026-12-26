@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a bug to help us improve ScopeGate
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Security warning
+        Do **not** include exploit details, proof-of-concept code, or sensitive
+        reproduction data in a public issue. Report vulnerabilities privately
+        through GitHub Security Advisories (see SECURITY.md). Public issues
+        should only state that a vulnerability exists.
+
+  - type: input
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear, concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Steps to reproduce the behavior, including commands run and observed output.
+      placeholder: |
+        1. Build with `cargo build -p gateway`
+        2. Run `./scripts/run_sqlite_demo.sh`
+        3. Call ... see error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Rust toolchain (`rustc --version`), ScopeGate version/commit (`git rev-parse HEAD`).
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Actual command output, logs, or CI evidence for the bug (required for significant bugs).
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: security
+    attributes:
+      label: Security-related?
+      options:
+        - label: "This bug may have security impact"
+          description: Report privately through SECURITY.md instead.
