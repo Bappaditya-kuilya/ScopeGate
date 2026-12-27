@@ -28,7 +28,7 @@ jobs:
       - name: Welcome new contributor
         uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
         with:
-          issue-message: |
+          issue_message: |
             Welcome to ScopeGate! 👋 Thanks for opening your first issue.
 
             Getting started:
@@ -40,7 +40,7 @@ jobs:
             6. Ask questions publicly on this issue or in the Code Social Discord.
 
             Stars help others discover ScopeGate, but starring is never required to contribute.
-          pr-message: |
+          pr_message: |
             Welcome to ScopeGate! 👋 Thanks for your first pull request.
 
             Before requesting review:
