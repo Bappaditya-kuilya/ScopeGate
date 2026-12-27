@@ -714,6 +714,7 @@ jobs:
       postgres:
         image: postgres:16
         env:
+          POSTGRES_USER: scopegate
           POSTGRES_PASSWORD: scopegate
           POSTGRES_DB: scopegate
         ports:
@@ -739,4 +740,10 @@ jobs:
       - name: Run Postgres-gated store tests
         env:
           SCOPEGATE_PG_URL: postgres://scopegate:scopegate@localhost:5432/scopegate
-        run: cargo test -p store --test postgres_live --features postgres-sqlx
+        run: |
+          set -euo pipefail
+          test -n "$SCOPEGATE_PG_URL"
+          # Tests are #[ignore]d (require SCOPEGATE_PG_URL); --ignored is required or this job passes running zero tests.
+          cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1 2>&1 | tee pg-tests.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' pg-tests.log
+          echo "Postgres tests executed (non-zero pass count, zero ignored)."

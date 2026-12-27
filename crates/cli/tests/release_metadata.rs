@@ -51,6 +51,24 @@ fn release_docs_describe_0_5_0_beta_1_candidate() {
         !release.contains("scopegate-gateway-v0.1.0"),
         "release checklist must target v0.5.0-beta.1, not v0.1.0"
     );
+    // Stale current-status phrases must not return (historical v0.2.0 section may remain).
+    for stale in [
+        "next tag pending",
+        "tag remains pending",
+        "no hardened beta artifacts are published",
+        "`v0.2.0` is the latest preview tag",
+        "tools/call gateway.health`), no upstream tool is permitted",
+    ] {
+        assert!(
+            !release.contains(stale),
+            "RELEASE.md contains stale status/starter-pack claim: {stale}"
+        );
+    }
+    let docker_config = read("docker/scopegate.toml");
+    assert!(
+        !docker_config.contains("tools/call gateway.health`)"),
+        "docker config must not claim gateway.health is starter-pack permitted"
+    );
     for path in [
         "scripts/RELEASE_CHECKLIST.md",
         "scripts/release_checklist.sh",

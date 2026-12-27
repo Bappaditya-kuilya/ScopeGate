@@ -17,8 +17,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node -e \"console.log('No automated tests configured for @scopegate/sdk')\"",
-    "lint": "node -e \"console.log('No lint configured for @scopegate/sdk')\""
+    "test": "npx --yes -p typescript tsc src/index.ts --ignoreConfig --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck --outDir .test-dist && node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=18"

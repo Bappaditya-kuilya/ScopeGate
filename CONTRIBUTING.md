@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), final release-workflow validation/tag and published signed artifacts, Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. Release workflow hardening (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) is in the beta path but remains unvalidated until the `workflow_dispatch`/tag runs pass. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL release-gate validation (the `pg-tests` job now runs the ignored tests explicitly; a passing gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -158,6 +158,10 @@ cd ..
 
 ### Issue claiming
 
+Fast path: comment `/claim` (also `/assign` or `/assign me`) on the issue — the claim bot assigns you if the issue is open and unassigned, and adds the `status:assigned` label. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`. Starring is never required to claim — the bot may show non-starrers a one-line optional star reminder.
+
+Manual path (equivalent):
+
 1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
 2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
 3. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
@@ -202,7 +206,7 @@ Changes involving authentication, authorization, Biscuit tokens, Cedar policy, c
 
 - Register at https://woc.codesocial.tech before the coding period (Nov 1, 2026 – Jan 31, 2027).
 - Comment to claim an issue and wait for assignment.
-- Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge; difficulty is not self-assigned.
+- Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge; difficulty is not self-assigned. (Automation assist: a heuristic level bot evaluates the actual diff — paths, size, security-sensitive files — and applies `wocs` + a level with a reasoning comment on contributor PRs. A maintainer confirms or overrides before merge; once a human changes the level, the bot locks out and never re-applies.)
 - Every WOCS-scored PR needs a human maintainer review; auto-merge is not used.
 - Labels must be present before merging; points are recorded at merge time.
 
@@ -225,3 +229,13 @@ This policy is consistent with the WOCS AI-assisted contribution policy. Project
 
 Starring ScopeGate is optional and never required to open an issue, fork, or submit a PR. Contribution quality is determined by the work, tests, review, and maintainership — not star status. Never star repositories on behalf of others.
 
+## Good first issues
+
+New contributors can start here:
+
+- [Good first issues (WOCS Level 1)](https://github.com/Bappaditya-kuilya/ScopeGate/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Awocs+label%3A%22level+1%22) - Beginner-friendly, small changes
+
+Starter areas:
+- **Docs / Quickstart:** Fix setup docs, add troubleshooting section
+- **CLI:** Add small worked examples for token commands
+- **Store:** Document migrations steps

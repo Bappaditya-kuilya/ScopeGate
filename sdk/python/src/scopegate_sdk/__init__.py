@@ -168,6 +168,18 @@ class AuditAPI(Protocol):
     def verify(self, scope: Optional[str] = None) -> Any: ...
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail closed on redirects so bearer credentials can never follow a redirect to another origin."""
+
+    def http_error_302(self, req, fp, code, msg, headers):  # noqa: N802 - urllib handler API naming
+        raise urllib.error.URLError("Redirects are disabled for ScopeGate SDK requests")
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
+
+
 @dataclass
 class ScopeGateClient:
     """Small HTTP client for current ScopeGate gateway/admin/MCP surfaces."""
@@ -184,6 +196,14 @@ class ScopeGateClient:
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")
+        parts = urllib.parse.urlsplit(self.base_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+            raise ScopeGateError("base_url must be an http(s) URL with a host and no embedded credentials")
+        self._base_origin = (
+            parts.scheme,
+            parts.hostname.lower(),
+            parts.port or (443 if parts.scheme == "https" else 80),
+        )
         self.options = ClientOptions(
             base_url=self.base_url,
             token=self.token,
@@ -205,11 +225,35 @@ class ScopeGateClient:
             raise ScopeGateError(f"Missing endpoint parameter: {e.args[0]}") from e
 
     def _url(self, path: str) -> str:
-        if path.startswith("http://") or path.startswith("https://"):
+        """Resolve path against base_url, failing closed on cross-origin targets so the bearer token cannot leak."""
+        _ = self._base_origin  # set in __post_init__
+        if path.startswith("//"):
+            raise ScopeGateError("Cross-origin requests are disabled: protocol-relative URLs are not allowed")
+        parts = urllib.parse.urlsplit(path)
+        if parts.scheme:
+            try:
+                port = parts.port or (443 if parts.scheme == "https" else 80)
+            except ValueError:
+                raise ScopeGateError("Cross-origin requests are disabled") from None
+            origin = (parts.scheme, (parts.hostname or "").lower(), port)
+            if (
+                parts.scheme not in ("http", "https")
+                or parts.username
+                or parts.password
+                or origin != self._base_origin
+            ):
+                raise ScopeGateError("Cross-origin requests are disabled")
             return path
         if not path.startswith("/"):
             path = "/" + path
         return self.base_url + path
+
+    def _open(self, req, timeout, context=None):
+        handlers: list = [_NoRedirectHandler()]
+        if context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        opener = urllib.request.build_opener(*handlers)
+        return opener.open(req, timeout=timeout)
 
     def request(
         self,
@@ -241,7 +285,7 @@ class ScopeGateClient:
         if url.startswith("https://") and not self.verify_tls:
             context = ssl._create_unverified_context()
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s, context=context) as resp:
+            with self._open(req, timeout=self.timeout_s, context=context) as resp:
                 raw = resp.read()
                 ctype = resp.headers.get("Content-Type", "")
                 if not expect_json or "text/plain" in ctype or "text/" in ctype and "json" not in ctype:
@@ -340,7 +384,7 @@ class ScopeGateClient:
             context = ssl._create_unverified_context()
         to = self.timeout_s if timeout_s is None else timeout_s
         try:
-            return urllib.request.urlopen(req, timeout=to, context=context)
+            return self._open(req, timeout=to, context=context)
         except urllib.error.HTTPError as e:
             raw = e.read()
             body: Any

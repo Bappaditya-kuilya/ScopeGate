@@ -51,6 +51,7 @@ data/
 # Local generated artifacts
 /.scopegate/
 /graphify-out/
+sdk/ts/.test-dist/
 
 # Internal execution plans
 docs/superpowers/

@@ -1,8 +1,8 @@
 # ScopeGate Docker configuration template (pre-beta preview; not production-hardened).
 #
 # No upstream tool call is permitted by default. The built-in Cedar starter pack
-# permits only the safe MCP surface (`initialize`, `ping`, `tools/list`, and
-# `tools/call gateway.health`); replace the no-op rule below with explicit,
+# permits only `initialize`, `ping`, and `tools/list`; every `tools/call`
+# (including `gateway.health`) requires an explicit configured permit. Replace the no-op rule below with explicit,
 # least-privilege rules or a Cedar policy before exposing real tools. The gateway
 # is deny-by-default and fail-closed beyond the starter pack; never add broad
 # anonymous permits here. Inject secrets and database URLs through environment

@@ -42,4 +42,4 @@ bench-matrix: ## Run the managed bench matrix
 fuzz: ## Run parser fuzz smoke targets
 	bash scripts/fuzz_smoke.sh
 
-validate: check dashboard bench ## Run all local contributor gates
+validate: check dashboard bench ## Rust gate + dashboard build + baseline attack bench (not matrix/fuzz/SDK/e2e)
