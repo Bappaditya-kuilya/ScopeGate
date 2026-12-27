@@ -6,7 +6,7 @@ on:
   # zizmor: ignore[dangerous-triggers] -- safe: no checkout of PR code, no
   # untrusted scripts; jobs only post comments/labels via pinned actions.
   pull_request_target:
-    types: [opened]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -18,6 +18,7 @@ concurrency:
 jobs:
   welcome:
     name: First-time contributor welcome
+    if: github.event.action == 'opened'
     runs-on: ubuntu-latest
     permissions:
       issues: write
