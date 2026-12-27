@@ -636,7 +636,7 @@ async fn pg_live_rate_limit_snapshot_save_load_roundtrip() {
         .await
         .expect("postgres store #2 load rate limit snapshot")
         .expect("rate limit snapshot exists on fresh handle");
-    assert_eq!(loaded2, rec);
+    assert_eq!(loaded2, saved);
 }
 
 #[ignore = "requires SCOPEGATE_PG_URL"]

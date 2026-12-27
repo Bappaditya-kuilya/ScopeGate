@@ -51,13 +51,14 @@ jobs:
             const botComment = comments.find(c => c.user && c.user.login === 'github-actions[bot]' && (c.body || '').includes(marker));
             let botApplied = null;
             if (botComment) {
-              const mm = botComment.body.match(/applied=(level [123]|none)/);
+              const mm = botComment.body.match(/applied=(level [123]|none|locked)/);
               if (mm) botApplied = mm[1];
             }
+            if (botApplied === 'locked') return; // human override recorded previously: never re-apply
             if (levelLabels.length > 0 && !botComment) return; // human-labelled: locked
             if (botComment && botApplied && botApplied !== 'none' && levelLabels.length > 0 && levelLabels[0] !== botApplied) {
-              // Human overrode the bot: mark locked and stop.
-              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body: `${marker}\n🔒 Level locked by a maintainer (\`${levelLabels[0]}\`). The level bot will not re-apply labels on this PR.`});
+              // Human overrode the bot: mark locked (marker preserved) and stop.
+              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body: `${marker}\n🔒 Level locked by a maintainer (\`${levelLabels[0]}\`). The level bot will not re-apply labels on this PR.\n\napplied=locked`});
               return;
             }
 
@@ -78,13 +79,26 @@ jobs:
               'crates/broker/src/lib.rs',
               'crates/store/src/lib.rs',
             ]);
-            const securityCore = names.some(n => securityCorePaths.has(n));
+            const securityCorePrefixes = [
+              'crates/core/src/',
+              'crates/broker/src/',
+              'crates/store/src/postgres.rs',
+              'crates/store/src/sqlite.rs',
+              'crates/gateway/src/config.rs',
+              'crates/gateway/src/lifecycle.rs',
+              'crates/mcp-pool/src/',
+              'crates/mcp-front/src/',
+            ];
+            const securityCore = names.some(n => securityCorePaths.has(n) || securityCorePrefixes.some(p => n.startsWith(p)));
 
             // --- deterministic heuristic (WOCS: L1 beginner/docs, L2 intermediate, L3 complex) ---
             let level, reasons = [];
-            if (docsOnly) {
+            if (docsOnly && lines <= 300) {
               level = 'level 1';
               reasons.push('documentation-only change');
+            } else if (docsOnly) {
+              level = 'level 2';
+              reasons.push('large documentation change');
             } else if (lines > 300 || files.length > 10) {
               level = 'level 3';
               reasons.push(`large change (${lines} lines across ${files.length} files)`);

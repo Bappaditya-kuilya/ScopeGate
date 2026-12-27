@@ -1,8 +1,8 @@
 # ScopeGate — Release Notes and Beta Path
 
-> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. `v0.2.0` is the latest preview tag; `v0.5.0-beta.1` is published as a beta prerelease on protected `main` (signed checksums, SBOMs, provenance attestations, multi-arch container images). Covered by local/CI gates.
+> **Pre-beta preview:** not production-ready and no security/release sign-off. Use on localhost or a trusted network only, with TLS terminated at a reverse proxy if external access is needed. The latest published prerelease is `v0.5.0-beta.1` (signed checksums, SBOMs, provenance attestations, multi-arch container images); `v0.2.0` is a historical preview tag. Covered by local/CI gates.
 
-## Current `main` (pre-beta; next tag pending)
+## Current `main` (pre-beta; `v0.5.0-beta.1` prerelease published)
 
 Unreleased work since `v0.2.0` is on protected `main` and is covered by the local/CI gates:
 
@@ -90,7 +90,7 @@ docker compose -f docker/compose.yml up --build
 - Agent plane: `http://127.0.0.1:8080` (`/healthz`, `/readyz`, `/mcp`)
 - Admin plane: `http://127.0.0.1:8081` (`/v1/*`, `/metrics`; requires `SCOPEGATE_ADMIN_TOKEN`)
 - Dashboard: `http://localhost:3000` (static preview; no baked admin token; use an auth-injecting TLS proxy for `/v1/*`)
-- State: SQLite WAL volume at `/data`; config from `docker/scopegate.toml`. Beyond the built-in starter pack (`initialize`, `ping`, `tools/list`, `tools/call gateway.health`), no upstream tool is permitted until explicit least-privilege rules are configured.
+- State: SQLite WAL volume at `/data`; config from `docker/scopegate.toml`. Beyond the built-in starter pack (`initialize`, `ping`, `tools/list` only — every `tools/call`, including `gateway.health`, requires an explicit configured permit), no upstream tool is permitted until explicit least-privilege rules are configured.
 - `--profile s2` (Postgres + Redis): experimental scaffolding, not validated for production.
 
 ## `v0.2.0` — Secure-Core Preview (historical, tagged 2026-12-22)

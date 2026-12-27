@@ -168,7 +168,7 @@ ScopeGate welcomes contributors, including first-time open-source contributors a
 5. **Implement** — Fork, create a branch (`<type>/<issue-number>-<short-desc>`), make small focused commits with conventional messages.
 6. **Test** — Run the relevant local gates and include actual command output/CI evidence.
 7. **Open PR** — Use the PR template, link the issue (`Closes #N`), describe testing/docs/security impact.
-8. **Automated review** — CodeRabbit and CI checks run automatically.
+8. **Automated review** — CI checks run automatically; CodeRabbit automated reviews run when the service is eligible (currently skipped under its star threshold), so never rely on it as a required gate.
 9. **Human review** — A maintainer reviews; security-sensitive changes need explicit human review. Automated approval is never sufficient.
 10. **Merge** — Maintainers apply `wocs` + exactly one `level 1/2/3` before merge for WOCS-scored PRs.
 
