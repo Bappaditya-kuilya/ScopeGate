@@ -323,6 +323,10 @@ export class ScopeGateClient {
 
   constructor(options: ScopeGateClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8080").replace(/\/$/, "");
+    const parsedBase = new URL(this.baseUrl);
+    if (!["http:", "https:"].includes(parsedBase.protocol) || parsedBase.username || parsedBase.password) {
+      throw new ScopeGateError("baseUrl must be an http(s) URL without embedded credentials");
+    }
     this.token = options.token;
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.headers = options.headers ?? {};
@@ -351,8 +355,34 @@ export class ScopeGateClient {
     return Object.prototype.hasOwnProperty.call(data, "body") ? data.body : data;
   }
 
+  /** Resolve a request path against the configured base URL, failing closed on cross-origin targets so the bearer token can never leak to another origin. */
+  private resolveUrl(path: string): string {
+    const base = new URL(this.baseUrl);
+    if (path.startsWith("//")) {
+      throw new ScopeGateError("Cross-origin requests are disabled: protocol-relative URLs are not allowed");
+    }
+    let target: URL;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
+      try {
+        target = new URL(path);
+      } catch {
+        throw new ScopeGateError(`Invalid absolute URL: ${path}`);
+      }
+      if (!["http:", "https:"].includes(target.protocol) || target.origin !== base.origin || target.username || target.password) {
+        throw new ScopeGateError("Cross-origin requests are disabled");
+      }
+      return target.toString();
+    }
+    const raw = path.startsWith("/") ? `${this.baseUrl}${path}` : `${this.baseUrl}/${path}`;
+    target = new URL(raw);
+    if (target.origin !== base.origin) {
+      throw new ScopeGateError("Cross-origin requests are disabled");
+    }
+    return raw;
+  }
+
   async request(method: string, path: string, body?: unknown, params?: Record<string, string | undefined>): Promise<any> {
-    let url = path.startsWith("http") ? path : `${this.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`;
+    let url = this.resolveUrl(path);
     if (params) {
       const q = new URLSearchParams();
       for (const [k, v] of Object.entries(params)) if (v != null) q.set(k, v);
@@ -371,7 +401,7 @@ export class ScopeGateClient {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : undefined;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), this.timeoutMs) : undefined;
       try {
-        const resp = await this.fetchImpl(url, { method, headers, body: payload, signal: ctrl?.signal as any });
+        const resp = await this.fetchImpl(url, { method, headers, body: payload, signal: ctrl?.signal as any, redirect: "error" });
         const ctype = resp.headers.get("content-type") || "";
         const text = await resp.text();
         let data: any = text;
@@ -389,28 +419,29 @@ export class ScopeGateClient {
       }
     };
 
+    // Retry only safe reads: mutating methods must never be replayed after an
+    // ambiguous failure (the first attempt may have committed server-side).
+    const retryableMethod = method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD";
     const shouldRetry = (e: any) => {
+      if (!retryableMethod) return false;
       if (e instanceof ScopeGateError) return e.status === 502 || e.status === 503 || e.status === 504;
-      return true; // network/fetch errors
+      return true; // network/fetch errors, GET/HEAD only
     };
 
     try {
       return await attempt();
     } catch (e: any) {
-      if (e instanceof ScopeGateError && !shouldRetry(e)) throw e;
-      if (!(e instanceof ScopeGateError) && e?.name === "AbortError") {
-        // timeout: do not auto-retry by default except once below? treat as retryable once
+      if (!shouldRetry(e)) {
+        if (e instanceof ScopeGateError) throw e;
+        throw new ScopeGateError(`Request failed: ${e?.message || String(e)}`, { url });
       }
-      if (shouldRetry(e) || (!(e instanceof ScopeGateError) && e)) {
-        await new Promise(r => setTimeout(r, 150));
-        try {
-          return await attempt();
-        } catch (e2: any) {
-          if (e2 instanceof ScopeGateError) throw e2;
-          throw new ScopeGateError(`Request failed: ${e2?.message || String(e2)}`, { url });
-        }
+      await new Promise(r => setTimeout(r, 150));
+      try {
+        return await attempt();
+      } catch (e2: any) {
+        if (e2 instanceof ScopeGateError) throw e2;
+        throw new ScopeGateError(`Request failed: ${e2?.message || String(e2)}`, { url });
       }
-      throw new ScopeGateError(`Request failed: ${e?.message || String(e)}`, { url });
     }
   }
 
@@ -432,8 +463,7 @@ export class ScopeGateClient {
   async listPolicies(): Promise<PolicyView | PolicyView[] | any> { return this.request("GET", ENDPOINTS.policies); }
   async upsertPolicy(payload: Record<string, unknown>): Promise<PolicyView | any> { return this.request("POST", ENDPOINTS.policies, payload); }
   streamUrl(path: string = ENDPOINTS.stream): string {
-    const p = path.startsWith("/") ? path : `/${path}`;
-    return `${this.baseUrl}${p}`;
+    return this.resolveUrl(path);
   }
   async close(): Promise<void> {}
 }

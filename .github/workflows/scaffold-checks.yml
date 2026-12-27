@@ -98,6 +98,9 @@ jobs:
       - name: Python SDK compile check
         run: python3 -m py_compile sdk/python/src/scopegate_sdk/__init__.py
 
+      - name: Python SDK unit tests
+        run: python3 -m unittest discover -s sdk/python/tests -v
+
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -106,6 +109,10 @@ jobs:
       - name: TypeScript SDK typecheck
         working-directory: sdk/ts
         run: npx --yes -p typescript tsc -p tsconfig.json --noEmit
+
+      - name: TypeScript SDK unit tests
+        working-directory: sdk/ts
+        run: npm test
 
   compat:
     name: compat
