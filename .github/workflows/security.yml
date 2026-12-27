@@ -1,5 +1,12 @@
 name: Security automation
 
+# CodeQL: handled by GitHub code scanning DEFAULT SETUP (configured in repo
+# settings: languages actions, javascript-typescript, python, rust; weekly
+# schedule). Do NOT add an advanced CodeQL workflow here — GitHub rejects
+# SARIF from advanced configurations while default setup is enabled
+# ("CodeQL analyses from advanced configurations cannot be processed when
+# the default setup is enabled"). Default setup is fully managed by GitHub.
+
 on:
   push:
     branches: [main]
@@ -11,37 +18,12 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 concurrency:
   group: security-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  codeql:
-    name: CodeQL analysis
-    runs-on: ubuntu-latest
-    permissions:
-      security-events: write
-      actions: read
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        language: ['rust', 'javascript-typescript', 'python', 'actions']
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
-        with:
-          languages: ${{ matrix.language }}
-          build-mode: none
-      - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
-        with:
-          category: "/language:${{ matrix.language }}"
-
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
@@ -51,9 +33,11 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Dependency review
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
 
@@ -64,9 +48,11 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: zizmor workflow security scan
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          config: .github/workflows
-          fail: true
+          persist-credentials: false
+      - name: zizmor workflow security scan
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          min-severity: medium

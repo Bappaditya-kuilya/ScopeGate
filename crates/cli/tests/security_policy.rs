@@ -37,7 +37,7 @@ fn templates_and_codeowners_route_security_reports_privately() {
         pr.contains("security") && pr.contains("advisory"),
         "PR template must remind contributors not to disclose vulnerabilities publicly"
     );
-    let issue = read(".github/ISSUE_TEMPLATE.md").to_ascii_lowercase();
+    let issue = read(".github/ISSUE_TEMPLATE/bug_report.yml").to_ascii_lowercase();
     assert!(
         issue.contains("security.md") && issue.contains("private"),
         "issue template must redirect vulnerability reports to SECURITY.md"
