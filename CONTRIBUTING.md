@@ -158,6 +158,10 @@ cd ..
 
 ### Issue claiming
 
+Fast path: comment `/claim` (also `/assign` or `/assign me`) on the issue — the claim bot assigns you if the issue is open and unassigned, and adds the `status:assigned` label. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`. Starring is never required to claim — the bot may show non-starrers a one-line optional star reminder.
+
+Manual path (equivalent):
+
 1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
 2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
 3. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
@@ -202,7 +206,7 @@ Changes involving authentication, authorization, Biscuit tokens, Cedar policy, c
 
 - Register at https://woc.codesocial.tech before the coding period (Nov 1, 2026 – Jan 31, 2027).
 - Comment to claim an issue and wait for assignment.
-- Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge; difficulty is not self-assigned.
+- Maintainers apply `wocs` plus exactly one `level 1`/`level 2`/`level 3` before merge; difficulty is not self-assigned. (Automation assist: a heuristic level bot evaluates the actual diff — paths, size, security-sensitive files — and applies `wocs` + a level with a reasoning comment on contributor PRs. A maintainer confirms or overrides before merge; once a human changes the level, the bot locks out and never re-applies.)
 - Every WOCS-scored PR needs a human maintainer review; auto-merge is not used.
 - Labels must be present before merging; points are recorded at merge time.
 

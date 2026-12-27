@@ -33,7 +33,7 @@ jobs:
 
             Getting started:
             1. Read CONTRIBUTING.md and SECURITY.md before writing code.
-            2. To claim this issue, comment with your planned approach and wait for a maintainer to assign you. Do not start work until assigned.
+            2. To claim this issue, comment with your planned approach and wait for a maintainer to assign you — or comment `/claim` for instant self-assignment (max 5 open claims per participant; `/release` gives it back). Do not start full implementation until assigned.
             3. Read the architecture guide: docs/ARCHITECTURE.md.
             4. Test your change locally and include actual command output in your PR.
             5. WOCS 2026: labels `wocs` + exactly one `level 1|2|3` are applied by maintainers before merge (not self-assigned).
