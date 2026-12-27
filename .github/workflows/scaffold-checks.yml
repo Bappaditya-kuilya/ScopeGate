@@ -61,6 +61,10 @@ jobs:
         working-directory: dashboard
         run: npm ci
 
+      - name: Typecheck dashboard
+        working-directory: dashboard
+        run: npm run typecheck
+
       - name: Build dashboard
         working-directory: dashboard
         run: npm run build
