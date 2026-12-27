@@ -88,3 +88,14 @@ These are best-effort local evidence harnesses; artifacts/logs are not proof of 
 ## Security
 
 See [`SECURITY.md`](SECURITY.md). Report privately; do not disclose exploit details in public issues or PRs.
+
+## Good first issues
+
+New contributors can start here:
+
+- [Good first issues (WOCS Level 1)](https://github.com/Bappaditya-kuilya/ScopeGate/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Awocs+label%3A%22level+1%22) - Beginner-friendly, small changes
+
+Starter areas:
+- **Docs / Quickstart:** Fix setup docs, add troubleshooting section
+- **CLI:** Add small worked examples for token commands
+- **Store:** Document migrations steps
