@@ -1,7 +1,9 @@
 name: Rust CI
 
 on:
+  # push only on main: PR branches already run via pull_request (avoids duplicate runs).
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
