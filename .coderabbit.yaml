@@ -1,0 +1,117 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+early_access: false
+chat:
+  auto_reply: false
+
+reviews:
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+    base_branches:
+      - "^main$"
+  high_level_summary: true
+  sequence_diagrams: false
+  review_status: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  poem: false
+  profile: chill
+  auto_approvals:
+    enabled: false
+  pre_merge_checks:
+    description:
+      mode: off
+    title:
+      mode: off
+
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/target/**"
+    - "!**/*.lock"
+    - "!**/package-lock.json"
+    - "!**/Cargo.lock"
+    - "!**/dist/**"
+    - "!**/bench/artifacts/**"
+    - "!**/fuzz/target/**"
+    - "!**/*.pyc"
+
+  path_instructions:
+    - path: "crates/gateway/**"
+      instructions: |
+        Review Rust correctness, error handling, and fail-closed behavior for the Axum gateway (MCP dispatch, admin API, split agent/admin listeners).
+        Security focus: Biscuit token verification (mcp.rs:605-634), Cedar policy evaluation (mcp.rs:1755-1861), credential injection/redaction at transport edge (mcp.rs:73-225, state.rs:53-94), audit append-before-return (mcp.rs:277-329), approval args_hash binding (mcp.rs:494-548), concurrent state modifications, input validation, and request guards (timeouts, body limits).
+        Comments are recommendations only — never security sign-off or merge approval. Security-sensitive changes require human maintainer review.
+
+    - path: "crates/core/**"
+      instructions: |
+        Review Biscuit token engine (token.rs:1046+), Cedar policy compiler/evaluator (policy.rs:998+, :1497), taint rules, audit hash chains (audit.rs), and shared config schema (config_schema.rs).
+        Check fail-closed defaults, poison-safe locks, and that unverified claims about security guarantees are not introduced.
+
+    - path: "crates/broker/**"
+      instructions: |
+        Review secret resolvers, redaction/scrubbing, credential injection, and approval queue/binder logic (broker/src/lib.rs). Verify no secret values reach agent-visible output and scrub errors fail closed.
+
+    - path: "crates/store/**"
+      instructions: |
+        Review Store trait, SqliteStore, PostgresStore, migrations 001-006, audit chain append/verify, and durable approval fields. Ensure experimental Postgres stays env-gated.
+
+    - path: "crates/mcp-pool/**"
+      instructions: |
+        Review upstream MCP client pool, stdio transport, circuit breaker/retry/timeout/concurrency policies, and dispatch.
+    - path: "crates/mcp-front/**"
+      instructions: |
+        Review standalone JSON-RPC/MCP front library (parser, registry, stdio/HTTP transport). Note mcp-front is NOT wired into the gateway runtime.
+
+    - path: "crates/cli/**"
+      instructions: |
+        Review scopegatectl CLI/TUI commands (token issue/attenuate/revoke/inspect, status, tasks, approvals, audit, policies). Verify version consistency with Cargo.toml/VERSION.
+
+    - path: "dashboard/**"
+      instructions: |
+        Review Vite/React/TypeScript dashboard for TypeScript correctness, accessibility, CSP headers, mock fallback behavior, and that /v1/* calls are not treated as a security boundary. No exposed secrets/API keys.
+
+    - path: "sdk/ts/**"
+      instructions: |
+        Review TypeScript SDK compilation and type soundness; flag SDK compatibility issues with gateway API surface. No real HTTP/MCP transport yet.
+
+    - path: "sdk/python/**"
+      instructions: |
+        Review Python SDK stdlib-only client; confirm no unplanned dependencies added; integration tests against local gateway where practical.
+
+    - path: "bench/**"
+      instructions: |
+        Review attack bench, managed matrix, fuzz smoke targets (JSON-RPC, token, policy parsers), load smoke, and release-bundle assembler/verifier tests. Flag changes that weaken coverage or claim unverified results.
+    - path: "fuzz/**"
+      instructions: |
+        Review attack bench, managed matrix, fuzz smoke targets (JSON-RPC, token, policy parsers), load smoke, and release-bundle assembler/verifier tests. Flag changes that weaken coverage or claim unverified results.
+    - path: "scripts/**"
+      instructions: |
+        Review attack bench, managed matrix, fuzz smoke targets (JSON-RPC, token, policy parsers), load smoke, and release-bundle assembler/verifier tests. Flag changes that weaken coverage or claim unverified results.
+
+    - path: "**/tests/**"
+      instructions: |
+        Verify every behavioral change adds or updates tests with actual command output/CI evidence; no AI-generated claims about tests never executed; no fabricating pass/fail results.
+
+    - path: "README.md"
+      instructions: |
+        Review documentation for accuracy against actual code paths. Preserve the distinction that ScopeGate is pre-beta/beta preview, not production-ready, not externally security-audited, and not security-signed-off. Flag unverified claims, release-status contradictions, and stale "tag pending" wording.
+    - path: "CONTRIBUTING.md"
+      instructions: |
+        Review documentation for accuracy against actual code paths. Preserve the distinction that ScopeGate is pre-beta/beta preview, not production-ready, not externally security-audited, and not security-signed-off. Flag unverified claims, release-status contradictions, and stale "tag pending" wording.
+    - path: "SECURITY.md"
+      instructions: |
+        Review documentation for accuracy against actual code paths. Preserve the distinction that ScopeGate is pre-beta/beta preview, not production-ready, not externally security-audited, and not security-signed-off. Flag unverified claims, release-status contradictions, and stale "tag pending" wording.
+    - path: "docs/**"
+      instructions: |
+        Review documentation for accuracy against actual code paths. Preserve the distinction that ScopeGate is pre-beta/beta preview, not production-ready, not externally security-audited, and not security-signed-off. Flag unverified claims, release-status contradictions, and stale "tag pending" wording.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        Review workflow security: least-privilege GITHUB_TOKEN permissions, pinned third-party Actions (commit SHA), no untrusted PR code executed with elevated permissions (pull_request_target only with no checkout of PR head), no secrets exposed to fork PRs, concurrency controls, no unnecessary triggers.
+
+    - path: ".coderabbit.yaml"
+      instructions: |
+        Keep review noise low: no speculative style nits, no duplicate comments, flag only actionable findings with evidence. Do not override maintainer-assigned WOCS `wocs`/`level N` labels or `security-review` labels.

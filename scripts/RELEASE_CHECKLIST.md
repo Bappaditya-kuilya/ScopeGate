@@ -4,8 +4,8 @@
 
 ## Context
 
-- `v0.2.0` is the latest tagged preview; no hardened release artifacts are published yet. Its historical tag workflow had a placeholder signing path, which has since been replaced in the beta-path release workflow (the non-publishing `workflow_dispatch` validation passed on protected `main`; tag run pending). Not production-ready.
-- The next candidate is `v0.5.0-beta.1`. Do **not** tag or describe it as released until every unchecked item below is satisfied on protected `main` and release hardening is validated.
+- `v0.2.0` is the latest tagged preview; `v0.5.0-beta.1` is published as a beta prerelease with signed checksums, SBOMs, provenance attestations, and multi-arch container images via the hardened beta-path release workflow. Not production-ready; no security/release sign-off.
+- The `v0.5.0-beta.1` candidate is already tagged and published as a prerelease. Do not describe it as released/production-ready until release hardening is validated.
 
 ## Required gates for the beta candidate
 

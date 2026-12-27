@@ -1,0 +1,67 @@
+# Release Drafter configuration (v8 format).
+# Generates DRAFT release notes from merged PRs targeting main.
+# Never publishes a release automatically. release.yml owns published
+# prereleases/tags/versioning. Keep draft-only.
+
+name-template: 'v$RESOLVED_VERSION'
+tag-template: 'v$RESOLVED_VERSION'
+template: |
+  # What's Changed
+
+  $CHANGES
+
+  ## New Contributors
+
+  $NEW_CONTRIBUTORS
+
+  **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION
+categories:
+  - title: 'Breaking Changes'
+    semver-increment: 'major'
+    exclusive: true
+    when:
+      conventional:
+        breaking: true
+  - title: 'Features'
+    semver-increment: 'minor'
+    exclusive: true
+    when:
+      conventional:
+        type: 'feat'
+  - title: 'Bug Fixes'
+    semver-increment: 'patch'
+    exclusive: true
+    when:
+      conventional:
+        type: 'fix'
+  - title: 'Documentation'
+    semver-increment: 'patch'
+    exclusive: true
+    when:
+      conventional:
+        type: 'docs'
+  - title: 'Dependencies'
+    semver-increment: 'patch'
+    exclusive: true
+    when:
+      conventional:
+        scopes:
+          - 'deps'
+          - 'deps-dev'
+  - title: 'Maintenance'
+    semver-increment: 'patch'
+    exclusive: true
+    when:
+      conventional:
+        types:
+          - 'build'
+          - 'chore'
+          - 'ci'
+          - 'perf'
+          - 'refactor'
+          - 'style'
+          - 'test'
+  - title: 'Other Changes'
+  - type: 'pre-exclude'
+    when:
+      label: 'skip-changelog'

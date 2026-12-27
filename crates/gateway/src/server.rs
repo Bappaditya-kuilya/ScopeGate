@@ -361,6 +361,31 @@ fn json_response<T: serde::Serialize>(resp: ApiResponse<T>) -> Response {
     (status_code(resp.status), Json(resp)).into_response()
 }
 
+/// Parse a JSON request body. Empty bodies and valid-but-incomplete JSON
+/// fall back to `T::default()` (preserving existing route semantics);
+/// syntactically invalid JSON is rejected with 400 instead of silently
+/// defaulting a malformed request.
+fn parse_body_or_default<T>(body: &Bytes) -> Result<T, Box<Response>>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    match serde_json::from_slice::<T>(body) {
+        Ok(req) => Ok(req),
+        Err(e) => {
+            if serde_json::from_slice::<serde_json::Value>(body).is_ok() {
+                Ok(T::default())
+            } else {
+                Err(Box::new(json_response(ApiResponse::<()>::bad_request(
+                    format!("invalid JSON body: {e}"),
+                ))))
+            }
+        }
+    }
+}
+
 async fn fail_closed_fallback(uri: axum::http::Uri) -> Response {
     let path = uri.path();
     if path == "/v1" || path.starts_with("/v1/") {
@@ -424,10 +449,9 @@ async fn v1_task_revoke(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let req = if body.is_empty() {
-        api::TaskRevokeRequest::default()
-    } else {
-        serde_json::from_slice::<api::TaskRevokeRequest>(&body).unwrap_or_default()
+    let req = match parse_body_or_default::<api::TaskRevokeRequest>(&body) {
+        Ok(req) => req,
+        Err(resp) => return *resp,
     };
     let resp = api::handle_v1_task_revoke(&state, &id, req).await;
     json_response(resp)
@@ -438,10 +462,9 @@ async fn v1_task_attenuate(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let req = if body.is_empty() {
-        api::TaskAttenuateRequest::default()
-    } else {
-        serde_json::from_slice::<api::TaskAttenuateRequest>(&body).unwrap_or_default()
+    let req = match parse_body_or_default::<api::TaskAttenuateRequest>(&body) {
+        Ok(req) => req,
+        Err(resp) => return *resp,
     };
     let resp = api::handle_v1_task_attenuate(&state, &id, req).await;
     json_response(resp)
@@ -502,10 +525,9 @@ async fn v1_approval_resolve(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let mut req = if body.is_empty() {
-        api::ApprovalPathResolveRequest::default()
-    } else {
-        serde_json::from_slice::<api::ApprovalPathResolveRequest>(&body).unwrap_or_default()
+    let mut req = match parse_body_or_default::<api::ApprovalPathResolveRequest>(&body) {
+        Ok(req) => req,
+        Err(resp) => return *resp,
     };
     req.authenticated_identity = Some(identity.0);
     let resp = api::handle_v1_approval_resolve(&state, &id, req).await;

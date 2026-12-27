@@ -1,0 +1,117 @@
+name: Level evaluator
+
+# Heuristic WOCS difficulty labeling for contributor PRs targeting main.
+# Applies `wocs` + exactly one `level 1|2|3` from the actual diff (paths,
+# size, security-sensitive files), with a reasoning comment. A maintainer
+# can override the labels at any time before merge; if a human changes the
+# level away from what the bot applied, the bot locks itself out and never
+# re-applies. Maintainer-authored PRs get a suggestion comment only (no
+# labels — admins do not earn WOCS points on their own repo). Bot-authored
+# PRs (e.g. Dependabot) are skipped. No checkout, no contributor code runs.
+# NOTE: pull_request_target requires the repo Actions policy allowing this
+# event for this workflow file (created separately via API).
+
+on:
+  # zizmor: ignore[dangerous-triggers] -- safe: no checkout of PR code; reads PR metadata/files via API only.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: level-evaluator-${{ github.event.number }}
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    name: Evaluate WOCS difficulty level
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: read
+    steps:
+      - name: Evaluate and label
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const author = pr.user;
+            if (!author || author.type === 'Bot' || author.login.endsWith('[bot]')) return;
+            const {owner, repo} = context.repo;
+            const prNumber = pr.number;
+            const isOwnerAuthor = author.login === owner;
+
+            // --- lock detection: human-set level labels are never overwritten ---
+            const levelLabels = (pr.labels || []).map(l => l.name).filter(n => /^level [123]$/.test(n));
+            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: prNumber, per_page: 100});
+            const marker = '<!-- level-bot:v1 -->';
+            const botComment = comments.find(c => c.user && c.user.login === 'github-actions[bot]' && (c.body || '').includes(marker));
+            let botApplied = null;
+            if (botComment) {
+              const mm = botComment.body.match(/applied=(level [123]|none)/);
+              if (mm) botApplied = mm[1];
+            }
+            if (levelLabels.length > 0 && !botComment) return; // human-labelled: locked
+            if (botComment && botApplied && botApplied !== 'none' && levelLabels.length > 0 && levelLabels[0] !== botApplied) {
+              // Human overrode the bot: mark locked and stop.
+              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body: `${marker}\n🔒 Level locked by a maintainer (\`${levelLabels[0]}\`). The level bot will not re-apply labels on this PR.`});
+              return;
+            }
+
+            // --- gather diff stats ---
+            const files = await github.paginate(github.rest.pulls.listFiles, {owner, repo, pull_number: prNumber, per_page: 100});
+            if (files.length === 0) return;
+            const lines = files.reduce((a, f) => a + f.additions + f.deletions, 0);
+            const names = files.map(f => f.filename);
+            const docsOnly = names.every(n => n.endsWith('.md') || n.startsWith('docs/'));
+            const securityCorePaths = new Set([
+              'crates/core/src/token.rs',
+              'crates/core/src/policy.rs',
+              'crates/core/src/audit.rs',
+              'crates/gateway/src/server.rs',
+              'crates/gateway/src/mcp.rs',
+              'crates/gateway/src/state.rs',
+              'crates/gateway/src/api.rs',
+              'crates/broker/src/lib.rs',
+              'crates/store/src/lib.rs',
+            ]);
+            const securityCore = names.some(n => securityCorePaths.has(n));
+
+            // --- deterministic heuristic (WOCS: L1 beginner/docs, L2 intermediate, L3 complex) ---
+            let level, reasons = [];
+            if (docsOnly) {
+              level = 'level 1';
+              reasons.push('documentation-only change');
+            } else if (lines > 300 || files.length > 10) {
+              level = 'level 3';
+              reasons.push(`large change (${lines} lines across ${files.length} files)`);
+            } else if (securityCore && (lines > 50 || files.length > 3)) {
+              level = 'level 3';
+              reasons.push('substantial change to core security paths (tokens/Cedar/audit/auth/broker/store)');
+            } else if (lines <= 30 && files.length <= 3 && !securityCore) {
+              level = 'level 1';
+              reasons.push('small focused change');
+            } else {
+              level = 'level 2';
+              reasons.push('intermediate scope (bug fix, tests, or small feature)');
+              if (securityCore) reasons.push('touches core security paths (small scope)');
+            }
+            reasons.push(`${files.length} file(s), ${lines} changed line(s)`);
+
+            const appliedTag = isOwnerAuthor ? 'none' : level;
+            const body = `${marker}\n🤖 **WOCS level evaluation:** ${isOwnerAuthor ? `suggested \`${level}\` (comment only — maintainer-authored PRs are not labelled)` : `applied \`${level}\``}\n\nReasons:\n${reasons.map(r => `- ${r}`).join('\n')}\n\nA maintainer confirms by keeping these labels before merge (points are recorded at merge). To override: change the level label yourself — the bot locks out after a manual change.\n\napplied=${appliedTag}`;
+
+            if (!isOwnerAuthor) {
+              for (const l of levelLabels) {
+                if (l !== level) await github.rest.issues.removeLabel({owner, repo, issue_number: prNumber, name: l}).catch(() => {});
+              }
+              await github.rest.issues.addLabels({owner, repo, issue_number: prNumber, labels: ['wocs', level]});
+            }
+            if (botComment) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body});
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number: prNumber, body});
+            }

@@ -1,0 +1,45 @@
+# ScopeGate contributor helper targets.
+# Thin wrappers over the existing local gates; no new tooling or dependencies.
+# Run `make help` for usage.
+
+.PHONY: help setup check test quick dashboard bench fuzz validate fmt clippy
+
+help: ## Show available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+
+setup: ## Install Rust components and bench Python dependencies
+	rustup component add rustfmt clippy
+	python3 -m pip install -r bench/requirements.txt
+
+quick: fmt clippy ## Fast checks: formatting + clippy
+
+fmt: ## Check Rust formatting
+	cargo fmt --all -- --check
+
+clippy: ## Run clippy with warnings as errors
+	cargo clippy --all-targets --all-features -- -D warnings
+
+test: ## Run the full Rust test suite (all features)
+	cargo test --all --all-features
+
+check: fmt clippy test cargo-audit cargo-deny ## Full Rust pre-beta gate
+
+cargo-audit: ## Run cargo audit
+	cargo audit
+
+cargo-deny: ## Run cargo deny check
+	cargo deny check advisories licenses bans sources
+
+dashboard: ## Build the dashboard
+	cd dashboard && npm ci && npm run build
+
+bench: ## Run the attack bench baseline
+	python3 -m pytest bench -q
+
+bench-matrix: ## Run the managed bench matrix
+	./bench/ci_artifacts.sh matrix
+
+fuzz: ## Run parser fuzz smoke targets
+	bash scripts/fuzz_smoke.sh
+
+validate: check dashboard bench ## Run all local contributor gates

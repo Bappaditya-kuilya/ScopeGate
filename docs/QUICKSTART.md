@@ -1,6 +1,6 @@
 # ScopeGate — quickstart (pre-beta preview)
 
-> ScopeGate is a **pre-beta preview**, not production-ready. There is **no security sign-off**. `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate; no signed/release-hardened artifacts are published yet. Use for local evaluation only.
+> ScopeGate is a **pre-beta preview**, not production-ready. There is **no security sign-off**. `v0.2.0` is the latest preview tag; `v0.5.0-beta.1` is published as a beta prerelease (signed checksums, SBOMs, provenance attestations, multi-arch container images). Use for local evaluation only.
 
 ## Prerequisites
 
@@ -75,7 +75,7 @@ docker compose -f docker/compose.yml up --build
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only; persists SQLite state in the `gateway-data` volume. The built-in Cedar starter pack permits only `initialize`, `ping`, `tools/list`, and `tools/call gateway.health`; no upstream tool is permitted until an operator adds explicit least-privilege rules. Both gateway host ports (`8080` agent, `8081` admin) are published on host loopback only; the admin plane requires `SCOPEGATE_ADMIN_TOKEN`. Postgres + Redis run only under the experimental, unvalidated `--profile s2`. The dashboard is a static preview without the admin token; route its `/v1/*` calls through an auth-injecting proxy.
+Mounts `docker/scopegate.toml` read-only; persists SQLite state in the `gateway-data` volume. The built-in Cedar starter pack permits only `initialize`, `ping`, `tools/list`; no upstream tool is permitted until an operator adds explicit least-privilege rules. Both gateway host ports (`8080` agent, `8081` admin) are published on host loopback only; the admin plane requires `SCOPEGATE_ADMIN_TOKEN`. Postgres + Redis run only under the experimental, unvalidated `--profile s2`. The dashboard is a static preview without the admin token; route its `/v1/*` calls through an auth-injecting proxy.
 
 ## 6. First blocked attack
 

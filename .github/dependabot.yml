@@ -1,0 +1,84 @@
+version: 2
+updates:
+  # Cargo dependencies (Rust workspace)
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "area:devops"
+    reviewers: []
+    assignees: []
+
+  # npm dependencies (dashboard)
+  - package-ecosystem: "npm"
+    directory: "/dashboard"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "area:dashboard"
+    reviewers: []
+    assignees: []
+
+  # Python dependencies (bench attack suite)
+  - package-ecosystem: "pip"
+    directory: "/bench"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 2
+    groups:
+      pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "area:testing"
+    reviewers: []
+    assignees: []
+
+  # GitHub Actions dependencies
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    groups:
+      github-actions-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    labels:
+      - "dependencies"
+      - "area:devops"
+    reviewers: []
+    assignees: []
+
+# Notes:
+# - Weekly schedule only. Major updates are NOT grouped and arrive as separate PRs.
+# - No auto-merge. Every dependency update must be reviewed by a human maintainer.
+# - Security-sensitive or breaking dependency updates are never automatically merged.
+# - Dependabot runs CI (rust-ci.yml, scaffold-checks.yml) on every update PR.
+# - Dependabot security updates are enabled via GitHub repo settings (see F. Security automation).

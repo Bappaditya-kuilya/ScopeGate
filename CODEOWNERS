@@ -16,8 +16,36 @@ crates/gateway/   @Bappaditya-kuilya
 # Core primitives
 crates/core/   @Bappaditya-kuilya
 
+# Credential broker
+crates/broker/   @Bappaditya-kuilya
+
+# Storage adapters (SQLite WAL + experimental Postgres)
+crates/store/   @Bappaditya-kuilya
+
+# MCP client pool and dispatch front
+crates/mcp-pool/   @Bappaditya-kuilya
+crates/mcp-front/   @Bappaditya-kuilya
+
 # CLI
 crates/cli/   @Bappaditya-kuilya
 
 # Dashboard
 dashboard/   @Bappaditya-kuilya
+
+# SDKs
+sdk/python/   @Bappaditya-kuilya
+sdk/ts/   @Bappaditya-kuilya
+
+# Bench, fuzz, e2e, scripts
+bench/   @Bappaditya-kuilya
+fuzz/   @Bappaditya-kuilya
+e2e/   @Bappaditya-kuilya
+scripts/   @Bappaditya-kuilya
+
+# Docker deployment
+docker/   @Bappaditya-kuilya
+
+# Automation configuration
+.coderabbit.yaml   @Bappaditya-kuilya
+.github/labeler.yml   @Bappaditya-kuilya
+.github/dependabot.yml   @Bappaditya-kuilya

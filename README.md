@@ -1,8 +1,8 @@
 # ScopeGate
 
-Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.2.0` is the latest preview tag; `main` carries the `v0.5.0-beta.1` beta candidate (version bumped, tag pending). Not production-ready and no security or release sign-off.**
+Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.5.0-beta.1` is published as a prerelease tag (binaries, SBOMs, provenance attestations, multi-arch container images). Not production-ready and no security or release sign-off.**
 
-ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions are evaluated by a single compiled Cedar policy set at startup: a built-in starter pack (protocol handshake/list and `gateway.health` only) merged with configured Cedar policy and validated `[[rule]]` entries. Store-backed policy bodies can veto (forbid) but cannot grant. `tools/list` is filtered per principal. The gateway verifies signed Biscuit tokens when a root public key is configured, enforces taint/egress rules and four-eyes approvals bound to `args_hash`, injects resolved credentials at the transport edge while scrubbing canary markers from agent-visible output, and appends sealed hash-chained audit entries on covered request paths before returning (fail-closed if the audit append fails).
+ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions are evaluated by a single compiled Cedar policy set at startup: a built-in starter pack (protocol handshake/list only: `initialize`, `ping`, `tools/list`) merged with configured Cedar policy and validated `[[rule]]` entries. Store-backed policy bodies can veto (forbid) but cannot grant. `tools/list` is filtered per principal. The gateway verifies signed Biscuit tokens when a root public key is configured, enforces taint/egress rules and four-eyes approvals bound to `args_hash`, injects resolved credentials at the transport edge while scrubbing canary markers from agent-visible output, and appends sealed hash-chained audit entries on covered request paths before returning (fail-closed if the audit append fails).
 
 Tokens are issued offline via `scopegatectl token issue`; the private root key stays client-side and the gateway is configured with the root **public** key only. The default audit chain is unkeyed SHA-256 (tamper-evidence only). Optional `audit_algorithm = "hmac-sha256"` with an `audit_key` stores per-entry HMAC signatures; the key is supplied to the gateway at runtime and is not persisted in the store.
 
@@ -75,7 +75,7 @@ docker compose -f docker/compose.yml up --build
 docker compose -f docker/compose.yml down
 ```
 
-Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (which permits only `initialize`, `ping`, `tools/list`, and `tools/call gateway.health`), no upstream tool is permitted until an operator configures explicit rules. The gateway host ports are bound to `127.0.0.1` only; put a TLS reverse proxy in front for remote access (ADR-014). Postgres + Redis run only under the experimental, unvalidated `--profile s2`. The compose default audit hash algorithm is `sha256`. The dashboard image is a static preview: its `/v1/*` calls need an `Authorization: Bearer` header, so use an auth-injecting reverse proxy (admin tokens are deliberately not baked into the dashboard image).
+Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (`initialize`, `ping`, `tools/list`), no upstream tool is permitted until an operator configures explicit rules. The gateway host ports are bound to `127.0.0.1` only; put a TLS reverse proxy in front for remote access (ADR-014). Postgres + Redis run only under the experimental, unvalidated `--profile s2`. The compose default audit hash algorithm is `sha256`. The dashboard image is a static preview: its `/v1/*` calls need an `Authorization: Bearer` header, so use an auth-injecting reverse proxy (admin tokens are deliberately not baked into the dashboard image).
 
 ## What's in the box
 
@@ -138,12 +138,13 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 - Secret scrubbing covers resolved canary values and known secret marker patterns, not arbitrary encoded or semantic exfiltration.
 - Audit append-before-return and keyed verification are proven on covered MCP and mutating admin API paths, not every lifecycle/background path.
 - `scopegate.toml.example` contains permissive local demo rules; do not use it as a secure default. `docker/scopegate.toml` keeps only the starter safe surface and a no-op rule.
-- Release workflow hardening (four-target native binaries, CycloneDX SBOMs, keyless Sigstore signing, GitHub provenance attestations, multi-arch GHCR images, compatibility CI) is implemented in the beta path, but the `v0.5.0-beta.1` tag, final workflow validation, and published signed artifacts remain pending.
+- Release workflow hardening (four-target native binaries, CycloneDX SBOMs, keyless Sigstore signing, GitHub provenance attestations, multi-arch GHCR images, compatibility CI) is implemented in the beta path; `v0.5.0-beta.1` is published as a prerelease with signed checksums, SBOMs, provenance attestations, and multi-arch container images — still not production-ready or security-signed-off.
 
 ## Documentation
 
 - [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — quickstart (local + Docker; first release build takes several minutes)
 - [`docs/RELEASE.md`](docs/RELEASE.md) — current pre-beta state, release workflow/verification, historical `v0.2.0` notes, and release/tag path
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — contributor-oriented architecture guide (request flow, tokens, Cedar, dispatch, broker, audit, approvals, storage)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor lanes, gates, and PR rules
 - [`SECURITY.md`](SECURITY.md) — security policy, reporting, and current gaps
 - [`bench/README.md`](bench/README.md) / [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md) — attack bench usage and coverage
@@ -151,6 +152,45 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 - [`crates/cli/README.md`](crates/cli/README.md) — `scopegatectl` CLI/TUI usage
 - [`sdk/python/README.md`](sdk/python/README.md) — Python SDK
 - [`sdk/ts/README.md`](sdk/ts/README.md) — TypeScript SDK
+
+## Contributing to ScopeGate
+
+ScopeGate welcomes contributors, including first-time open-source contributors and WOCS 2026 participants. The project is pre-beta/beta preview; keep contributions factual, scoped, tested, and fail-closed in intent.
+
+### Contributor journey
+
+`Discover → Read → Choose issue → Claim → Implement → Test → Open PR → Automated review → Human review → Merge`
+
+1. **Discover** — Browse open issues labeled `good first issue` or `help wanted`, or WOCS starter issues tagged `wocs` + `level 1/2/3`.
+2. **Read** — `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `docs/ARCHITECTURE.md`.
+3. **Choose issue** — Pick an issue, check no one is assigned and no open PR exists for it.
+4. **Claim** — Comment with your planned approach and wait for a maintainer to assign you before starting. Work on one or two issues at a time.
+5. **Implement** — Fork, create a branch (`<type>/<issue-number>-<short-desc>`), make small focused commits with conventional messages.
+6. **Test** — Run the relevant local gates and include actual command output/CI evidence.
+7. **Open PR** — Use the PR template, link the issue (`Closes #N`), describe testing/docs/security impact.
+8. **Automated review** — CodeRabbit and CI checks run automatically.
+9. **Human review** — A maintainer reviews; security-sensitive changes need explicit human review. Automated approval is never sufficient.
+10. **Merge** — Maintainers apply `wocs` + exactly one `level 1/2/3` before merge for WOCS-scored PRs.
+
+### Entry points
+
+- Rust gateway/core: `crates/gateway/`, `crates/core/`
+- Credential broker / storage / MCP: `crates/broker/`, `crates/store/`, `crates/mcp-pool/`
+- CLI/TUI: `crates/cli/`
+- Dashboard: `dashboard/`
+- SDKs: `sdk/python/`, `sdk/ts/`
+- Testing: `bench/`, `fuzz/`, `e2e/`
+- Docs: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/`
+
+### Getting help
+
+- Comment on the relevant issue or PR (keep discussion public).
+- Code Social Discord: https://discord.gg/MSTNyRSPYW
+- Security: report privately via GitHub Security Advisories (see `SECURITY.md`). Never post exploit details publicly.
+
+### Stars
+
+Stars help others discover ScopeGate, but starring is never required to open an issue, fork, or submit a PR. Contributions are judged by the work, tests, review, and maintainership — not star status.
 
 ## License
 
