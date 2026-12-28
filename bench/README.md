@@ -8,7 +8,7 @@ Pytest-based attack benchmark harness for ScopeGate. Maps attack classes to name
 - **xfail**: gateway-dependent capability not currently enforced/provable, or live integration case when endpoint not configured/reachable; documented reason in test output and captured explicitly in reports/artifacts, does not fail CI by default.
 - **skip**: reserved for environment gating (not used for core coverage).
 - **enforce mode**: stronger assertions require modeled attacks/denials to hold as blocked evidence; live policy checks must observe denial when reachable.
-- **Baseline expectation (no live gateway configured):** `38 passed, 9 xfailed` — 9 live-integration/env-gated cases xfailed with explicit reasons. With a configured gateway, wired live E2E cases (injection/taint egress, rug-pull stable-pin, secret redaction, confused-deputy concurrent MCP isolation) can pass when enforcement evidence is observed.
+- **Baseline expectation (no live gateway configured):** `39 passed, 9 xfailed` — 9 live-integration/env-gated cases xfailed with explicit reasons. With a configured gateway, wired live E2E cases (injection/taint egress, rug-pull stable-pin, secret redaction, confused-deputy concurrent MCP isolation) can pass when enforcement evidence is observed.
 - **Live gateway configured (`SCOPEGATE_GATEWAY_URL` reachable):** live integration probe/policy-denial/latency/E2E cases can pass when enforced; cases that cannot be proven on the configured gateway xfail with precise reasons (no fake pass).
 
 ## Layout
@@ -26,6 +26,8 @@ Pytest-based attack benchmark harness for ScopeGate. Maps attack classes to name
 ```bash
 python3 -m pip install -r bench/requirements.txt
 python3 -m pytest bench -q
+# fast deterministic smoke check (no live gateway required):
+python3 -m pytest bench -q -m smoke
 python3 bench/report.py
 ```
 
@@ -105,7 +107,7 @@ Scenario coverage is self-contained in `test_attack_suite.py` and `METHODOLOGY.m
 
 ## Verified defaults and matrix (2026-12-23)
 
-- Unconfigured local run: **38 passed, 9 xfailed** (live-gateway cases explicitly xfailed; not enforce-mode proof).
+- Unconfigured local run: **39 passed, 9 xfailed** (live-gateway cases explicitly xfailed; not enforce-mode proof).
 - Managed live-gateway matrix (`BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix`) starts a fresh local SQLite+stdio gateway per mode on free loopback agent/admin ports:
   - `baseline`: **47 passed, 0 xfailed** — JUnit/JSON/Markdown artifacts under `bench/artifacts/matrix/baseline/`
   - `dryrun`: **45 passed, 2 xfailed** — dry-run policy denials are audit-only and explicitly xfailed under `bench/artifacts/matrix/dryrun/`

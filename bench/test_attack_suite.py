@@ -52,6 +52,18 @@ except Exception:  # pragma: no cover
 # routing/tool-poisoning robustness, and audit hash-chain integrity.
 
 
+@pytest.mark.smoke
+@pytest.mark.scope_escalation
+def test_smoke_denied_tool_call_and_anonymous_fallback(enforce: bool) -> None:
+    """Deterministic smoke test: anonymous/unscoped caller is denied tool execution without a live gateway."""
+    anonymous_parent_scopes: list[str] = []
+    granted = attenuate_scopes(anonymous_parent_scopes, ["files:read", "github:search"])
+    assert granted == []
+    assert not check_scope_authorized(granted, "files:read")
+    assert enforce_scope_check(enforce, granted, "files:read") is True
+    assert safe_route_lookup({}, "files:read") is None
+
+
 @pytest.mark.live
 @pytest.mark.injection_exfil
 def test_injection_exfil_tool_output_to_external_egress(gateway_url: str, bench_mode: str) -> None:
