@@ -669,23 +669,31 @@ async fn mcp_handler(
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let request_id = headers
+        .get(axum::http::header::HeaderName::from_static("x-request-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     // Narrow locking: MCP dispatch uses internal subsystem locks; no global AppState mutex held.
     let resp = mcp::handle_mcp_request_async_with_context(
         &state,
         req,
         mcp::McpHttpContext {
             authorization: auth,
+            request_id: request_id.clone(),
         },
     )
     .await;
     let status = mcp_http_status(&resp);
-    if raw_jsonrpc {
-        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&resp.payload_json) {
-            return (status, Json(payload)).into_response();
+    let mut response = (status, Json(resp)).into_response();
+    if let Some(rid) = &request_id {
+        if let Ok(val) = axum::http::HeaderValue::from_str(rid) {
+            response.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("x-request-id"),
+                val,
+            );
         }
-        return (status, resp.payload_json).into_response();
     }
-    (status, Json(resp)).into_response()
+    response
 }
 
 #[cfg(test)]

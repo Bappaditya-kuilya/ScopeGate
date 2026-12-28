@@ -48,6 +48,9 @@ pub struct McpHttpContext {
     /// Optional Authorization header value from HTTP transport.
     #[serde(default)]
     pub authorization: Option<String>,
+    /// Optional X-Request-Id header value for end-to-end request tracing.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3060,6 +3063,7 @@ mod tests {
             req,
             McpHttpContext {
                 authorization: Some("Bearer test-token".into()),
+                request_id: None,
             },
         )
         .await;

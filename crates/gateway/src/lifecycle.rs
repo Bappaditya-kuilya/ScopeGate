@@ -8,7 +8,9 @@
 use broker::{
     ApprovalQueue, ApprovalStatus, BrokerError, CredentialBroker, InjectedCredential, SecretRef,
 };
-use scopegate_core::audit::{append_entry_with, verify_chain, verify_chain_with, AuditEntry};
+use scopegate_core::audit::{
+    append_staged_with, stage_entry_with, verify_chain, verify_chain_with, AuditEntry,
+};
 use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
 use scopegate_core::policy::{
     evaluate, Action, BudgetHint, CallCountHint, Context, DecisionCache, PolicyDecision,
@@ -61,6 +63,10 @@ pub struct RequestHints {
 
 #[derive(Debug, Clone)]
 pub struct InboundRequest {
+    /// Client-facing request ID, echoed from the `X-Request-Id` header or
+    /// generated as a UUID v4 when absent. Propagated through every lifecycle
+    /// stage and recorded in audit metadata for end-to-end traceability.
+    pub request_id: String,
     pub task_id: String,
     pub principal: String,
     pub action: String,
@@ -88,6 +94,8 @@ pub struct GatewayOutcome {
     pub audit_entries: usize,
     pub injected: Option<InjectedCredential>,
     pub error: Option<GatewayError>,
+    /// Echoed request ID for end-to-end traceability through the gateway.
+    pub request_id: String,
 }
 
 /// Build a deterministic, redacted request args digest for audit metadata.
@@ -161,8 +169,19 @@ pub fn to_store_audit_event(entry: &AuditEntry, preserve_chain: bool) -> StoreAu
 }
 
 /// Fail-closed outcome helper for durable audit persistence failures (append-before-return).
-pub fn audit_persistence_denied(log: &[AuditEntry], detail: impl Into<String>) -> GatewayOutcome {
-    deny(log, Stage::Audit, GatewayError::AuditInvalid, None).with_error_detail(detail)
+pub fn audit_persistence_denied(
+    log: &[AuditEntry],
+    request_id: &str,
+    detail: impl Into<String>,
+) -> GatewayOutcome {
+    deny(
+        log,
+        Stage::Audit,
+        GatewayError::AuditInvalid,
+        None,
+        request_id,
+    )
+    .with_error_detail(detail)
 }
 
 /// Fail-closed outcome helper for store/runtime integration failures outside lifecycle internals.
@@ -170,6 +189,7 @@ pub fn audit_persistence_denied(log: &[AuditEntry], detail: impl Into<String>) -
 pub fn runtime_integration_denied(
     log: &[AuditEntry],
     stage: Stage,
+    request_id: String,
     detail: impl Into<String>,
 ) -> GatewayOutcome {
     deny(
@@ -177,6 +197,7 @@ pub fn runtime_integration_denied(
         stage,
         GatewayError::BudgetOrRateLimited(detail.into()),
         None,
+        &request_id,
     )
 }
 
@@ -203,7 +224,7 @@ fn audit_decision(
 ) -> bool {
     let reason = reason.into();
     let hasher = audit_hasher(config);
-    append_entry_with(
+    let entry = stage_entry_with(
         log,
         hasher.as_ref(),
         req.now,
@@ -213,7 +234,10 @@ fn audit_decision(
         &reason,
         request_args_digest(req),
         stage_result_digest(stage, decision, &reason),
+        vec![("request_id".to_string(), req.request_id.clone())],
     );
+    append_staged_with(log, hasher.as_ref(), entry)
+        .expect("staged entry must link to current tail");
     verify_chain_with(log, hasher.as_ref())
 }
 
@@ -346,7 +370,13 @@ fn dry_run_would_deny(
         format!("would-deny (dry-run): {reason}"),
     );
     if !audit_ok && config.fail_closed {
-        return Some(deny(log, Stage::Audit, GatewayError::AuditInvalid, None));
+        return Some(deny(
+            log,
+            Stage::Audit,
+            GatewayError::AuditInvalid,
+            None,
+            req.request_id.as_str(),
+        ));
     }
     Some(GatewayOutcome {
         allowed: true,
@@ -355,6 +385,7 @@ fn dry_run_would_deny(
         audit_entries: log.len(),
         injected: None,
         error: None,
+        request_id: req.request_id.clone(),
     })
 }
 
@@ -415,7 +446,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             "auth failed: empty principal",
         ) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -425,6 +462,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 Stage::Denied,
                 GatewayError::AuthFailed("empty principal".into()),
                 None,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -453,7 +491,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             format!("token invalid: {:?}", e),
         ) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -463,6 +507,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 Stage::Denied,
                 GatewayError::InvalidToken(format!("{e:?}")),
                 None,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -488,7 +533,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             "token scope missing for action",
         ) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -503,6 +554,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     }
                 )),
                 None,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -516,7 +568,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         format!("auth/token verified rev={}", req.token.revocation_id.0),
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                None,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -530,7 +588,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         }
         if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -540,6 +604,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 Stage::Denied,
                 GatewayError::BudgetOrRateLimited(reason),
                 None,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -566,7 +631,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             }
             if !audit_decision(&mut log, req, config, "budget_rate_limit", "deny", &reason) {
                 return (
-                    deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                    deny(
+                        &log,
+                        Stage::Audit,
+                        GatewayError::AuditInvalid,
+                        None,
+                        req.request_id.as_str(),
+                    ),
                     log,
                 );
             }
@@ -576,6 +647,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     Stage::Denied,
                     GatewayError::BudgetOrRateLimited(reason),
                     None,
+                    req.request_id.as_str(),
                 ),
                 log,
             );
@@ -590,7 +662,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         "budget/rate-limit ok",
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                None,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -640,7 +718,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             policy_forbid_reason(&policy_eval),
         ) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -657,6 +741,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                         .collect(),
                 },
                 None,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -673,7 +758,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         ),
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                None,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -703,19 +794,37 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     format!("{taint_reason} (dry-run would-block)"),
                 ) {
                     return (
-                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        deny(
+                            &log,
+                            Stage::Audit,
+                            GatewayError::AuditInvalid,
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
             } else {
                 if !audit_decision(&mut log, req, config, "taint", "deny", &taint_reason) {
                     return (
-                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        deny(
+                            &log,
+                            Stage::Audit,
+                            GatewayError::AuditInvalid,
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
                 return (
-                    deny(&log, Stage::Denied, GatewayError::TaintBlocked, None),
+                    deny(
+                        &log,
+                        Stage::Denied,
+                        GatewayError::TaintBlocked,
+                        None,
+                        req.request_id.as_str(),
+                    ),
                     log,
                 );
             }
@@ -732,7 +841,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     format!("{taint_reason} (dry-run would-require-approval)"),
                 ) {
                     return (
-                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        deny(
+                            &log,
+                            Stage::Audit,
+                            GatewayError::AuditInvalid,
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
@@ -740,7 +855,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 taint_needs_approval = true;
                 if !audit_decision(&mut log, req, config, "taint", "allow", &taint_reason) {
                     return (
-                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        deny(
+                            &log,
+                            Stage::Audit,
+                            GatewayError::AuditInvalid,
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
@@ -749,7 +870,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         TaintDecision::Allow => {
             if !audit_decision(&mut log, req, config, "taint", "allow", &taint_reason) {
                 return (
-                    deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                    deny(
+                        &log,
+                        Stage::Audit,
+                        GatewayError::AuditInvalid,
+                        None,
+                        req.request_id.as_str(),
+                    ),
                     log,
                 );
             }
@@ -779,12 +906,24 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     format!("approval create failed: {:?}", e),
                 ) {
                     return (
-                        deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                        deny(
+                            &log,
+                            Stage::Audit,
+                            GatewayError::AuditInvalid,
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
                 return (
-                    deny(&log, Stage::Denied, GatewayError::Approval(e), None),
+                    deny(
+                        &log,
+                        Stage::Denied,
+                        GatewayError::Approval(e),
+                        None,
+                        req.request_id.as_str(),
+                    ),
                     log,
                 );
             }
@@ -805,12 +944,24 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                         format!("approval resolve failed: {:?}", e),
                     ) {
                         return (
-                            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                            deny(
+                                &log,
+                                Stage::Audit,
+                                GatewayError::AuditInvalid,
+                                None,
+                                req.request_id.as_str(),
+                            ),
                             log,
                         );
                     }
                     return (
-                        deny(&log, Stage::Denied, GatewayError::Approval(e), None),
+                        deny(
+                            &log,
+                            Stage::Denied,
+                            GatewayError::Approval(e),
+                            None,
+                            req.request_id.as_str(),
+                        ),
                         log,
                     );
                 }
@@ -831,12 +982,24 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 format!("approval not granted/timeout id={approval_id} status={status:?}"),
             ) {
                 return (
-                    deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                    deny(
+                        &log,
+                        Stage::Audit,
+                        GatewayError::AuditInvalid,
+                        None,
+                        req.request_id.as_str(),
+                    ),
                     log,
                 );
             }
             return (
-                deny(&log, Stage::Denied, GatewayError::ApprovalDenied, None),
+                deny(
+                    &log,
+                    Stage::Denied,
+                    GatewayError::ApprovalDenied,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -849,7 +1012,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             format!("approval granted id={approval_id}"),
         ) {
             return (
-                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                deny(
+                    &log,
+                    Stage::Audit,
+                    GatewayError::AuditInvalid,
+                    None,
+                    req.request_id.as_str(),
+                ),
                 log,
             );
         }
@@ -862,7 +1031,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         "approval not required",
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                None,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -891,12 +1066,24 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                             format!("broker inject failed: {:?}", e),
                         ) {
                             return (
-                                deny(&log, Stage::Audit, GatewayError::AuditInvalid, None),
+                                deny(
+                                    &log,
+                                    Stage::Audit,
+                                    GatewayError::AuditInvalid,
+                                    None,
+                                    req.request_id.as_str(),
+                                ),
                                 log,
                             );
                         }
                         return (
-                            deny(&log, Stage::Denied, GatewayError::Broker(e), None),
+                            deny(
+                                &log,
+                                Stage::Denied,
+                                GatewayError::Broker(e),
+                                None,
+                                req.request_id.as_str(),
+                            ),
                             log,
                         );
                     }
@@ -919,7 +1106,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         broker_audit_detail,
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, injected),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                injected,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -934,6 +1127,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                     Stage::Audit,
                     GatewayError::AuditInvalid,
                     injected.clone(),
+                    req.request_id.as_str(),
                 ),
                 log,
             );
@@ -944,6 +1138,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
                 Stage::Denied,
                 GatewayError::AuthFailed("upstream failed".into()),
                 injected,
+                req.request_id.as_str(),
             ),
             log,
         );
@@ -957,7 +1152,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
         "upstream placeholder ok",
     ) {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, injected),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                injected,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -967,7 +1168,13 @@ pub fn handle_request_with_hooks_and_log_and_policy(
     let audit_verified = verify_chain_with(&log, hasher.as_ref());
     if !audit_verified && config.fail_closed {
         return (
-            deny(&log, Stage::Audit, GatewayError::AuditInvalid, injected),
+            deny(
+                &log,
+                Stage::Audit,
+                GatewayError::AuditInvalid,
+                injected,
+                req.request_id.as_str(),
+            ),
             log,
         );
     }
@@ -979,6 +1186,7 @@ pub fn handle_request_with_hooks_and_log_and_policy(
             audit_entries: log.len(),
             injected,
             error: None,
+            request_id: req.request_id.clone(),
         },
         log,
     )
@@ -1052,6 +1260,7 @@ fn deny(
     stage: Stage,
     error: GatewayError,
     injected: Option<InjectedCredential>,
+    request_id: &str,
 ) -> GatewayOutcome {
     GatewayOutcome {
         allowed: false,
@@ -1060,6 +1269,7 @@ fn deny(
         audit_entries: log.len(),
         injected,
         error: Some(error),
+        request_id: request_id.to_string(),
     }
 }
 
@@ -1088,6 +1298,7 @@ mod tests {
             approval_deadline: Some(10),
             approval_resolution: Some(ApprovalStatus::Approved),
             hints: RequestHints::default(),
+            request_id: "test-req-1".into(),
         }
     }
 
@@ -1288,7 +1499,7 @@ mod tests {
         let mut approvals = ApprovalQueue::new();
         let (_, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
         assert!(verify_log(&log));
-        let out = audit_persistence_denied(&log, "store append failed");
+        let out = audit_persistence_denied(&log, req.request_id.as_str(), "store append failed");
         assert!(!out.allowed);
         assert_eq!(out.stage, Stage::Audit);
         assert_eq!(out.audit_entries, log.len());
@@ -1302,7 +1513,12 @@ mod tests {
         let config = GatewayConfig::default().with_rules(permit_rules());
         let mut approvals = ApprovalQueue::new();
         let (_, log) = handle_request_with_hooks_and_log(&req, &config, &mut approvals, None);
-        let out = runtime_integration_denied(&log, Stage::Approval, "approval store unavailable");
+        let out = runtime_integration_denied(
+            &log,
+            Stage::Approval,
+            req.request_id.to_string(),
+            "approval store unavailable",
+        );
         assert!(!out.allowed);
         assert_eq!(out.stage, Stage::Approval);
         assert!(out.audit_verified);

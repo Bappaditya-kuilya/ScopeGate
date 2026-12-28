@@ -1773,6 +1773,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
                 return (
                     audit_persistence_denied(
                         &audit_log,
+                        req.request_id.as_str(),
                         "audit persistence required but store unavailable",
                     ),
                     audit_log,
@@ -1790,7 +1791,10 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
                     message: format!("audit persistence failed: {e}"),
                     task_id: Some(req.task_id.clone()),
                 });
-                return (audit_persistence_denied(&audit_log, e), audit_log);
+                return (
+                    audit_persistence_denied(&audit_log, req.request_id.as_str(), e),
+                    audit_log,
+                );
             }
         }
         if self.rate_limit_snapshot_dirty.load(Ordering::Relaxed) {
@@ -1810,6 +1814,7 @@ permit(principal, action, resource) when { action == Action::"tools/list" };
                     runtime_integration_denied(
                         &audit_log,
                         Stage::BudgetRateLimit,
+                        req.request_id.to_string(),
                         format!("rate limit snapshot persistence failed (fail-closed): {e}"),
                     ),
                     audit_log,
@@ -1853,6 +1858,7 @@ mod tests {
             approval_deadline: Some(10),
             approval_resolution: Some(ApprovalStatus::Approved),
             hints: RequestHints::default(),
+            request_id: "test-req-1".into(),
         }
     }
 
