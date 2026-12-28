@@ -684,7 +684,15 @@ async fn mcp_handler(
     )
     .await;
     let status = mcp_http_status(&resp);
-    let mut response = (status, Json(resp)).into_response();
+    let mut response = if raw_jsonrpc {
+        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&resp.payload_json) {
+            (status, Json(payload)).into_response()
+        } else {
+            (status, resp.payload_json).into_response()
+        }
+    } else {
+        (status, Json(resp)).into_response()
+    };
     if let Some(rid) = &request_id {
         if let Ok(val) = axum::http::HeaderValue::from_str(rid) {
             response.headers_mut().insert(
