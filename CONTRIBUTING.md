@@ -164,7 +164,13 @@ cd ..
 /claim   (or /assign, /assign me)
 ```
 
-The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`. Starring ScopeGate is optional — never required to claim — non-starrers may see a one-line optional star reminder.
+The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`.
+
+**Star requirement by difficulty:**
+- `level 1` (beginner/docs/typos): open to all — no star required.
+- `level 2` or `level 3` (intermediate/complex): you must **star ScopeGate first**, then comment `/claim`. The bot checks your star status before assigning. If you haven't starred yet, it will tell you to star and try again.
+
+Starring is never required for level 1 — it only gates level 2/3 claims so those issues go to contributors who have signaled genuine interest in the project.
 
 **Manual path (equivalent):**
 
