@@ -164,7 +164,7 @@ cd ..
 /claim   (or /assign, /assign me)
 ```
 
-The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`.
+The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. The command must be at the start of its own line in your comment — anywhere, e.g. after your planned approach — but not inside a fenced code block. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`.
 
 **Star requirement by difficulty:**
 - `level 1` (beginner/docs/typos): open to all — no star required.

@@ -4,6 +4,8 @@ name: Issue claims
 #   /claim            /assign        /assign me   -> claim the issue (max 5 open assigned issues per participant)
 #   /release          /unclaim                      -> release your own claim
 #   /unassign @user   /unassign                     -> maintainer-only (admin/maintain), removes assignee
+# A command counts only at the start of its own line, anywhere in the comment
+# (not just the first line); first matching line wins, fenced code is ignored.
 # Star check is a soft reminder only: claiming always works; non-starrers get a one-line star nudge.
 # No checkout, no contributor code runs. Static-script only via github-script.
 
@@ -39,8 +41,19 @@ jobs:
             if (!comment || !issue || issue.pull_request) return;
             const sender = comment.user;
             if (!sender || sender.type === 'Bot' || sender.login.endsWith('[bot]')) return;
-            const firstLine = (comment.body || '').trim().split('\n')[0].trim();
-            const m = firstLine.match(/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/);
+            // Command must appear at the start of its own line, anywhere in the
+            // comment (e.g. after a planned-approach paragraph). First such line
+            // wins; lines inside fenced code blocks are ignored so quoting an
+            // example command does not trigger it.
+            let cmdLine = null;
+            let inFence = false;
+            for (const rawLine of (comment.body || '').split('\n')) {
+              const line = rawLine.trim();
+              if (line.startsWith('```')) { inFence = !inFence; continue; }
+              if (inFence) continue;
+              if (/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/.test(line)) { cmdLine = line; break; }
+            }
+            const m = cmdLine ? cmdLine.match(/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/) : null;
             if (!m) return;
             const cmd = m[1];
             const arg = m[2] ? m[2].replace(/^@/, '') : null;
