@@ -158,9 +158,15 @@ cd ..
 
 ### Issue claiming
 
-Fast path: comment `/claim` (also `/assign` or `/assign me`) on the issue — the claim bot assigns you if the issue is open and unassigned, and adds the `status:assigned` label. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`. Starring is never required to claim — the bot may show non-starrers a one-line optional star reminder.
+**Fastest path — type `/claim` on the issue:**
 
-Manual path (equivalent):
+```
+/claim   (or /assign, /assign me)
+```
+
+The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`. Starring ScopeGate is optional — never required to claim — non-starrers may see a one-line optional star reminder.
+
+**Manual path (equivalent):**
 
 1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
 2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
