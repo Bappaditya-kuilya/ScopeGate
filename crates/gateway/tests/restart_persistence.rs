@@ -69,6 +69,7 @@ fn base_req(task_id: &str, rev_id: &str) -> InboundRequest {
         approval_deadline: Some(10),
         approval_resolution: Some(broker::ApprovalStatus::Approved),
         hints: RequestHints::default(),
+        request_id: "test-req-1".into(),
     }
 }
 

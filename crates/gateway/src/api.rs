@@ -20,6 +20,7 @@ use store::{
     AuditEvent, AuditQuery, PolicyRecord, RevocationQuery, RevocationRecord, StoreError, TaskQuery,
     TaskRecord,
 };
+use uuid::Uuid;
 
 /// Route table.
 pub mod routes {
@@ -461,6 +462,7 @@ fn to_inbound(req: &TaskCreateRequest) -> Result<InboundRequest, String> {
         _ => None,
     });
     Ok(InboundRequest {
+        request_id: Uuid::new_v4().to_string(),
         task_id: req.task_id.clone(),
         principal: req.principal.clone(),
         action: req.action.clone(),
@@ -593,6 +595,7 @@ pub async fn handle_v1_tasks(
             out = crate::lifecycle::runtime_integration_denied(
                 &[],
                 crate::lifecycle::Stage::BudgetRateLimit,
+                inbound.request_id.clone(),
                 format!("rate limit snapshot persistence failed (fail-closed): {e}"),
             );
         }
@@ -602,6 +605,7 @@ pub async fn handle_v1_tasks(
             out = crate::lifecycle::runtime_integration_denied(
                 &[],
                 crate::lifecycle::Stage::BudgetRateLimit,
+                inbound.request_id.clone(),
                 format!("rate limit snapshot persistence failed (fail-closed): {e}"),
             );
         }

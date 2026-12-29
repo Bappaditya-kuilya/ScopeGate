@@ -4,6 +4,8 @@ name: Issue claims
 #   /claim            /assign        /assign me   -> claim the issue (max 5 open assigned issues per participant)
 #   /release          /unclaim                      -> release your own claim
 #   /unassign @user   /unassign                     -> maintainer-only (admin/maintain), removes assignee
+# A command counts only at the start of its own line, anywhere in the comment
+# (not just the first line); first matching line wins, fenced code is ignored.
 # Star check is a soft reminder only: claiming always works; non-starrers get a one-line star nudge.
 # No checkout, no contributor code runs. Static-script only via github-script.
 
@@ -39,8 +41,19 @@ jobs:
             if (!comment || !issue || issue.pull_request) return;
             const sender = comment.user;
             if (!sender || sender.type === 'Bot' || sender.login.endsWith('[bot]')) return;
-            const firstLine = (comment.body || '').trim().split('\n')[0].trim();
-            const m = firstLine.match(/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/);
+            // Command must appear at the start of its own line, anywhere in the
+            // comment (e.g. after a planned-approach paragraph). First such line
+            // wins; lines inside fenced code blocks are ignored so quoting an
+            // example command does not trigger it.
+            let cmdLine = null;
+            let inFence = false;
+            for (const rawLine of (comment.body || '').split('\n')) {
+              const line = rawLine.trim();
+              if (line.startsWith('```')) { inFence = !inFence; continue; }
+              if (inFence) continue;
+              if (/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/.test(line)) { cmdLine = line; break; }
+            }
+            const m = cmdLine ? cmdLine.match(/^\/(claim|assign|release|unclaim|unassign)\b(?:\s+(me|@?[\w-]+))?/) : null;
             if (!m) return;
             const cmd = m[1];
             const arg = m[2] ? m[2].replace(/^@/, '') : null;
@@ -74,15 +87,36 @@ jobs:
                 await commentOnIssue(`@${sender.login} — you already have ${MAX_CLAIMS} open claimed issues (the maximum). Finish or \`/release\` one before claiming another.`);
                 return;
               }
-              // Soft star check: informational only, never blocks the claim.
+              // Star requirement: level 2 and level 3 issues need a star before claiming.
+              // Level 1 remains open to all (soft reminder only).
+              const issueLabels = (fresh.labels || []).map(l => l.name);
+              const needsStar = issueLabels.includes('level 2') || issueLabels.includes('level 3');
               let starred = false;
-              try {
-                for (let page = 1; page <= 20 && !starred; page++) {
-                  const stars = await github.rest.activity.listStargazersForRepo({owner, repo, per_page: 100, page});
-                  starred = stars.data.some(s => s.login === sender.login);
-                  if (stars.data.length < 100) break;
+              if (needsStar) {
+                try {
+                  // GraphQL, not REST listStargazers: the job-scoped GITHUB_TOKEN
+                  // gets 403 on the REST activity endpoint ("Resource not
+                  // accessible by integration"), which failed every level 2/3
+                  // claim. Public-repo GraphQL reads need only metadata access.
+                  const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
+                  let cursor = null;
+                  for (let page = 0; page < 50 && !starred; page++) {
+                    const res = await github.graphql(starQuery, {owner, name: repo, cursor});
+                    const sg = res.repository.stargazers;
+                    starred = sg.nodes.some(n => n.login.toLowerCase() === sender.login.toLowerCase());
+                    if (!sg.pageInfo.hasNextPage) break;
+                    cursor = sg.pageInfo.endCursor;
+                  }
+                } catch (e) {
+                  console.log(`star check failed: ${e.status || ''} ${e.message}`);
+                  await commentOnIssue(`@${sender.login} — I couldn't verify your star status (error ${e.status || 'unknown'}; maintainers can assign manually if you have starred). Please star ScopeGate, then comment \`/claim\` again.`);
+                  return;
                 }
-              } catch (e) { /* reminder check is best-effort */ }
+                if (!starred) {
+                  await commentOnIssue(`@${sender.login} — This is a \`level 2\` or \`level 3\` issue. Please star ScopeGate first, then comment \`/claim\` again to be assigned.`);
+                  return;
+                }
+              }
               await github.rest.issues.addAssignees({owner, repo, issue_number: issueNumber, assignees: [sender.login]});
               await github.rest.issues.addLabels({owner, repo, issue_number: issueNumber, labels: ['status:assigned']});
               let body = `@${sender.login} — issue claimed! You are assigned. Please open a PR within 7 days, or comment here with an update. Use \`/release\` if you can no longer work on it.`;

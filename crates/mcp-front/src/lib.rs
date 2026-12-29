@@ -4096,6 +4096,7 @@ mod tests {
         };
         let ctx = gateway::mcp::McpHttpContext {
             authorization: Some("Bearer secret".into()),
+            request_id: None,
         };
         let (raw, transport) = gateway_bridge_input(&req, Some(&ctx));
         assert!(raw.contains("\"ping\""));
@@ -4126,6 +4127,7 @@ mod tests {
         assert!(!no_ctx.ok);
         let ctx = gateway::mcp::McpHttpContext {
             authorization: Some("Bearer ok".into()),
+            request_id: None,
         };
         let ok = handle_gateway_mcp_with_front_context(&front, req, Some(&ctx));
         assert!(ok.ok, "{}", ok.payload_json);
