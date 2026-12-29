@@ -15,6 +15,7 @@ behavior against the running gateway. See README.md and SECURITY.md.
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
 import time
@@ -310,6 +311,11 @@ class ScopeGateClient:
                     body = raw.decode("utf-8", errors="replace") if raw else None
                 raise ScopeGateHTTPError(e.code, e.reason, body=body, url=url) from None
             except urllib.error.URLError as e:
+                raise ScopeGateError(f"Request failed for {url}: {e}") from e
+            except (OSError, http.client.HTTPException) as e:
+                # Opening the response is not the only thing that can fail: a read can raise a
+                # reset, a timeout or a truncated body on its own, and a safe read should retry
+                # those as well.
                 raise ScopeGateError(f"Request failed for {url}: {e}") from e
 
         # Retry only safe reads, exactly as the TypeScript SDK does: a mutating request
