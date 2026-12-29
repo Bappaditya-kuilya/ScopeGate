@@ -14,6 +14,8 @@ Describe what this PR changes and why.
 
 Link to the issue this resolves (e.g. `Closes #123`). Every PR should reference an issue.
 
+- [ ] I claimed the linked issue (starred the repository, then `/claim` or `/assign`) and posted my understanding of the problem and planned approach on the issue before starting work.
+
 ## Implementation summary
 
 A concise summary of the changes, per file where helpful.
