@@ -1,0 +1,127 @@
+name: Claim gate
+
+# Pre-merge gate for contributor pull requests. A non-maintainer PR passes only
+# when the author has followed the verified claim flow for the linked issue:
+# starred this repository, claimed the issue (/claim or /assign), and the issue
+# is assigned to them. Failing PRs get one explanatory comment (updated in
+# place) and a failed check, so branch protection blocks the merge.
+# Maintainers and bots are exempt.
+
+on:
+  # zizmor: ignore[dangerous-triggers] -- safe: no checkout of PR code; the
+  # script reads the event payload and public API state (assignees, stargazers)
+  # and posts one comment. No untrusted code executes.
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claim-gate-${{ github.event.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: claim gate
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: read
+    steps:
+      - name: Verify claim flow for PR author
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MARKER = '<!-- claim-gate:v1 -->';
+            const pr = context.payload.pull_request;
+            if (!pr) return;
+            const {owner, repo} = context.repo;
+            const author = pr.user;
+            const prNumber = pr.number;
+
+            const upsertGateComment = async (body) => {
+              const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: prNumber});
+              const existing = comments.find(c => c.user && c.user.login === 'github-actions[bot]' && (c.body || '').includes(MARKER));
+              if (existing) {
+                await github.rest.issues.updateComment({owner, repo, comment_id: existing.id, body});
+              } else {
+                await github.rest.issues.createComment({owner, repo, issue_number: prNumber, body});
+              }
+            };
+            const fail = async (message) => {
+              await upsertGateComment(`${MARKER}\n${message}`);
+              core.setFailed(message);
+            };
+            const pass = async () => {
+              const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: prNumber});
+              const existing = comments.find(c => c.user && c.user.login === 'github-actions[bot]' && (c.body || '').includes(MARKER));
+              if (existing && !existing.body.includes('claim verified')) {
+                await github.rest.issues.updateComment({owner, repo, comment_id: existing.id, body: `${MARKER}\n@${author.login} — claim verified. Thank you.`});
+              }
+            };
+
+            // Bots are exempt.
+            if (!author || author.type === 'Bot' || author.login.endsWith('[bot]')) return;
+
+            // Maintainers (owner, admin, maintain) are exempt.
+            let isMaintainer = author.login === owner;
+            if (!isMaintainer) {
+              try {
+                const perm = await github.rest.repos.getCollaboratorPermissionLevel({owner, repo, username: author.login});
+                isMaintainer = ['admin', 'maintain'].includes(perm.data.permission);
+              } catch (e) { isMaintainer = false; }
+            }
+            if (isMaintainer) { await pass(); return; }
+
+            // Resolve the linked issue: explicit Closes/Fixes/Resolves, else
+            // first #N in the body, else an issue number in the branch name.
+            const bodyText = pr.body || '';
+            const closeMatch = bodyText.match(/\b(?:closes|close|fixes|fix|resolves|resolve)\s+#(\d+)/i);
+            const anyMatch = bodyText.match(/#(\d+)/);
+            const branchMatch = (pr.head && pr.head.ref || '').match(/(?:^|\/)(\d+)(?:-|\.|$)/);
+            const issueNumber = closeMatch ? Number(closeMatch[1]) : anyMatch ? Number(anyMatch[1]) : branchMatch ? Number(branchMatch[1]) : null;
+            let linked = null;
+            if (issueNumber) {
+              try {
+                const got = (await github.rest.issues.get({owner, repo, issue_number: issueNumber})).data;
+                if (!got.pull_request) linked = got;
+              } catch (e) { linked = null; }
+            }
+            if (!linked) {
+              await fail(`@${author.login} — this pull request does not reference an issue. Link the issue it resolves with \`Closes #N\`, star this repository, claim that issue with \`/claim\`, and post your understanding of the problem and planned approach there before requesting review.`);
+              return;
+            }
+
+            // The author must be assigned to the linked issue.
+            const assignedLogins = (linked.assignees || []).map(a => a.login.toLowerCase());
+            if (!assignedLogins.includes(author.login.toLowerCase())) {
+              await fail(`@${author.login} — you are not assigned to #${linked.number}. Follow the claim flow: star this repository, comment \`/claim\` or \`/assign\` on #${linked.number}, and post your understanding of the problem and planned approach there before requesting review. This check must pass before the pull request can be merged.`);
+              return;
+            }
+
+            // The author must have starred this repository (GraphQL: the REST
+            // stargazers endpoint returns 403 for the job-scoped token).
+            let starred = false;
+            try {
+              const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
+              let cursor = null;
+              for (let page = 0; page < 50 && !starred; page++) {
+                const res = await github.graphql(starQuery, {owner, name: repo, cursor});
+                const sg = res.repository.stargazers;
+                starred = sg.nodes.some(n => n.login.toLowerCase() === author.login.toLowerCase());
+                if (!sg.pageInfo.hasNextPage) break;
+                cursor = sg.pageInfo.endCursor;
+              }
+            } catch (e) {
+              console.log(`star check failed: ${e.status || ''} ${e.message}`);
+              await fail(`@${author.login} — star status could not be verified (error ${e.status || 'unknown'}), so this check cannot pass yet. If you have starred this repository, a maintainer can verify and merge manually.`);
+              return;
+            }
+            if (!starred) {
+              await fail(`@${author.login} — you have not starred this repository. Star the repository first, then claim #${linked.number} with \`/claim\` and post your understanding of the problem and planned approach there. This check must pass before the pull request can be merged.`);
+              return;
+            }
+
+            await pass();

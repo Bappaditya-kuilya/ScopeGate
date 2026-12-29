@@ -163,7 +163,7 @@ cd ..
 1. **Star** this repository.
 2. **Claim** by commenting `/claim` (or `/assign`, `/assign me`) at the start of its own line in a comment on the issue — anywhere in the comment, but not inside a fenced code block. The bot verifies your star, then assigns you instantly if the issue is open and unassigned, adds `status:assigned`, and posts a confirmation. You may hold at most **5 open claimed issues** at once.
 3. **Approach**: before starting work, post a comment on the issue describing the problem in your own words and your planned approach.
-4. Open the pull request referencing the issue with `Closes #N`.
+4. Open the pull request referencing the issue with `Closes #N`. Non-maintainer pull requests must pass the claim gate before merge: the bot verifies that the linked issue is assigned to the PR author and that the author has starred the repository. If either check fails, the PR gets one explanatory comment and the merge is blocked until it passes (maintainers and bots are exempt).
 
 Use `/release` to give your claim back; maintainers can use `/unassign @user`. Claims with no activity are checked in at 7 days and released back to the pool at 10 days.
 
