@@ -2,7 +2,7 @@ name: Probe star check methods
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened]
+    types: [opened, synchronize]
 permissions:
   contents: read
 jobs:
@@ -24,3 +24,9 @@ jobs:
             catch (e) { show('UNAUTH user-starred-check Sohail', 'FAIL ' + e.message); }
             try { const r = await github.rest.activity.checkRepoIsStarredByUser({owner, repo, username: user}); show('REST token check-starred vimal', 'OK status=' + r.status); }
             catch (e) { show('REST token check-starred vimal', 'FAIL status=' + (e.status||'?') + ' (404 expected if not starred) msg=' + String(e.message||e).split('\n')[0]); }
+            try { const r = await github.graphql('query($u:String!,$c:String){user(login:$u){starredRepositories(first:100,after:$c){nodes{nameWithOwner} pageInfo{hasNextPage endCursor}}}}', {u:user, c:null}); show('GQL user starredRepositories vimal', 'OK nodes=' + r.user.starredRepositories.nodes.length + ' has=' + r.user.starredRepositories.nodes.some(n=>n.nameWithOwner.toLowerCase()==='bappaditya-kuilya/scopegate')); }
+            catch (e) { show('GQL user starredRepositories vimal', 'FAIL msg=' + String(e.message||e).split('\n').slice(0,3).join(' | ')); }
+            try { const r = await github.rest.activity.listReposStarredByUser({username:user, per_page:100}); show('REST token listReposStarredByUser vimal', 'OK count=' + r.data.length); }
+            catch (e) { show('REST token listReposStarredByUser vimal', 'FAIL status=' + (e.status||'?') + ' msg=' + String(e.message||e).split('\n')[0]); }
+            try { const r = await github.request('GET /users/{username}/starred/{owner}/{repo}', {username:user, owner, repo}); show('REST token check user-starred vimal', 'OK status=' + r.status); }
+            catch (e) { show('REST token check user-starred vimal', 'FAIL status=' + (e.status||'?') + ' msg=' + String(e.message||e).split('\n')[0]); }
