@@ -71,6 +71,44 @@ Upstream forwarding is stdio; circuit breaker/retry/timeout/concurrency policies
 - Default algorithm: unkeyed SHA-256 hash-chaining (tamper-evidence only). Optional `audit_algorithm = "hmac-sha256"` with runtime `audit_key` (never persisted in store).
 - On covered MCP and mutating admin API paths, audit append failures fail closed before success is returned. Not proven for every lifecycle/background path.
 
+### Example: verify a keyed audit chain locally
+
+Configure `audit_algorithm = "hmac-sha256"` in config and pass the runtime `GATEWAY_AUDIT_KEY` (hex or base64) via environment variable so the key is never written to disk:
+
+```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export GATEWAY_AUDIT_KEY="$(openssl rand -hex 32)"
+
+cat > /tmp/scopegate-keyed.toml <<EOF
+[gateway]
+listen_addr = "127.0.0.1:8080"
+admin_listen_addr = "127.0.0.1:8081"
+store_backend = "sqlite_wal"
+database_url = "sqlite:///tmp/scopegate-keyed.db?mode=rwc"
+fail_closed = true
+audit_algorithm = "hmac-sha256"
+EOF
+
+# Terminal 1: start the gateway (print $SCOPEGATE_ADMIN_TOKEN if you need to copy it to Terminal 2)
+SCOPEGATE_CONFIG=/tmp/scopegate-keyed.toml cargo run -p gateway
+```
+
+In a second terminal, export `SCOPEGATE_TOKEN` from Terminal 1, send an MCP request to record an audit event, and verify the keyed chain via `scopegatectl` (against the admin plane):
+
+```bash
+export SCOPEGATE_TOKEN='<paste-admin-token-from-terminal-1>'
+
+# Record an audited MCP denial
+curl -s -X POST http://127.0.0.1:8080/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo.forbidden","arguments":{}}}'
+
+# Verify both HMAC signatures and the store-backed hash chain
+SCOPEGATE_URL=http://127.0.0.1:8081 cargo run -p scopegate-ctl -- audit verify
+# Expected output:
+# ok=true checked_events=1 first_bad_seq=None
+```
+
 ## 7. How approvals work
 
 Four-eyes approvals bound to `args_hash`.
