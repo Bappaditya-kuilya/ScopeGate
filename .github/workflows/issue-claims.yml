@@ -94,13 +94,22 @@ jobs:
               let starred = false;
               if (needsStar) {
                 try {
-                  for (let page = 1; page <= 50 && !starred; page++) {
-                    const stars = await github.rest.activity.listStargazersForRepo({owner, repo, per_page: 100, page});
-                    starred = stars.data.some(s => s.login === sender.login);
-                    if (stars.data.length < 100) break;
+                  // GraphQL, not REST listStargazers: the job-scoped GITHUB_TOKEN
+                  // gets 403 on the REST activity endpoint ("Resource not
+                  // accessible by integration"), which failed every level 2/3
+                  // claim. Public-repo GraphQL reads need only metadata access.
+                  const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
+                  let cursor = null;
+                  for (let page = 0; page < 50 && !starred; page++) {
+                    const res = await github.graphql(starQuery, {owner, name: repo, cursor});
+                    const sg = res.repository.stargazers;
+                    starred = sg.nodes.some(n => n.login.toLowerCase() === sender.login.toLowerCase());
+                    if (!sg.pageInfo.hasNextPage) break;
+                    cursor = sg.pageInfo.endCursor;
                   }
                 } catch (e) {
-                  await commentOnIssue(`@${sender.login} — I couldn't verify your star status. Please star ScopeGate, then comment \`/claim\` again.`);
+                  console.log(`star check failed: ${e.status || ''} ${e.message}`);
+                  await commentOnIssue(`@${sender.login} — I couldn't verify your star status (error ${e.status || 'unknown'}; maintainers can assign manually if you have starred). Please star ScopeGate, then comment \`/claim\` again.`);
                   return;
                 }
                 if (!starred) {
