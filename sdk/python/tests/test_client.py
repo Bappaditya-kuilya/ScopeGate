@@ -1,5 +1,6 @@
 """Behavior tests for the Python SDK client (mocked transport, no live gateway)."""
 
+import http.client
 import io
 import json
 import sys
@@ -145,6 +146,193 @@ class RequestTests(unittest.TestCase):
             client.request("GET", "/v1/audit", params={"q": "a b", "skip": None})
         self.assertIn("q=a+b", fake.requests[0].full_url)
         self.assertNotIn("skip=", fake.requests[0].full_url)
+
+
+class BrokenBodyResponse(FakeResponse):
+    """A response whose body read fails the way a dropped connection does."""
+
+    def __init__(self, error):
+        super().__init__({"ok": True})
+        self.error = error
+
+    def read(self):
+        raise self.error
+
+
+class SequenceOpener:
+    """An opener that answers with a scripted list of outcomes, in order."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _http_error(path: str, status: int, reason: str = "busy") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(f"{BASE}{path}", status, reason, hdrs=None, fp=io.BytesIO(b'{"error":"busy"}'))
+
+
+class RetryTests(unittest.TestCase):
+    """One retry, safe reads only, exactly as the TypeScript SDK does."""
+
+    def _client(self, opener):
+        patcher, _ = patched_opener(opener)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        return patcher, client
+
+    def test_get_retries_once_on_a_network_error(self):
+        opener = SequenceOpener(urllib.error.URLError("connection reset"), FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            self.assertEqual(client.request("GET", "/healthz"), {"ok": True})
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_get_retries_once_on_a_gateway_5xx(self):
+        for status in (502, 503, 504):
+            opener = SequenceOpener(_http_error("/healthz", status), FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True})
+            self.assertEqual(len(opener.requests), 2, status)
+
+    def test_head_retries_once_too(self):
+        opener = SequenceOpener(urllib.error.URLError("reset"), FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            client.request("HEAD", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_post_is_never_replayed_and_keeps_its_status(self):
+        opener = SequenceOpener(_http_error("/v1/tasks", 503))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
+                client.request("POST", "/v1/tasks", json_body={"a": 1})
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(cm.exception.body, {"error": "busy"})
+
+    def test_a_client_error_is_not_retried(self):
+        for status in (400, 401, 404, 500):
+            opener = SequenceOpener(_http_error("/healthz", status))
+            patcher, client = self._client(opener)
+            with patcher:
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    client.request("GET", "/healthz")
+            self.assertEqual(len(opener.requests), 1, status)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_the_second_failure_is_what_the_caller_sees(self):
+        opener = SequenceOpener(_http_error("/healthz", 503), _http_error("/healthz", 502, "still busy"))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
+                client.request("GET", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+        self.assertEqual(cm.exception.status, 502)
+
+    def test_a_transport_failure_while_reading_is_retried(self):
+        for error in (
+            ConnectionResetError("reset"),
+            TimeoutError("timed out"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ):
+            opener = SequenceOpener(BrokenBodyResponse(error), FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
+            self.assertEqual(len(opener.requests), 2, repr(error))
+
+    def test_a_network_error_twice_stays_a_scope_gate_error(self):
+        opener = SequenceOpener(urllib.error.URLError("reset"), urllib.error.URLError("reset"))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateError):
+                client.request("GET", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+
+
+class ToolCallTests(unittest.TestCase):
+    """`tools.call` reads the gateway envelope and forwards the call context."""
+
+    def _call(self, envelope, tool="echo", arguments=None, **kwargs):
+        fake = FakeOpener(response=FakeResponse(envelope))
+        patcher, _ = patched_opener(fake)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        with patcher:
+            result = client.tools.call(tool, arguments, **kwargs)
+        body = json.loads(fake.requests[0].data.decode())
+        params = json.loads(body["payload_json"])["params"]
+        return result, params
+
+    def test_success_reads_the_result_out_of_payload_json(self):
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"text": "hi"}]}}),
+            "fail_closed": False,
+        }
+        result, params = self._call(envelope, "echo", {"q": "x"})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output, {"content": [{"text": "hi"}]})
+        self.assertIsNone(result.error)
+        self.assertEqual(params["name"], "echo")
+        self.assertEqual(params["arguments"], {"q": "x"})
+
+    def test_a_denial_inside_payload_json_becomes_the_error(self):
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "denied by policy"}}
+            ),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "denied by policy")
+        self.assertEqual(result.decision, "error")
+        self.assertIsNone(result.output)
+
+    def test_a_fail_closed_envelope_is_not_ok(self):
+        envelope = {
+            "ok": False,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": "upstream unavailable"}}),
+            "fail_closed": True,
+        }
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "upstream unavailable")
+
+    def test_an_empty_fail_closed_envelope_is_not_ok_either(self):
+        envelope = {"ok": False, "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1}), "fail_closed": True}
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+
+    def test_the_call_context_is_forwarded(self):
+        envelope = {"ok": True, "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), "fail_closed": False}
+        result, params = self._call(
+            envelope, "echo", {}, task_id="task-1", trace_id="trace-1", approval_id="appr-1", metadata={"k": "v"}
+        )
+        self.assertEqual(params["task_id"], "task-1")
+        self.assertEqual(params["trace_id"], "trace-1")
+        self.assertEqual(params["approval_id"], "appr-1")
+        self.assertEqual(params["metadata"], {"k": "v"})
+        self.assertEqual(result.task_id, "task-1")
+
+    def test_an_unsupported_keyword_raises_instead_of_being_dropped(self):
+        fake = FakeOpener(response=FakeResponse({"ok": True, "payload_json": "{}"}))
+        patcher, _ = patched_opener(fake)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        with patcher:
+            with self.assertRaises(ScopeGateError):
+                client.tools.call("echo", {}, timeout_hint=5)
+        self.assertEqual(fake.requests, [])
 
 
 if __name__ == "__main__":
