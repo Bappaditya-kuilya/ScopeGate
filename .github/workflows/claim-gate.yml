@@ -101,22 +101,26 @@ jobs:
               return;
             }
 
-            // The author must have starred this repository (GraphQL: the REST
-            // stargazers endpoint returns 403 for the job-scoped token).
+            // The author must have starred this repository. Check via the
+            // user's starred repositories, not the repo's stargazer list:
+            // both REST and GraphQL stargazer endpoints return 403
+            // "Resource not accessible by integration" for the job-scoped
+            // GITHUB_TOKEN (verified in Actions).
             let starred = false;
             try {
-              const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
+              const starQuery = 'query($user:String!,$cursor:String){user(login:$user){starredRepositories(first:100,after:$cursor){nodes{nameWithOwner} pageInfo{hasNextPage endCursor}}}}';
               let cursor = null;
               for (let page = 0; page < 50 && !starred; page++) {
-                const res = await github.graphql(starQuery, {owner, name: repo, cursor});
-                const sg = res.repository.stargazers;
-                starred = sg.nodes.some(n => n.login.toLowerCase() === author.login.toLowerCase());
-                if (!sg.pageInfo.hasNextPage) break;
-                cursor = sg.pageInfo.endCursor;
+                const res = await github.graphql(starQuery, {user: author.login, cursor});
+                const sr = res.user && res.user.starredRepositories;
+                if (!sr) break;
+                starred = sr.nodes.some(n => n.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+                if (!sr.pageInfo.hasNextPage) break;
+                cursor = sr.pageInfo.endCursor;
               }
             } catch (e) {
               console.log(`star check failed: ${e.status || ''} ${e.message}`);
-              await fail(`@${author.login} — star status could not be verified (error ${e.status || 'unknown'}), so this check cannot pass yet. If you have starred this repository, a maintainer can verify and merge manually.`);
+              await fail(`@${author.login} — star status could not be verified (error: ${String(e.message || e.status || 'unknown').split('\n')[0].slice(0, 120)}), so this check cannot pass yet. If you have starred this repository, a maintainer can verify and merge manually.`);
               return;
             }
             if (!starred) {

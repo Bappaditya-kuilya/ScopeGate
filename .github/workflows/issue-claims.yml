@@ -99,22 +99,24 @@ jobs:
               // before any claim, at every level.
               let starred = false;
               try {
-                // GraphQL, not REST listStargazers: the job-scoped GITHUB_TOKEN
-                // gets 403 on the REST activity endpoint ("Resource not
-                // accessible by integration"). Public-repo GraphQL reads need
-                // only metadata access.
-                const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
+                // Check via the user's starred repositories, not the repo's
+                // stargazer list: both REST and GraphQL stargazer endpoints
+                // return 403 "Resource not accessible by integration" for the
+                // job-scoped GITHUB_TOKEN (verified in Actions). The user-side
+                // starredRepositories connection is readable with this token.
+                const starQuery = 'query($user:String!,$cursor:String){user(login:$user){starredRepositories(first:100,after:$cursor){nodes{nameWithOwner} pageInfo{hasNextPage endCursor}}}}';
                 let cursor = null;
                 for (let page = 0; page < 50 && !starred; page++) {
-                  const res = await github.graphql(starQuery, {owner, name: repo, cursor});
-                  const sg = res.repository.stargazers;
-                  starred = sg.nodes.some(n => n.login.toLowerCase() === sender.login.toLowerCase());
-                  if (!sg.pageInfo.hasNextPage) break;
-                  cursor = sg.pageInfo.endCursor;
+                  const res = await github.graphql(starQuery, {user: sender.login, cursor});
+                  const sr = res.user && res.user.starredRepositories;
+                  if (!sr) break;
+                  starred = sr.nodes.some(n => n.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+                  if (!sr.pageInfo.hasNextPage) break;
+                  cursor = sr.pageInfo.endCursor;
                 }
               } catch (e) {
                 console.log(`star check failed: ${e.status || ''} ${e.message}`);
-                await commentOnIssue(`@${sender.login} — star status could not be verified (error ${e.status || 'unknown'}). If you have starred this repository, a maintainer can assign you manually. Otherwise, star the repository and comment \`/claim\` again.`);
+                await commentOnIssue(`@${sender.login} — star status could not be verified (error: ${String(e.message || e.status || 'unknown').split('\n')[0].slice(0, 120)}). If you have starred this repository, a maintainer can assign you manually. Otherwise, star the repository and comment \`/claim\` again.`);
                 return;
               }
               if (!starred) {
