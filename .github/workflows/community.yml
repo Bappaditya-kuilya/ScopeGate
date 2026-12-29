@@ -33,7 +33,7 @@ jobs:
 
             Before contributing:
             1. Read CONTRIBUTING.md and SECURITY.md.
-            2. To claim an issue, comment with your planned approach and wait for a maintainer to assign you, or comment `/claim` on its own line to be assigned automatically. Level 2 and level 3 issues additionally require a star on this repository before claiming. The maximum is 5 open claims per participant; comment `/release` to give a claim back. Do not start implementation until you are assigned.
+            2. To claim an issue: star this repository first, then comment `/claim` or `/assign` on its own line. After you are assigned, post your understanding of the problem and your planned approach on the issue before starting work. The maximum is 5 open claims per participant; comment `/release` to give a claim back. Claims without activity are checked in at 7 days and released at 10 days.
             3. Read docs/ARCHITECTURE.md for the system design.
             4. Test your change locally and include the actual command output in your pull request.
             5. WOCS 2026: maintainers apply the `wocs` label and one `level 1|2|3` label before merge. Do not apply them yourself.
