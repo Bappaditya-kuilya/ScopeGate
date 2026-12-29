@@ -1,0 +1,24 @@
+name: Probe star check methods
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const owner = 'Bappaditya-kuilya', repo = 'ScopeGate', user = 'vimalsamdramathanvs';
+            const show = (label, v) => console.log(label + ': ' + v);
+            try { const r = await github.rest.activity.listStargazersForRepo({owner, repo, per_page: 5}); show('REST token stargazers', 'OK count=' + r.data.length); }
+            catch (e) { show('REST token stargazers', 'FAIL status=' + (e.status||'?') + ' msg=' + String(e.message||e).split('\n')[0]); }
+            try { const r = await fetch(`https://api.github.com/repos/${owner}/${repo}/stargazers?per_page=5`, {headers:{Accept:'application/vnd.github.v3+json','User-Agent':'scopegate-probe'}}); show('UNAUTH stargazers list', 'status=' + r.status); }
+            catch (e) { show('UNAUTH stargazers list', 'FAIL ' + e.message); }
+            try { const r = await fetch(`https://api.github.com/users/${user}/starred/${owner}/${repo}`, {headers:{Accept:'application/vnd.github.v3+json','User-Agent':'scopegate-probe'}}); show('UNAUTH user-starred-check vimal (starred)', 'status=' + r.status); }
+            catch (e) { show('UNAUTH user-starred-check', 'FAIL ' + e.message); }
+            try { const r = await fetch(`https://api.github.com/users/SohailMulla/starred/${owner}/${repo}`, {headers:{Accept:'application/vnd.github.v3+json','User-Agent':'scopegate-probe'}}); show('UNAUTH user-starred-check Sohail (not starred)', 'status=' + r.status); }
+            catch (e) { show('UNAUTH user-starred-check Sohail', 'FAIL ' + e.message); }
+            try { const r = await github.rest.activity.checkRepoIsStarredByUser({owner, repo, username: user}); show('REST token check-starred vimal', 'OK status=' + r.status); }
+            catch (e) { show('REST token check-starred vimal', 'FAIL status=' + (e.status||'?') + ' (404 expected if not starred) msg=' + String(e.message||e).split('\n')[0]); }
