@@ -1,5 +1,6 @@
 """Behavior tests for the Python SDK client (mocked transport, no live gateway)."""
 
+import http.client
 import io
 import json
 import sys
@@ -147,6 +148,17 @@ class RequestTests(unittest.TestCase):
         self.assertNotIn("skip=", fake.requests[0].full_url)
 
 
+class BrokenBodyResponse(FakeResponse):
+    """A response whose body read fails the way a dropped connection does."""
+
+    def __init__(self, error):
+        super().__init__({"ok": True})
+        self.error = error
+
+    def read(self):
+        raise self.error
+
+
 class SequenceOpener:
     """An opener that answers with a scripted list of outcomes, in order."""
 
@@ -224,6 +236,19 @@ class RetryTests(unittest.TestCase):
                 client.request("GET", "/healthz")
         self.assertEqual(len(opener.requests), 2)
         self.assertEqual(cm.exception.status, 502)
+
+    def test_a_transport_failure_while_reading_is_retried(self):
+        for error in (
+            ConnectionResetError("reset"),
+            TimeoutError("timed out"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ):
+            opener = SequenceOpener(BrokenBodyResponse(error), FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
+            self.assertEqual(len(opener.requests), 2, repr(error))
 
     def test_a_network_error_twice_stays_a_scope_gate_error(self):
         opener = SequenceOpener(urllib.error.URLError("reset"), urllib.error.URLError("reset"))
