@@ -119,7 +119,7 @@ agent.mcp("tools/call", {"name": "my.tool", "arguments": {}, "token": biscuit_to
 `stream()` returns the open `urllib` response. Iterate over its lines and close it yourself:
 
 ```python
-with admin.stream() as events:
+with admin.stream(timeout_s=30) as events:
     for line in events:
         print(line.decode("utf-8", "replace").rstrip())
 ```
