@@ -158,26 +158,22 @@ cd ..
 
 ### Issue claiming
 
-**Fastest path — type `/claim` on the issue:**
+**Claim flow (verified method) — star, claim, approach, then work:**
 
-```
-/claim   (or /assign, /assign me)
-```
+1. **Star** this repository.
+2. **Claim** by commenting `/claim` (or `/assign`, `/assign me`) at the start of its own line in a comment on the issue — anywhere in the comment, but not inside a fenced code block. The bot verifies your star, then assigns you instantly if the issue is open and unassigned, adds `status:assigned`, and posts a confirmation. You may hold at most **5 open claimed issues** at once.
+3. **Approach**: before starting work, post a comment on the issue describing the problem in your own words and your planned approach.
+4. Open the pull request referencing the issue with `Closes #N`. Non-maintainer pull requests must pass the claim gate before merge: the bot verifies that the linked issue is assigned to the PR author and that the author has starred the repository. If either check fails, the PR gets one explanatory comment and the merge is blocked until it passes (maintainers and bots are exempt).
 
-The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. The command must be at the start of its own line in your comment — anywhere, e.g. after your planned approach — but not inside a fenced code block. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`.
+Use `/release` to give your claim back; maintainers can use `/unassign @user`. Claims with no activity are checked in at 7 days and released back to the pool at 10 days.
 
-**Star requirement by difficulty:**
-- `level 1` (beginner/docs/typos): open to all — no star required.
-- `level 2` or `level 3` (intermediate/complex): you must **star ScopeGate first**, then comment `/claim`. The bot checks your star status before assigning. If you haven't starred yet, it will tell you to star and try again.
+**Star requirement:** a star is required before claiming any issue, at every level. The bot checks your star status before assigning; if you have not starred, it will tell you to star and comment `/claim` again. (Starring is not required to open an issue, fork, or submit a pull request — only to claim work.)
 
-Starring is never required for level 1 — it only gates level 2/3 claims so those issues go to contributors who have signaled genuine interest in the project.
-
-**Manual path (equivalent):**
+**Manual path:** maintainers may assign manually only after verifying star status (e.g. when the bot's check fails) — otherwise use the claim flow above.
 
 1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
-2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
-3. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
-4. Do not claim issues someone else is already working on.
+2. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
+3. Do not claim issues someone else is already working on.
 
 ### Branch naming
 

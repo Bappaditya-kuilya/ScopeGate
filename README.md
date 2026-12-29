@@ -164,7 +164,7 @@ ScopeGate welcomes contributors, including first-time open-source contributors a
 1. **Discover** — Browse open issues labeled `good first issue` or `help wanted`, or WOCS starter issues tagged `wocs` + `level 1/2/3`.
 2. **Read** — `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `docs/ARCHITECTURE.md`.
 3. **Choose issue** — Pick an issue, check no one is assigned and no open PR exists for it.
-4. **Claim** — Comment with your planned approach and wait for a maintainer to assign you before starting. Work on one or two issues at a time.
+4. **Claim** — Star the repository, comment `/claim` or `/assign` on its own line, then post your understanding of the problem and planned approach before starting work. Work on one or two issues at a time. See [CONTRIBUTING.md](CONTRIBUTING.md#issue-claiming).
 5. **Implement** — Fork, create a branch (`<type>/<issue-number>-<short-desc>`), make small focused commits with conventional messages.
 6. **Test** — Run the relevant local gates and include actual command output/CI evidence.
 7. **Open PR** — Use the PR template, link the issue (`Closes #N`), describe testing/docs/security impact.
