@@ -63,5 +63,7 @@ except ScopeGateHTTPError as e:
 
 - Gateway policy/audit/secret enforcement is preview-strength and not security-signed-off: Cedar policy, signed tokens, optional keyed audit, and stdio upstream dispatch are implemented, but native TLS, hardened release signing, and independent audit are not.
 - MCP tool execution/proxy support depends on the deployed gateway policy; denied/fail-closed responses are expected in many cases.
-- No token attenuation/auth flows in the SDK, retries/backoff, structured stream consumer, integration tests, or publish workflow.
+- No token attenuation/auth flows in the SDK, structured stream consumer, integration tests, or publish workflow.
+- `request()` retries once, as the TypeScript SDK does: `GET`/`HEAD` only, on a network error, a timeout or
+  `502`/`503`/`504`. `POST` and other mutating calls are never replayed.
 - Verify against the running gateway build.
