@@ -29,27 +29,24 @@ jobs:
         uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
         with:
           issue_message: |
-            Welcome to ScopeGate! 👋 Thanks for opening your first issue.
+            Welcome to ScopeGate.
 
-            Getting started:
-            1. Read CONTRIBUTING.md and SECURITY.md before writing code.
-            2. To claim this issue, comment with your planned approach and wait for a maintainer to assign you — or comment `/claim` for instant self-assignment (max 5 open claims per participant; `/release` gives it back). Do not start full implementation until assigned.
-            3. Read the architecture guide: docs/ARCHITECTURE.md.
-            4. Test your change locally and include actual command output in your PR.
-            5. WOCS 2026: labels `wocs` + exactly one `level 1|2|3` are applied by maintainers before merge (not self-assigned).
-            6. Ask questions publicly on this issue or in the Code Social Discord.
-
-            Stars help others discover ScopeGate, but starring is never required to contribute.
+            Before contributing:
+            1. Read CONTRIBUTING.md and SECURITY.md.
+            2. To claim an issue, comment with your planned approach and wait for a maintainer to assign you, or comment `/claim` on its own line to be assigned automatically. Level 2 and level 3 issues additionally require a star on this repository before claiming. The maximum is 5 open claims per participant; comment `/release` to give a claim back. Do not start implementation until you are assigned.
+            3. Read docs/ARCHITECTURE.md for the system design.
+            4. Test your change locally and include the actual command output in your pull request.
+            5. WOCS 2026: maintainers apply the `wocs` label and one `level 1|2|3` label before merge. Do not apply them yourself.
+            6. Questions: post on this issue or in the Code Social Discord.
           pr_message: |
-            Welcome to ScopeGate! 👋 Thanks for your first pull request.
+            Welcome to ScopeGate.
 
             Before requesting review:
             1. Read CONTRIBUTING.md and SECURITY.md.
-            2. Link the issue this PR resolves (`Closes #N`).
-            3. Include testing evidence (actual command output or CI results).
-            4. Security-sensitive changes (auth, Cedar, Biscuit, credentials, approvals, audit, MCP dispatch) require explicit human maintainer review — automated approval is not sufficient.
-            5. WOCS 2026: labels `wocs` + exactly one `level 1|2|3` are applied by maintainers before merge.
-            6. Stars help others discover ScopeGate, but starring is never required to contribute.
+            2. Link the issue this pull request resolves (`Closes #N`).
+            3. Include testing evidence: actual command output or CI results.
+            4. Security-sensitive changes (auth, Cedar, Biscuit, credentials, approvals, audit, MCP dispatch) require explicit human maintainer review. Automated approval is not sufficient.
+            5. WOCS 2026: maintainers apply the `wocs` label and one `level 1|2|3` label before merge. Do not apply them yourself.
 
   label:
     name: Automatic area labeling

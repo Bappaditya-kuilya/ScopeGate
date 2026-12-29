@@ -6,7 +6,7 @@ name: Issue claims
 #   /unassign @user   /unassign                     -> maintainer-only (admin/maintain), removes assignee
 # A command counts only at the start of its own line, anywhere in the comment
 # (not just the first line); first matching line wins, fenced code is ignored.
-# Star check is a soft reminder only: claiming always works; non-starrers get a one-line star nudge.
+# Level 2/3 claims require a verified star (checked via GraphQL); level 1 is open to all.
 # No checkout, no contributor code runs. Static-script only via github-script.
 
 on:
@@ -73,18 +73,18 @@ jobs:
             };
 
             if (cmd === 'claim' || cmd === 'assign') {
-              if (fresh.state !== 'open') { await commentOnIssue('This issue is closed, so it cannot be claimed.'); return; }
+              if (fresh.state !== 'open') { await commentOnIssue(`@${sender.login} — this issue is closed and cannot be claimed.`); return; }
               const assignees = freshAssignees();
               if (assignees.length > 0) {
                 const who = assignees.includes(sender.login) ? 'you have already claimed this issue' : `already claimed by @${assignees[0]}`;
-                await commentOnIssue(`@${sender.login} — ${who}. Please pick an open unassigned issue instead.`);
+                await commentOnIssue(`@${sender.login} — ${who}. Choose an open, unassigned issue instead.`);
                 return;
               }
               const found = await github.rest.search.issuesAndPullRequests({
                 q: `repo:${owner}/${repo} is:issue is:open assignee:${sender.login}`,
               });
               if (found.data.total_count >= MAX_CLAIMS) {
-                await commentOnIssue(`@${sender.login} — you already have ${MAX_CLAIMS} open claimed issues (the maximum). Finish or \`/release\` one before claiming another.`);
+                await commentOnIssue(`@${sender.login} — you already hold ${MAX_CLAIMS} open claimed issues, the maximum. Release a claim with \`/release\` before claiming another.`);
                 return;
               }
               // Star requirement: level 2 and level 3 issues need a star before claiming.
@@ -109,18 +109,17 @@ jobs:
                   }
                 } catch (e) {
                   console.log(`star check failed: ${e.status || ''} ${e.message}`);
-                  await commentOnIssue(`@${sender.login} — I couldn't verify your star status (error ${e.status || 'unknown'}; maintainers can assign manually if you have starred). Please star ScopeGate, then comment \`/claim\` again.`);
+                  await commentOnIssue(`@${sender.login} — star status could not be verified (error ${e.status || 'unknown'}). If you have starred this repository, a maintainer can assign you manually. Otherwise, star the repository and comment \`/claim\` again.`);
                   return;
                 }
                 if (!starred) {
-                  await commentOnIssue(`@${sender.login} — This is a \`level 2\` or \`level 3\` issue. Please star ScopeGate first, then comment \`/claim\` again to be assigned.`);
+                  await commentOnIssue(`@${sender.login} — level 2 and level 3 issues require a star before claiming. Star the repository, then comment \`/claim\` again.`);
                   return;
                 }
               }
               await github.rest.issues.addAssignees({owner, repo, issue_number: issueNumber, assignees: [sender.login]});
               await github.rest.issues.addLabels({owner, repo, issue_number: issueNumber, labels: ['status:assigned']});
-              let body = `@${sender.login} — issue claimed! You are assigned. Please open a PR within 7 days, or comment here with an update. Use \`/release\` if you can no longer work on it.`;
-              if (!starred) body += `\n\nIf ScopeGate helps you, a ⭐ on the repo helps others discover it — never required, just appreciated.`;
+              const body = `@${sender.login} — you are assigned to this issue. Open a pull request within 7 days, or post an update here. Comment \`/release\` to give the claim back.`;
               await commentOnIssue(body);
               return;
             }
@@ -128,12 +127,12 @@ jobs:
             if (cmd === 'release' || cmd === 'unclaim') {
               const assignees = freshAssignees();
               if (!assignees.includes(sender.login)) {
-                await commentOnIssue(`@${sender.login} — you are not assigned to this issue, so there is nothing to release.`);
+                await commentOnIssue(`@${sender.login} — you are not assigned to this issue; there is nothing to release.`);
                 return;
               }
               await github.rest.issues.removeAssignees({owner, repo, issue_number: issueNumber, assignees: [sender.login]});
               await removeStatusLabelIfUnassigned();
-              await commentOnIssue(`@${sender.login} — claim released. This issue is open for anyone to claim with \`/claim\`.`);
+              await commentOnIssue(`@${sender.login} — your claim has been released. This issue is open for anyone to claim with \`/claim\`.`);
               return;
             }
 
@@ -146,13 +145,13 @@ jobs:
                 } catch (e) { isMaintainer = false; }
               }
               if (!isMaintainer) {
-                await commentOnIssue(`@${sender.login} — only maintainers can use \`/unassign\`. Participants can use \`/release\` to release their own claim.`);
+                await commentOnIssue(`@${sender.login} — \`/unassign\` is restricted to maintainers. Use \`/release\` to release your own claim.`);
                 return;
               }
               const target = (arg === 'me' ? sender.login : arg) || freshAssignees()[0];
-              if (!target) { await commentOnIssue('No assignee to remove from this issue.'); return; }
+              if (!target) { await commentOnIssue(`@${sender.login} — no assignee to remove from this issue.`); return; }
               await github.rest.issues.removeAssignees({owner, repo, issue_number: issueNumber, assignees: [target]});
               await removeStatusLabelIfUnassigned();
-              await commentOnIssue(`@${target} unassigned by maintainer @${sender.login}. This issue is open for anyone to claim with \`/claim\`.`);
+              await commentOnIssue(`@${target} — you have been unassigned by maintainer @${sender.login}. This issue is open for anyone to claim with \`/claim\`.`);
               return;
             }
