@@ -32,13 +32,14 @@ Migrations are up-only (no down-migrations) and run through `apply_migrations` i
 
 ```bash
 # Metadata validation + embedded SQL checks (no DB required)
-cargo test -p scopegate-store migrations
+cargo test -p store migrations
 
 # SQLite apply + idempotency tests (in-memory shared cache)
-cargo test -p scopegate-store --features sqlite-sqlx migrations
+cargo test -p store --features sqlite-sqlx migrations
 
-# Postgres live tests (requires SCOPEGATE_PG_URL and running Postgres)
-SCOPEGATE_PG_URL=postgres://... cargo test -p scopegate-store --features postgres-sqlx -- --ignored
+# WARNING: Use a dedicated, disposable Postgres database only.
+# reset_schema drops store tables and their data with CASCADE before tests.
+SCOPEGATE_PG_URL=postgres://localhost/scopegate_disposable cargo test -p store --features postgres-sqlx --test postgres_live -- --ignored --test-threads=1
 ```
 
 ### Inspecting applied versions
@@ -61,10 +62,14 @@ If you want to load the SQL files directly without the Rust runner, apply them i
 
 ```bash
 # SQLite
-for f in crates/store/migrations/sqlite/*.sql; do sqlite3 /tmp/scopegate-dev.db < "$f"; done
+for f in crates/store/migrations/sqlite/*.sql; do
+  sqlite3 -bail /tmp/scopegate-dev.db < "$f" || exit 1
+done
 
 # Postgres
-for f in crates/store/migrations/postgres/*.sql; do psql "$SCOPEGATE_PG_URL" -v ON_ERROR_STOP=1 -f "$f"; done
+for f in crates/store/migrations/postgres/*.sql; do
+  psql "$SCOPEGATE_PG_URL" -v ON_ERROR_STOP=1 -f "$f" || exit 1
+done
 ```
 
 Manual execution does not populate `_schema_migrations`; use `apply_migrations` for databases managed by ScopeGate.
