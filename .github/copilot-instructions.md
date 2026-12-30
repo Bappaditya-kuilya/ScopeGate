@@ -59,8 +59,10 @@ For every pull request, verify and comment on:
   `cargo fmt --all --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
   `cargo audit`, `cargo deny check advisories licenses bans sources`.
   Targeted runs such as `cargo test -p core --all-features` are for iteration only.
-- TypeScript SDK: `cd sdk/ts && npx --yes -p typescript tsc -p tsconfig.json --noEmit && npm test`
-  (the test script does not typecheck, and no TypeScript dependency is declared)
+- TypeScript SDK: `cd sdk/ts && npx --yes -p typescript@5.5.4 tsc -p tsconfig.json --noEmit && npm test`
+  (pinned for reproducibility; the test script compiles `src/index.ts` with
+  `--ignoreConfig` and does not run the project tsconfig typecheck, and no
+  TypeScript dependency is declared in the SDK package)
 - Python SDK: `python3 -m unittest discover -s sdk/python/tests`
 - Dashboard: `cd dashboard && npm run build`
 - Bench/fuzz: `python3 -m pytest bench -q`, `bash scripts/fuzz_smoke.sh`
