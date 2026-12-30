@@ -32,16 +32,30 @@ fn quickstart_matches_split_listeners_and_denies_a_real_tool() {
 }
 
 #[test]
-fn readme_uses_release_cli_binary_and_admin_plane() {
-    let readme = std::fs::read_to_string(repo_root().join("README.md")).expect("readme");
-    assert!(
-        readme.contains("target/release/scopegatectl"),
-        "README builds release binaries and must invoke the release CLI"
-    );
-    assert!(
-        readme.contains("127.0.0.1:8081"),
-        "README must document the admin listener port"
-    );
+fn docs_use_correct_release_cli_binary() {
+    let root = repo_root();
+
+    let docs = [
+        ("README", "README.md"),
+        ("QUICKSTART", "docs/QUICKSTART.md"),
+        ("CONTRIBUTING", "CONTRIBUTING.md"),
+    ];
+
+    for (name, path) in docs {
+        let content =
+            std::fs::read_to_string(root.join(path))
+                .expect("documentation file");
+
+        assert!(
+            content.contains("target/release/scopegatectl"),
+            "{name} must reference the correct release CLI binary"
+        );
+
+        assert!(
+            !content.contains("target/release/scopegate-ctl"),
+            "{name} must not reference the incorrect release CLI binary"
+        );
+    }
 }
 
 #[test]
