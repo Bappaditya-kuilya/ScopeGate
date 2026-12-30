@@ -66,9 +66,10 @@ for f in crates/store/migrations/sqlite/*.sql; do
   sqlite3 -bail /tmp/scopegate-dev.db < "$f" || exit 1
 done
 
-# Postgres
+# Postgres: create a fresh, disposable database first.
+SCRATCH_PG_URL=postgres://localhost/scopegate_scratch
 for f in crates/store/migrations/postgres/*.sql; do
-  psql "$SCOPEGATE_PG_URL" -v ON_ERROR_STOP=1 -f "$f" || exit 1
+  psql "$SCRATCH_PG_URL" -v ON_ERROR_STOP=1 -f "$f" || exit 1
 done
 ```
 
