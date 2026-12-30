@@ -1123,7 +1123,7 @@ pub mod biscuit_adapter {
                     {
                         return Err(TokenError::Expired);
                     }
-                    if ctx.revoked_ids.contains(&claims.revocation_id.as_str()) {
+                    if claims.is_revoked_by(|id| ctx.revoked_ids.contains(&id)) {
                         return Err(TokenError::Revoked);
                     }
                 }
@@ -1131,6 +1131,7 @@ pub mod biscuit_adapter {
             }
 
             let claims = extract_sg_claims(&biscuit)?;
+            let has_revoked_id = claims.is_revoked_by(|id| ctx.revoked_ids.contains(&id));
             let token = TaskToken::new(
                 claims.revocation_id,
                 claims.scopes,
@@ -1138,6 +1139,9 @@ pub mod biscuit_adapter {
                 claims.expires_at,
             );
             token.verify_with(ctx)?;
+            if has_revoked_id {
+                return Err(TokenError::Revoked);
+            }
             Ok(token)
         }
 
@@ -1161,7 +1165,7 @@ pub mod biscuit_adapter {
                     {
                         return Err(TokenError::Expired);
                     }
-                    if store.is_revoked(claims.revocation_id.as_str()) {
+                    if claims.is_revoked_by(|id| store.is_revoked(id)) {
                         return Err(TokenError::Revoked);
                     }
                 }
@@ -1169,6 +1173,7 @@ pub mod biscuit_adapter {
             }
 
             let claims = extract_sg_claims(&biscuit)?;
+            let has_revoked_id = claims.is_revoked_by(|id| store.is_revoked(id));
             let token = TaskToken::new(
                 claims.revocation_id,
                 claims.scopes,
@@ -1176,6 +1181,9 @@ pub mod biscuit_adapter {
                 claims.expires_at,
             );
             token.verify_with_store(store, now_unix)?;
+            if has_revoked_id {
+                return Err(TokenError::Revoked);
+            }
             Ok(token)
         }
 
@@ -1542,9 +1550,19 @@ pub mod biscuit_adapter {
     #[derive(Debug, Clone)]
     struct ExtractedClaims {
         revocation_id: RevocationId,
+        revocation_ids: Vec<RevocationId>,
         scopes: Vec<Scope>,
         budget: Budget,
         expires_at: Option<Expiry>,
+    }
+
+    impl ExtractedClaims {
+        fn is_revoked_by<F>(&self, mut is_revoked: F) -> bool
+        where
+            F: FnMut(&str) -> bool,
+        {
+            self.revocation_ids.iter().any(|id| is_revoked(id.as_str()))
+        }
     }
 
     fn authorize_with_time(
@@ -1689,6 +1707,10 @@ pub mod biscuit_adapter {
         });
         Ok(ExtractedClaims {
             revocation_id: last.revocation_id.clone(),
+            revocation_ids: found
+                .iter()
+                .map(|claims| claims.revocation_id.clone())
+                .collect(),
             scopes,
             budget,
             expires_at,
@@ -1778,6 +1800,7 @@ pub mod biscuit_adapter {
         let budget = budget.ok_or(TokenError::InvalidBudget)?;
 
         Ok(ExtractedClaims {
+            revocation_ids: vec![revocation_id.clone()],
             revocation_id,
             scopes,
             budget,
@@ -3277,6 +3300,59 @@ mod biscuit_tests {
             &["root-rev"],
         );
         assert_eq!(err, Err(TokenError::Revoked));
+    }
+
+    #[test]
+    fn verification_checks_revocation_for_every_biscuit_block() {
+        let engine = engine();
+        let parent_encoded = engine.issue(&sample_token()).expect("issue parent");
+        let child_encoded = engine
+            .attenuate(
+                &parent_encoded,
+                Attenuation {
+                    scopes: vec![Scope::new("tool:read")],
+                    budget: Budget::limited(1),
+                    expires_at: Some(Expiry(500)),
+                },
+                RevocationId::new("child-rev"),
+                10,
+            )
+            .expect("attenuate with empty revoked list");
+
+        assert_eq!(
+            engine.verify(&child_encoded, &VerificationContext::new(10, &["root-rev"])),
+            Err(TokenError::Revoked)
+        );
+        assert_eq!(
+            engine.verify(
+                &child_encoded,
+                &VerificationContext::new(10, &["child-rev"])
+            ),
+            Err(TokenError::Revoked)
+        );
+        let verified = engine
+            .verify(
+                &child_encoded,
+                &VerificationContext::new(10, &["other-rev"]),
+            )
+            .expect("unrelated revocation does not block child");
+        assert_eq!(verified.revocation_id.as_str(), "child-rev");
+
+        let parent_revoked = std::collections::HashSet::from(["root-rev".to_string()]);
+        assert_eq!(
+            engine.verify_with_store(&child_encoded, &parent_revoked, 10),
+            Err(TokenError::Revoked)
+        );
+        let child_revoked = std::collections::HashSet::from(["child-rev".to_string()]);
+        assert_eq!(
+            engine.verify_with_store(&child_encoded, &child_revoked, 10),
+            Err(TokenError::Revoked)
+        );
+        let unrelated_revoked = std::collections::HashSet::from(["other-rev".to_string()]);
+        let verified = engine
+            .verify_with_store(&child_encoded, &unrelated_revoked, 10)
+            .expect("unrelated revocation does not block child");
+        assert_eq!(verified.revocation_id.as_str(), "child-rev");
     }
 
     #[test]
