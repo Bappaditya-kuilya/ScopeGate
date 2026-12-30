@@ -34,6 +34,75 @@ console.log(await client.mcp("initialize", { clientInfo: { name: "sdk", version:
 console.log(await client.tools.call("gateway.health"));
 ```
 
+## Testing
+
+Requirements:
+
+- Node.js `>=18` (from `package.json`). CI runs Node 20. Verified locally on Node 24.
+- Network access on the first run if TypeScript is not cached, because `npm test` uses `npx` to fetch `typescript`.
+
+Run unit and local mock HTTP tests:
+
+```bash
+cd sdk/ts
+npm test
+```
+
+`npm test` compiles `src/index.ts` into `.test-dist/` (ignored by git), then runs `tests/*.test.mjs` with `node --test`.
+
+- `tests/client.test.mjs`: injected-fetch unit tests for origin, bearer token, redirect, retry, and query behavior.
+- `tests/integration.test.mjs`: local HTTP integration tests against an in-process mock server on `127.0.0.1` with an ephemeral port.
+
+On Windows with Node 20, `npm test` can fail because `node --test` does not expand `tests/*.test.mjs` through `cmd.exe`. Use this verified workaround after compilation:
+
+```bash
+cd sdk/ts
+npx --yes -p typescript tsc src/index.ts --ignoreConfig --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck --outDir .test-dist
+node --test tests/client.test.mjs tests/integration.test.mjs
+```
+
+TypeScript typecheck (TypeScript is not a declared dependency in `package.json`):
+
+```bash
+cd sdk/ts
+npx --yes -p typescript tsc -p tsconfig.json --noEmit
+```
+
+This command is verified. `npm run typecheck` and `npm run build` require an available TypeScript compiler, which is not declared as a package dependency. If `tsc` is not available in a clean checkout, use the `npx` commands above. To produce `dist/`, use:
+
+```bash
+npx --yes -p typescript tsc -p tsconfig.json
+```
+
+No running gateway is required for `npm test`. The mock tests use synthetic data and dummy tokens only.
+
+The SDK CI job runs mock tests and does not start a live gateway. Other repository CI jobs may launch managed gateways for their own checks.
+
+Optional live gateway smoke test:
+
+- Start the gateway locally. See the [root README](../../README.md#2-run-the-gateway-local-sqlite-demo) for local startup instructions.
+- Agent plane is `http://127.0.0.1:8080` for `/healthz`, `/readyz`, and `/mcp`.
+- Admin plane is `http://127.0.0.1:8081` for `/metrics` and `/v1/*`. Admin routes need `Authorization: Bearer <admin token>`.
+- The SDK does not choose a plane; set `baseUrl` for the route you call.
+
+```ts
+const agent = new ScopeGateClient({ baseUrl: "http://127.0.0.1:8080" });
+console.log(await agent.health());
+```
+
+`.test-dist/` is generated and ignored by git. The cleanup commands below are intended to run from the repository root:
+
+- POSIX: `rm -rf sdk/ts/.test-dist`
+- Windows cmd: `rmdir /s /q sdk\ts\.test-dist`
+
+Remaining integration limits:
+
+- The SDK CI job does not run a live gateway.
+- The SDK is a preview scaffold.
+- Mock server responses follow current gateway contracts but can differ from a real configured gateway.
+- Mock HTTP tests do not establish actual gateway policy or security enforcement.
+- No live gateway test covers policy, token, or broker behavior.
+
 ## Remaining gaps
 
 - Stable client-side auth helpers beyond the optional bearer token/header; token issuance/attenuation remains in `scopegatectl`, not the SDK.
