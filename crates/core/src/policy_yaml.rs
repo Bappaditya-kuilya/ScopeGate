@@ -12,9 +12,8 @@
 //! version: 1                 # required, must be 1
 //! name: allow-readonly       # optional metadata (ignored)
 //! description: ...           # optional metadata (ignored)
-//! subjects:                  # accepted, validated, NOT compiled (see gaps)
-//!   - id: example-agent
-//!     roles: ["reader"]
+//! subjects:                  # optional; if present, permits only listed `Principal::"<id>"`
+//!   - id: example-agent      # wildcards (`*`) are rejected; `roles` are rejected fail-closed
 //! tools:
 //!   allow:                   # required, at least one entry
 //!     - server: "*"          # only "*" is supported
@@ -41,8 +40,10 @@
 //!
 //! # Gaps
 //!
-//! `subjects`/`roles` and `audit` are validated but have no runtime effect yet,
-//! and only the subset above is supported (no full YAML or Cedar parity).
+//! `subjects` are compiled to principal-scoped `permit` rules (`Principal::"<id>"`),
+//! while non-empty `roles` are rejected fail-closed at compile time. `audit` is
+//! validated but has no runtime effect yet, and only the subset above is supported
+//! (no full YAML or Cedar parity).
 
 use std::fmt;
 
@@ -135,7 +136,7 @@ fn render(scopes: &Scopes) -> Result<String, YamlCompileError> {
         scopes
             .subjects
             .iter()
-            .map(|id| format!("principal == Agent::\"{id}\""))
+            .map(|id| format!("principal == Principal::\"{id}\""))
             .collect()
     };
 
@@ -609,7 +610,14 @@ fn validate_subjects(value: &Yaml, scopes: &mut Scopes) -> Result<(), YamlCompil
             match key.as_str() {
                 "id" => {
                     let id = as_scalar(value, &format!("{path}.id"))?;
-                    id_val = Some(check_pattern(id, &format!("{path}.id"))?);
+                    let checked = check_pattern(id, &format!("{path}.id"))?;
+                    if checked.contains('*') {
+                        return Err(YamlCompileError::schema(
+                            format!("{path}.id"),
+                            "wildcards (`*`) are not allowed in subject ids",
+                        ));
+                    }
+                    id_val = Some(checked);
                 }
                 "roles" => {
                     let roles = as_seq(value, &format!("{path}.roles"))?;
@@ -1045,5 +1053,14 @@ mod tests {
         )
         .expect_err("roles must fail closed");
         assert!(err.to_string().contains("roles"), "{err}");
+    }
+
+    #[test]
+    fn wildcard_in_subject_id_fails_closed() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: \"1\"\nsubjects:\n  - id: \"agent-*\"\ntools:\n  allow:\n    - read_*\n",
+        )
+        .expect_err("wildcard subject id must fail closed");
+        assert!(err.to_string().contains("subjects[0].id"), "{err}");
     }
 }
