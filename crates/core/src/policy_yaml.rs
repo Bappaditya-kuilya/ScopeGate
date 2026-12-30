@@ -102,6 +102,7 @@ pub fn compile_yaml_scopes_to_cedar(yaml: &str) -> Result<String, YamlCompileErr
 
 #[derive(Debug, Default)]
 struct Scopes {
+    subjects: Vec<String>,
     allow_tools: Vec<String>,
     deny_tools: Vec<String>,
     allow_resources: Vec<String>,
@@ -128,15 +129,27 @@ fn render(scopes: &Scopes) -> Result<String, YamlCompileError> {
     let mut out =
         String::from("// Generated from YAML scopes. Deny-by-default; forbid overrides permit.\n");
 
-    for tool in &scopes.allow_tools {
-        let mut condition = format!("context.action_name like \"{tool}\"");
-        if let Some(resource) = resource_condition.as_ref() {
-            condition.push_str(" && ");
-            condition.push_str(resource);
+    let principals: Vec<String> = if scopes.subjects.is_empty() {
+        vec!["principal".to_string()]
+    } else {
+        scopes
+            .subjects
+            .iter()
+            .map(|id| format!("principal == Agent::\"{id}\""))
+            .collect()
+    };
+
+    for principal in &principals {
+        for tool in &scopes.allow_tools {
+            let mut condition = format!("context.action_name like \"{tool}\"");
+            if let Some(resource) = resource_condition.as_ref() {
+                condition.push_str(" && ");
+                condition.push_str(resource);
+            }
+            out.push_str(&format!("permit({principal}, action, resource)\nwhen {{ "));
+            out.push_str(&condition);
+            out.push_str(" };\n");
         }
-        out.push_str("permit(principal, action, resource)\nwhen { ");
-        out.push_str(&condition);
-        out.push_str(" };\n");
     }
 
     for tool in &scopes.deny_tools {
@@ -571,7 +584,7 @@ fn validate(document: Yaml) -> Result<Scopes, YamlCompileError> {
             "name" | "description" => {
                 as_scalar(&value, &key)?;
             }
-            "subjects" => validate_subjects(&value)?,
+            "subjects" => validate_subjects(&value, &mut scopes)?,
             "tools" => validate_tools(&value, &mut scopes)?,
             "resources" => validate_resources(&value, &mut scopes)?,
             "conditions" => validate_conditions(&value)?,
@@ -588,19 +601,23 @@ fn validate(document: Yaml) -> Result<Scopes, YamlCompileError> {
     Ok(scopes)
 }
 
-fn validate_subjects(value: &Yaml) -> Result<(), YamlCompileError> {
+fn validate_subjects(value: &Yaml, scopes: &mut Scopes) -> Result<(), YamlCompileError> {
     for (idx, item) in as_seq(value, "subjects")?.iter().enumerate() {
         let path = format!("subjects[{idx}]");
-        let mut has_id = false;
+        let mut id_val: Option<String> = None;
         for (key, value) in as_map(item, &path)? {
             match key.as_str() {
                 "id" => {
-                    as_scalar(value, &format!("{path}.id"))?;
-                    has_id = true;
+                    let id = as_scalar(value, &format!("{path}.id"))?;
+                    id_val = Some(check_pattern(id, &format!("{path}.id"))?);
                 }
                 "roles" => {
-                    for role in as_seq(value, &format!("{path}.roles"))? {
-                        as_scalar(role, &format!("{path}.roles"))?;
+                    let roles = as_seq(value, &format!("{path}.roles"))?;
+                    if !roles.is_empty() {
+                        return Err(YamlCompileError::schema(
+                            format!("{path}.roles"),
+                            "roles are not supported yet; omit `roles` or leave empty",
+                        ));
                     }
                 }
                 other => {
@@ -611,11 +628,14 @@ fn validate_subjects(value: &Yaml) -> Result<(), YamlCompileError> {
                 }
             }
         }
-        if !has_id {
-            return Err(YamlCompileError::schema(
-                format!("{path}.id"),
-                "missing required key",
-            ));
+        match id_val {
+            Some(id) => scopes.subjects.push(id),
+            None => {
+                return Err(YamlCompileError::schema(
+                    format!("{path}.id"),
+                    "missing required key",
+                ));
+            }
         }
     }
     Ok(())
@@ -994,5 +1014,36 @@ mod tests {
                 .decision,
             PolicyDecision::Forbid
         );
+    }
+
+    #[test]
+    fn declared_subjects_permit_only_listed_principals() {
+        let cedar = compile_yaml_scopes_to_cedar(include_str!(
+            "../../../policies/examples/allow-readonly.yaml"
+        ))
+        .expect("compile example");
+        let engine = CedarPolicyEngine::compile(&cedar).expect("cedar text compiles");
+
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("example-agent", "read_file", "docs/x"))
+                .decision,
+            PolicyDecision::Permit
+        );
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("mallory", "read_file", "docs/x"))
+                .decision,
+            PolicyDecision::Forbid
+        );
+    }
+
+    #[test]
+    fn non_empty_roles_fail_closed() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: \"1\"\nsubjects:\n  - id: a\n    roles:\n      - reader\ntools:\n  allow:\n    - read_*\n",
+        )
+        .expect_err("roles must fail closed");
+        assert!(err.to_string().contains("roles"), "{err}");
     }
 }
