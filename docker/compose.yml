@@ -10,10 +10,10 @@
 #   docker compose -f docker/compose.yml --profile s2 up --build
 #
 # Important:
-# - docker/scopegate.toml permits no upstream tool by default beyond the Cedar
-#   starter safe surface (`initialize`, `ping`, `tools/list`, `tools/call
-#   gateway.health`). Replace its no-op rule with least-privilege rules or a
-#   Cedar policy before use.
+# - docker/scopegate.toml permits no tool call by default. The Cedar starter
+#   pack permits only `initialize`, `ping`, and `tools/list`; every `tools/call`
+#   (including `gateway.health`) requires an explicit configured permit. Replace
+#   its no-op rule with least-privilege rules or a Cedar policy before use.
 # - VITE_API_BASE_URL is baked into the dashboard at build time and must be a
 #   URL reachable from the visitor's browser. For local Compose use the
 #   default http://localhost:8081 (admin host port). For a public deploy,
@@ -104,8 +104,10 @@ services:
         VITE_STREAM_PATH: ${VITE_STREAM_PATH:-/v1/stream}
         VITE_API_TIMEOUT_MS: ${VITE_API_TIMEOUT_MS:-10000}
     image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.5.0-beta.1}
+    # Bind the dashboard to loopback on the host, like the gateway ports. Use a
+    # reverse proxy with TLS/auth for remote access; do not publish to 0.0.0.0.
     ports:
-      - "${DASHBOARD_HOST_PORT:-3000}:8080"
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-3000}:8080"
     depends_on:
       gateway:
         condition: service_healthy
