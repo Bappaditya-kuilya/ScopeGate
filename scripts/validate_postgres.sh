@@ -91,6 +91,8 @@ cleanup_container() {
 }
 trap cleanup_container EXIT
 if [[ -z "$pg_host" || -z "$pg_port" ]]; then
+  # Unparsed/socket URLs may still reach a real database, so destructive tests need consent.
+  reused_existing=true
   log "WARN: could not parse host:port from SCOPEGATE_PG_URL; assuming an existing Postgres is reachable."
 elif pg_port_open "$pg_host" "$pg_port"; then
   reused_existing=true
