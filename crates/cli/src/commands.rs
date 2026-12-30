@@ -390,6 +390,28 @@ fn is_loopback_addr(addr: &str) -> bool {
     addr.starts_with("127.0.0.1") || addr.starts_with("localhost") || addr.starts_with("[::1]")
 }
 
+fn is_valid_audit_key(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let is_hex =
+        trimmed.len().is_multiple_of(2) && trimmed.as_bytes().iter().all(|b| b.is_ascii_hexdigit());
+    if is_hex {
+        return true;
+    }
+    if !trimmed.len().is_multiple_of(4) {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let pad = bytes.iter().rev().take(2).filter(|&&b| b == b'=').count();
+    let data_len = bytes.len() - pad;
+    bytes[..data_len]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+        && bytes[data_len..].iter().all(|&b| b == b'=')
+}
+
 /// Validate config using the gateway's own schema and fail nonzero on unsafe settings.
 pub fn doctor(config: &str) -> Result<(), String> {
     let contents = fs::read_to_string(config).map_err(|e| format!("cannot read {config}: {e}"))?;
@@ -413,53 +435,56 @@ pub fn doctor(config: &str) -> Result<(), String> {
             "require_token_scope_for_action=false: tokens not required for calls".to_string(),
         );
     }
-    // Admin token must be configured via file or env, and hashes must be 64-hex.
-    let mut admin_token_set = false;
-    if let Some(raw) = gateway.admin_token_sha256.as_deref() {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                problems.push("invalid admin_token_sha256: expected 64 hex characters".to_string());
-            } else {
-                admin_token_set = true;
-            }
-        }
-    }
-    if let Some(creds) = gateway.admin_credentials.as_ref() {
-        if !creds.is_empty() {
-            let mut seen = std::collections::BTreeSet::new();
-            let mut creds_valid = true;
-            for cred in creds {
-                let label = cred.label.trim();
-                if label.is_empty() || label.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                    problems.push(
-                        "invalid admin credential label: must be non-empty without whitespace/control"
-                            .to_string(),
-                    );
-                    creds_valid = false;
-                }
-                let hash = cred.token_sha256.trim();
-                if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                    problems.push(format!(
-                        "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
-                    ));
-                    creds_valid = false;
-                }
-                if !seen.insert(label.to_ascii_lowercase()) {
-                    problems.push(format!("duplicate admin credential label '{label}'"));
-                    creds_valid = false;
-                }
-            }
-            if creds_valid {
-                admin_token_set = true;
-            }
-        }
-    }
-    if std::env::var("SCOPEGATE_ADMIN_TOKEN")
+    // Admin token must be configured via env or file; when SCOPEGATE_ADMIN_TOKEN
+    // is set, it overrides and clears file credentials before validation.
+    let env_admin_token_set = std::env::var("SCOPEGATE_ADMIN_TOKEN")
         .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-    {
-        admin_token_set = true;
+        .unwrap_or(false);
+    let mut admin_token_set = env_admin_token_set;
+    if !env_admin_token_set {
+        if let Some(raw) = gateway.admin_token_sha256.as_deref() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                    problems
+                        .push("invalid admin_token_sha256: expected 64 hex characters".to_string());
+                } else {
+                    admin_token_set = true;
+                }
+            }
+        }
+        if let Some(creds) = gateway.admin_credentials.as_ref() {
+            if !creds.is_empty() {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut creds_valid = true;
+                for cred in creds {
+                    let label = cred.label.trim();
+                    if label.is_empty()
+                        || label.chars().any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        problems.push(
+                            "invalid admin credential label: must be non-empty without whitespace/control"
+                                .to_string(),
+                        );
+                        creds_valid = false;
+                    }
+                    let hash = cred.token_sha256.trim();
+                    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                        problems.push(format!(
+                            "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
+                        ));
+                        creds_valid = false;
+                    }
+                    if !seen.insert(label.to_ascii_lowercase()) {
+                        problems.push(format!("duplicate admin credential label '{label}'"));
+                        creds_valid = false;
+                    }
+                }
+                if creds_valid {
+                    admin_token_set = true;
+                }
+            }
+        }
     }
     if !admin_token_set {
         problems
@@ -481,21 +506,36 @@ pub fn doctor(config: &str) -> Result<(), String> {
             ));
         }
     }
-    // Audit algorithm must be sha256 or hmac-sha256 (with non-empty audit_key).
-    match gateway.audit_algorithm.as_deref().unwrap_or("sha256") {
+    // Audit algorithm: normalize (trim/lowercase, blank -> unset/sha256).
+    let audit_algo = gateway
+        .audit_algorithm
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    match audit_algo.as_deref().unwrap_or("sha256") {
         "sha256" => {}
         "fnv1a64" => {
             problems.push("audit_algorithm=fnv1a64: non-cryptographic hash chain".to_string());
         }
         "hmac-sha256" => {
-            let has_key = gateway
+            let env_key_valid = std::env::var("GATEWAY_AUDIT_KEY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(|v| is_valid_audit_key(&v))
+                .unwrap_or(false);
+            let file_key_valid = gateway
                 .audit_key
                 .as_deref()
-                .map(|k| !k.trim().is_empty())
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(is_valid_audit_key)
                 .unwrap_or(false);
-            if !has_key {
+            if !env_key_valid && !file_key_valid {
                 problems.push(
-                    "audit_algorithm=\"hmac-sha256\" requires non-empty audit_key".to_string(),
+                    "audit_algorithm=\"hmac-sha256\" requires non-empty valid audit_key"
+                        .to_string(),
                 );
             }
         }
@@ -505,8 +545,18 @@ pub fn doctor(config: &str) -> Result<(), String> {
             ));
         }
     }
-    // Cedar policy options are mutually exclusive.
-    if gateway.cedar_policy.is_some() && gateway.cedar_policy_path.is_some() {
+    // Cedar policy options are mutually exclusive (blank values count as unset).
+    let has_cedar_inline = gateway
+        .cedar_policy
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_cedar_path = gateway
+        .cedar_policy_path
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if has_cedar_inline && has_cedar_path {
         problems.push("cedar_policy and cedar_policy_path are mutually exclusive".to_string());
     }
     // Request timeout, body size, and concurrency limits must be nonzero.

@@ -150,3 +150,97 @@ fn doctor_gateway_validation_rules_table() {
         cleanup(&dir);
     }
 }
+
+#[test]
+fn doctor_normalizes_audit_algo_and_blank_cedar_sources() {
+    let cases = [
+        (
+            "uppercase_sha256",
+            format!("audit_algorithm = \"SHA256\"\nadmin_token_sha256 = \"{VALID_ADMIN_HASH}\"\n"),
+        ),
+        (
+            "whitespace_sha256",
+            format!(
+                "audit_algorithm = \" sha256 \"\nadmin_token_sha256 = \"{VALID_ADMIN_HASH}\"\n"
+            ),
+        ),
+        (
+            "blank_audit_algo",
+            format!("audit_algorithm = \"\"\nadmin_token_sha256 = \"{VALID_ADMIN_HASH}\"\n"),
+        ),
+        (
+            "blank_cedar_path_with_inline",
+            format!(
+                "cedar_policy = \"permit(principal, action, resource);\"\ncedar_policy_path = \"   \"\nadmin_token_sha256 = \"{VALID_ADMIN_HASH}\"\n"
+            ),
+        ),
+    ];
+
+    for (name, extra) in cases {
+        let dir = test_dir(name);
+        fs::create_dir_all(&dir).unwrap();
+        let config = write_config(
+            &dir,
+            &format!(
+                "[gateway]\nlisten_addr = \"127.0.0.1:8080\"\nfail_closed = true\nrequire_token_scope_for_action = true\n{extra}"
+            ),
+        );
+        let result = scopegate_ctl::commands::doctor(config.to_str().unwrap());
+        assert!(
+            result.is_ok(),
+            "case '{name}' should pass doctor: {result:?}"
+        );
+        cleanup(&dir);
+    }
+}
+
+#[test]
+fn doctor_env_overrides_admin_token_and_audit_key() {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ENV_LOCK.lock().unwrap();
+
+    // 1. SCOPEGATE_ADMIN_TOKEN overrides malformed file admin_token_sha256.
+    let dir1 = test_dir("env_admin_override");
+    fs::create_dir_all(&dir1).unwrap();
+    let cfg1 = write_config(
+        &dir1,
+        r#"[gateway]
+listen_addr = "127.0.0.1:8080"
+admin_token_sha256 = "deadbeef"
+fail_closed = true
+require_token_scope_for_action = true
+"#,
+    );
+    std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "valid-env-token");
+    let res1 = scopegate_ctl::commands::doctor(cfg1.to_str().unwrap());
+    std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
+    assert!(
+        res1.is_ok(),
+        "SCOPEGATE_ADMIN_TOKEN should override stale file hash: {res1:?}"
+    );
+    cleanup(&dir1);
+
+    // 2. GATEWAY_AUDIT_KEY satisfies hmac-sha256 when file audit_key is absent.
+    let dir2 = test_dir("env_audit_key");
+    fs::create_dir_all(&dir2).unwrap();
+    let cfg2 = write_config(
+        &dir2,
+        &format!(
+            r#"[gateway]
+listen_addr = "127.0.0.1:8080"
+admin_token_sha256 = "{VALID_ADMIN_HASH}"
+audit_algorithm = "hmac-sha256"
+fail_closed = true
+require_token_scope_for_action = true
+"#
+        ),
+    );
+    std::env::set_var("GATEWAY_AUDIT_KEY", "deadbeef");
+    let res2 = scopegate_ctl::commands::doctor(cfg2.to_str().unwrap());
+    std::env::remove_var("GATEWAY_AUDIT_KEY");
+    assert!(
+        res2.is_ok(),
+        "GATEWAY_AUDIT_KEY should satisfy hmac-sha256: {res2:?}"
+    );
+    cleanup(&dir2);
+}
