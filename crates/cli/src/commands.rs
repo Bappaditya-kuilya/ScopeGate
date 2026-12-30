@@ -413,25 +413,54 @@ pub fn doctor(config: &str) -> Result<(), String> {
             "require_token_scope_for_action=false: tokens not required for calls".to_string(),
         );
     }
-    // Admin token must be configured via file or env.
-    let admin_token_set = gateway
-        .admin_token_sha256
-        .as_deref()
+    // Admin token must be configured via file or env, and hashes must be 64-hex.
+    let mut admin_token_set = false;
+    if let Some(raw) = gateway.admin_token_sha256.as_deref() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                problems.push("invalid admin_token_sha256: expected 64 hex characters".to_string());
+            } else {
+                admin_token_set = true;
+            }
+        }
+    }
+    if let Some(creds) = gateway.admin_credentials.as_ref() {
+        if !creds.is_empty() {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut creds_valid = true;
+            for cred in creds {
+                let label = cred.label.trim();
+                if label.is_empty() || label.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    problems.push(
+                        "invalid admin credential label: must be non-empty without whitespace/control"
+                            .to_string(),
+                    );
+                    creds_valid = false;
+                }
+                let hash = cred.token_sha256.trim();
+                if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                    problems.push(format!(
+                        "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
+                    ));
+                    creds_valid = false;
+                }
+                if !seen.insert(label.to_ascii_lowercase()) {
+                    problems.push(format!("duplicate admin credential label '{label}'"));
+                    creds_valid = false;
+                }
+            }
+            if creds_valid {
+                admin_token_set = true;
+            }
+        }
+    }
+    if std::env::var("SCOPEGATE_ADMIN_TOKEN")
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
-        || gateway
-            .admin_credentials
-            .as_ref()
-            .map(|creds| {
-                !creds.is_empty()
-                    && creds
-                        .iter()
-                        .all(|c| !c.label.trim().is_empty() && !c.token_sha256.trim().is_empty())
-            })
-            .unwrap_or(false)
-        || std::env::var("SCOPEGATE_ADMIN_TOKEN")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
+    {
+        admin_token_set = true;
+    }
     if !admin_token_set {
         problems
             .push("admin_token_sha256 not set: /v1/* admin plane is unauthenticated".to_string());
@@ -452,9 +481,43 @@ pub fn doctor(config: &str) -> Result<(), String> {
             ));
         }
     }
-    // Audit algorithm should be sha256.
-    if gateway.audit_algorithm.as_deref() == Some("fnv") {
-        problems.push("audit_algorithm=fnv: non-cryptographic hash chain".to_string());
+    // Audit algorithm must be sha256 or hmac-sha256 (with non-empty audit_key).
+    match gateway.audit_algorithm.as_deref().unwrap_or("sha256") {
+        "sha256" => {}
+        "fnv1a64" => {
+            problems.push("audit_algorithm=fnv1a64: non-cryptographic hash chain".to_string());
+        }
+        "hmac-sha256" => {
+            let has_key = gateway
+                .audit_key
+                .as_deref()
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false);
+            if !has_key {
+                problems.push(
+                    "audit_algorithm=\"hmac-sha256\" requires non-empty audit_key".to_string(),
+                );
+            }
+        }
+        other => {
+            problems.push(format!(
+                "unsupported audit_algorithm {other:?}; expected sha256, fnv1a64, or hmac-sha256"
+            ));
+        }
+    }
+    // Cedar policy options are mutually exclusive.
+    if gateway.cedar_policy.is_some() && gateway.cedar_policy_path.is_some() {
+        problems.push("cedar_policy and cedar_policy_path are mutually exclusive".to_string());
+    }
+    // Request timeout, body size, and concurrency limits must be nonzero.
+    if gateway.request_timeout_secs == Some(0) {
+        problems.push("request_timeout_secs must be greater than 0".to_string());
+    }
+    if gateway.max_body_bytes == Some(0) {
+        problems.push("max_body_bytes must be greater than 0".to_string());
+    }
+    if gateway.max_concurrent_requests == Some(0) {
+        problems.push("max_concurrent_requests must be greater than 0".to_string());
     }
 
     if problems.is_empty() {
