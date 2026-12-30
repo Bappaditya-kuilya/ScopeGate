@@ -3,10 +3,12 @@
 #
 # ScopeGate Postgres validation (PRD §8.5 S2, §17 M8 scaffold).
 #
-# Validates the Postgres store adapter against a live PostgreSQL by running
-# `cargo test -p store --all-features`, which compiles the `postgres-sqlx`
-# feature and runs the env-gated live tests in
-# crates/store/tests/postgres_live.rs:
+# Validates the Postgres store adapter against a live PostgreSQL: runs
+# `cargo test -p store --all-features`, then the #[ignore]d live tests in
+# crates/store/tests/postgres_live.rs explicitly (--ignored) with the same
+# non-zero-pass guard as the PR/release `pg-tests` CI jobs, so a run that
+# silently executes zero live tests fails instead of looking green.
+# The live tests cover:
 #   * connect + apply migrations (apply_migrations) on a fresh DB
 #   * idempotent re-migrate (second run applies nothing)
 #   * health check (SELECT 1)
@@ -17,8 +19,16 @@
 #   SCOPEGATE_PG_URL        postgres URL to validate.
 #                           Unset => graceful skip, exit 0 (no Postgres available).
 #   SCOPEGATE_PG_CONTAINER_NAME   (default scopegate-pg-validate)
-#   SCOPEGATE_PG_IMAGE            (default postgres:15-alpine)
+#   SCOPEGATE_PG_IMAGE            (default postgres:16)
 #   SCOPEGATE_PG_HOST_PORT        host port used when we start a container (default 54333)
+#
+# Usage (same check the PR `pg-tests` job in .github/workflows/rust-ci.yml
+# runs against a postgres:16 service):
+#   SCOPEGATE_PG_URL=postgres://scopegate:scopegate@127.0.0.1:54333/scopegate \
+#     bash scripts/validate_postgres.sh
+# If nothing answers at that host:port and Docker is available, the script
+# starts a throwaway container from SCOPEGATE_PG_IMAGE (default postgres:16,
+# matching release/compose) on SCOPEGATE_PG_HOST_PORT and stops it afterwards.
 #
 # Exits 0 on success or graceful skip, non-zero on validation failure.
 set -euo pipefail
@@ -28,7 +38,7 @@ cd "$ROOT"
 
 PG_URL="${SCOPEGATE_PG_URL:-}"
 CONTAINER="${SCOPEGATE_PG_CONTAINER_NAME:-scopegate-pg-validate}"
-IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:15-alpine}"
+IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:16}"
 HOST_PORT="${SCOPEGATE_PG_HOST_PORT:-54333}"
 
 log() { echo "[validate_postgres] $*"; }
@@ -66,6 +76,13 @@ pg_port_open() {
 pg_parse_host_port "$PG_URL"
 
 started_by_us=false
+cleanup_container() {
+  if [[ "$started_by_us" == true ]]; then
+    log "stopping container $CONTAINER."
+    docker stop "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_container EXIT
 if [[ -z "$pg_host" || -z "$pg_port" ]]; then
   log "WARN: could not parse host:port from SCOPEGATE_PG_URL; assuming an existing Postgres is reachable."
 elif pg_port_open "$pg_host" "$pg_port"; then
@@ -113,14 +130,16 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 log "Running: cargo test -p store --all-features"
-log "         (live tests self-skip when SCOPEGATE_PG_URL is unset; here it is set,"
-log "          so they connect, migrate, and exercise audit append/verify against Postgres.)"
 cargo test -p store --all-features
 
-# ---- 4. Teardown container we started -------------------------------------
-if [[ "$started_by_us" == true ]]; then
-  log "stopping container $CONTAINER."
-  docker stop "$CONTAINER" >/dev/null 2>&1 || true
-fi
+log "Running live Postgres tests: cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1"
+# Live tests are #[ignore]d; without --ignored this validation would pass
+# running zero of them. The guard below (copied from the CI pg-tests jobs)
+# additionally fails the script if zero live tests pass.
+pg_log="$(mktemp)"
+trap 'rm -f "$pg_log"; cleanup_container' EXIT
+cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1 2>&1 | tee "$pg_log"
+grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "$pg_log"
+log "Postgres tests executed (non-zero pass count, zero ignored)."
 
 log "Postgres validation complete."
