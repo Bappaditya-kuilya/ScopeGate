@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL release-gate validation (the `pg-tests` job now runs the ignored tests explicitly; a passing gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -45,6 +45,19 @@ cargo deny check
 ```
 
 Record the commit SHA, toolchain, and output summary. `cargo audit` currently reports the known allowed chrono advisory `RUSTSEC-2026-0543`; do not hide new advisories.
+
+### Live Postgres tests (PR gate)
+
+The `pg-tests` job in [`.github/workflows/rust-ci.yml`](.github/workflows/rust-ci.yml) runs on every pull request (and push to `main`): it provisions a `postgres:16` service and runs the `#[ignore]`d live tests in `crates/store/tests/postgres_live.rs` with `--ignored`, failing if zero tests pass. The release workflow runs the same job before publishing, so store changes are gated before merge, not only at tag time.
+
+To run the same check locally, use [`scripts/validate_postgres.sh`](scripts/validate_postgres.sh) (defaults to the `postgres:16` image, matching release/compose; override with `SCOPEGATE_PG_IMAGE`):
+
+```bash
+SCOPEGATE_PG_URL=postgres://scopegate:scopegate@127.0.0.1:54333/scopegate \
+  bash scripts/validate_postgres.sh
+```
+
+If nothing answers at that host:port and Docker is available, the script starts a throwaway Postgres 16 container on `SCOPEGATE_PG_HOST_PORT` (default 54333), runs the store suite plus the live tests with the non-zero-pass guard, and stops the container afterwards. With `SCOPEGATE_PG_URL` unset it skips gracefully (exit 0).
 
 ### Attack bench, matrix, fuzz, load
 
@@ -158,26 +171,22 @@ cd ..
 
 ### Issue claiming
 
-**Fastest path — type `/claim` on the issue:**
+**Claim flow (verified method) — star, claim, approach, then work:**
 
-```
-/claim   (or /assign, /assign me)
-```
+1. **Star** this repository.
+2. **Claim** by commenting `/claim` (or `/assign`, `/assign me`) at the start of its own line in a comment on the issue — anywhere in the comment, but not inside a fenced code block. The bot verifies your star, then assigns you instantly if the issue is open and unassigned, adds `status:assigned`, and posts a confirmation. You may hold at most **5 open claimed issues** at once.
+3. **Approach**: before starting work, post a comment on the issue describing the problem in your own words and your planned approach.
+4. Open the pull request referencing the issue with `Closes #N`. Non-maintainer pull requests must pass the claim gate before merge: the bot verifies that the linked issue is assigned to the PR author and that the author has starred the repository. If either check fails, the PR gets one explanatory comment and the merge is blocked until it passes (maintainers and bots are exempt).
 
-The claim bot assigns you instantly if the issue is open and unassigned, adds the `status:assigned` label, and posts a confirmation. The command must be at the start of its own line in your comment — anywhere, e.g. after your planned approach — but not inside a fenced code block. You may hold at most **5 open claimed issues** at once. Use `/release` to give your claim back; maintainers can use `/unassign @user`.
+Use `/release` to give your claim back; maintainers can use `/unassign @user`. Claims with no activity are checked in at 7 days and released back to the pool at 10 days.
 
-**Star requirement by difficulty:**
-- `level 1` (beginner/docs/typos): open to all — no star required.
-- `level 2` or `level 3` (intermediate/complex): you must **star ScopeGate first**, then comment `/claim`. The bot checks your star status before assigning. If you haven't starred yet, it will tell you to star and try again.
+**Star requirement:** a star is required before claiming any issue, at every level. The bot checks your star status before assigning; if you have not starred, it will tell you to star and comment `/claim` again. (Starring is not required to open an issue, fork, or submit a pull request — only to claim work.)
 
-Starring is never required for level 1 — it only gates level 2/3 claims so those issues go to contributors who have signaled genuine interest in the project.
-
-**Manual path (equivalent):**
+**Manual path:** maintainers may assign manually only after verifying star status (e.g. when the bot's check fails) — otherwise use the claim flow above.
 
 1. Find an open issue with no assignee and no open PR. Good starting points: `good first issue` and WOCS starter issues (`wocs` + `level 1/2/3`).
-2. Comment on the issue with your planned approach and wait for a maintainer to assign you before starting.
-3. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
-4. Do not claim issues someone else is already working on.
+2. Work on one or two issues at a time. Release any issue you can no longer finish so others can pick it up.
+3. Do not claim issues someone else is already working on.
 
 ### Branch naming
 
