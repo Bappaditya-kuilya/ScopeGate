@@ -1106,8 +1106,8 @@ pub mod biscuit_adapter {
             );
             let builder = biscuit_auth::Biscuit::builder()
                 .code(code)
-                .map_err(|_| TokenError::Internal)?;
-            let biscuit = builder.build(keypair).map_err(|_| TokenError::Internal)?;
+                .map_err(map_biscuit_error)?;
+            let biscuit = builder.build(keypair).map_err(map_biscuit_error)?;
             biscuit.to_base64().map_err(|_| TokenError::Internal)
         }
 
@@ -1235,8 +1235,8 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            let block = block.code(code).map_err(|_| TokenError::Internal)?;
-            let attenuated = biscuit.append(block).map_err(|_| TokenError::Internal)?;
+            let block = block.code(code).map_err(map_biscuit_error)?;
+            let attenuated = biscuit.append(block).map_err(map_biscuit_error)?;
             attenuated.to_base64().map_err(|_| TokenError::Internal)
         }
 
@@ -1261,8 +1261,8 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            let block = block.code(code).map_err(|_| TokenError::Internal)?;
-            let attenuated = biscuit.append(block).map_err(|_| TokenError::Internal)?;
+            let block = block.code(code).map_err(map_biscuit_error)?;
+            let attenuated = biscuit.append(block).map_err(map_biscuit_error)?;
             attenuated.to_base64().map_err(|_| TokenError::Internal)
         }
 
@@ -1364,15 +1364,15 @@ pub mod biscuit_adapter {
                     Err(e) => return Err(e),
                 }
             }
-            return Err(if saw_key {
+            Err(if saw_key {
             last_error.unwrap_or(TokenError::UnknownKey)
-        } else {
-            TokenError::UnknownKey
-        });
+            } else {
+                TokenError::UnknownKey
+            })
         }
 
         /// Key-handling hook: verify an encoded token using any accepted root public key and a revocation store.
-        /// Fails closed if no key verifies.
+        /// Fails closed if no key verifies
         pub fn verify_with_store_any_root_key<I, S>(
             encoded: &str,
             store: &S,
@@ -1384,7 +1384,7 @@ pub mod biscuit_adapter {
             S: super::RevocationStore + ?Sized,
         {
             let mut saw_key = false;
-        let mut last_error = None;
+                let mut last_error = None;
             for root_public_key in root_public_keys {
                 saw_key = true;
                 let engine = Self::verifier(root_public_key);
@@ -1399,12 +1399,12 @@ pub mod biscuit_adapter {
                     Err(e) => return Err(e),
                 }
             }
-            return Err(if saw_key {
+            Err(if saw_key {
             last_error.unwrap_or(TokenError::UnknownKey)
         } else {
             TokenError::UnknownKey
-        });
-        }
+                        })
+            }
 
         /// Key-handling hook: verify with any accepted root key, enforce scope, and fail closed.
         pub fn verify_with_store_enforcing_scope_any_root_key<I, S>(
@@ -1437,11 +1437,11 @@ pub mod biscuit_adapter {
     }
 
     impl BiscuitKeyRing {
-        pub fn new() -> Self {
-            Self::default()
-        }
-
-        /// Add or replace a root public key under `kid`.
+            pub fn new() -> Self {
+                Self::default()
+            }
+    
+            /// Add or replace a root public key under `kid`.
         pub fn insert(&mut self, kid: impl Into<String>, key: biscuit_auth::PublicKey) {
             let kid = kid.into();
             if let Some(existing) = self.keys.iter_mut().find(|(k, _)| *k == kid) {
@@ -1624,14 +1624,13 @@ pub mod biscuit_adapter {
             BiscuitError::Format(_) => TokenError::MalformedToken,
             // Authorization/execution failures remain fail-closed; expiry and
             // revocation are refined from extracted claims by callers.
-            BiscuitError::FailedLogic(_)
-            | BiscuitError::RunLimit(_)
+            BiscuitError::FailedLogic(_) => TokenError::ScopeDenied { scope: String::new() },
+            BiscuitError::RunLimit(_)
             | BiscuitError::Execution(_)
             | BiscuitError::InternalError
-            | BiscuitError::AppendOnSealed
-            | BiscuitError::AlreadySealed
             => TokenError::Internal,
-        BiscuitError::Language(_)
+            BiscuitError::AppendOnSealed | BiscuitError::AlreadySealed => TokenError::MalformedToken,
+                BiscuitError::Language(_)
             | BiscuitError::ConversionError(_) => TokenError::MalformedToken,
         }
     }
