@@ -21,6 +21,12 @@
 #   SCOPEGATE_PG_CONTAINER_NAME   (default scopegate-pg-validate)
 #   SCOPEGATE_PG_IMAGE            (default postgres:16)
 #   SCOPEGATE_PG_HOST_PORT        host port used when we start a container (default 54333)
+#   SCOPEGATE_PG_ALLOW_DESTRUCTIVE  set to 1 to allow the live tests against a
+#                                 pre-existing database/container. The live tests
+#                                 reset the ScopeGate schema (DROP ... CASCADE),
+#                                 so never point this at data you want to keep.
+#                                 Not required for a fresh container this script
+#                                 creates itself (disposable by construction).
 #
 # Usage (same check the PR `pg-tests` job in .github/workflows/rust-ci.yml
 # runs against a postgres:16 service):
@@ -76,6 +82,7 @@ pg_port_open() {
 pg_parse_host_port "$PG_URL"
 
 started_by_us=false
+reused_existing=false
 cleanup_container() {
   if [[ "$started_by_us" == true ]]; then
     log "stopping container $CONTAINER."
@@ -86,11 +93,19 @@ trap cleanup_container EXIT
 if [[ -z "$pg_host" || -z "$pg_port" ]]; then
   log "WARN: could not parse host:port from SCOPEGATE_PG_URL; assuming an existing Postgres is reachable."
 elif pg_port_open "$pg_host" "$pg_port"; then
+  reused_existing=true
   log "existing Postgres reachable at $pg_host:$pg_port."
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   log "no Postgres answering at $pg_host:$pg_port; starting container $CONTAINER ($IMAGE) on $HOST_PORT:5432."
   existing="$(docker ps -aq -f "name=^${CONTAINER}$" 2>/dev/null || true)"
   if [[ -n "$existing" ]]; then
+    existing_image="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)"
+    if [[ "$existing_image" != "$IMAGE" ]]; then
+      log "ERROR: existing container $CONTAINER uses image '$existing_image', not '$IMAGE'." >&2
+      log "Remove it yourself (docker rm $CONTAINER) or set SCOPEGATE_PG_CONTAINER_NAME/SCOPEGATE_PG_IMAGE to match; refusing to validate against the wrong Postgres version." >&2
+      exit 1
+    fi
+    reused_existing=true
     docker start "$CONTAINER" >/dev/null 2>&1 || true
   else
     docker run -d --name "$CONTAINER" \
@@ -120,6 +135,15 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   fi
 else
   log "ERROR: SCOPEGATE_PG_URL set but Postgres not reachable at ${pg_host}:${pg_port}, and docker is unavailable." >&2
+  exit 1
+fi
+
+# ---- 2b. Destructive-test consent for pre-existing databases -------------
+# The live tests reset the ScopeGate schema (DROP ... CASCADE). A fresh
+# container created above is disposable; anything pre-existing is not.
+if [[ "$reused_existing" == true && "${SCOPEGATE_PG_ALLOW_DESTRUCTIVE:-}" != "1" ]]; then
+  log "ERROR: live tests reset the ScopeGate schema (destructive) and this run would use a pre-existing database/container." >&2
+  log "Re-run with SCOPEGATE_PG_ALLOW_DESTRUCTIVE=1 only if that database is disposable." >&2
   exit 1
 fi
 
