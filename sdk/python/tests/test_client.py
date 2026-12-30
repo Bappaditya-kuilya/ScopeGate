@@ -146,6 +146,21 @@ class RequestTests(unittest.TestCase):
         self.assertIn("q=a+b", fake.requests[0].full_url)
         self.assertNotIn("skip=", fake.requests[0].full_url)
 
+    def test_endpoint_quotes_reserved_path_params(self):
+        client = ScopeGateClient(base_url=BASE)
+        self.assertEqual(
+            client.endpoint("task", id="a/b?x=1#y z"),
+            "/v1/tasks/a%2Fb%3Fx%3D1%23y%20z",
+        )
+        self.assertEqual(
+            client.endpoint("task_revoke", id="task 1/2"),
+            "/v1/tasks/task%201%2F2/revoke",
+        )
+        self.assertEqual(client.endpoint("task", id="plain-123"), "/v1/tasks/plain-123")
+        self.assertEqual(client.endpoint("tasks"), "/v1/tasks")
+        with self.assertRaises(ScopeGateError):
+            client.endpoint("task")
+
 
 if __name__ == "__main__":
     unittest.main()
