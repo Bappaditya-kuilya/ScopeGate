@@ -36,7 +36,7 @@ jobs:
       # Blocking security gates (fast-fail before compile). Versions pinned;
       # fallback disabled so only prebuilt releases are ever installed.
       - name: Install security tools
-        uses: taiki-e/install-action@fa9a2497447b01f323a039fb99616ba813a2037 # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-audit@0.23.0,cargo-deny@0.22.3
           fallback: none
