@@ -58,7 +58,7 @@ jobs:
             if (levelLabels.length > 0 && !botComment) return; // human-labelled: locked
             if (botComment && botApplied && botApplied !== 'none' && levelLabels.length > 0 && levelLabels[0] !== botApplied) {
               // Human overrode the bot: mark locked (marker preserved) and stop.
-              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body: `${marker}\n🔒 Level locked by a maintainer (\`${levelLabels[0]}\`). The level bot will not re-apply labels on this PR.\n\napplied=locked`});
+              await github.rest.issues.updateComment({owner, repo, comment_id: botComment.id, body: `${marker}\n**Level locked.** A maintainer set \`${levelLabels[0]}\`. The level bot will not change labels on this pull request.\n\napplied=locked`});
               return;
             }
 
@@ -116,7 +116,7 @@ jobs:
             reasons.push(`${files.length} file(s), ${lines} changed line(s)`);
 
             const appliedTag = isOwnerAuthor ? 'none' : level;
-            const body = `${marker}\n🤖 **WOCS level evaluation:** ${isOwnerAuthor ? `suggested \`${level}\` (comment only — maintainer-authored PRs are not labelled)` : `applied \`${level}\``}\n\nReasons:\n${reasons.map(r => `- ${r}`).join('\n')}\n\nA maintainer confirms by keeping these labels before merge (points are recorded at merge). To override: change the level label yourself — the bot locks out after a manual change.\n\napplied=${appliedTag}`;
+            const body = `${marker}\n**WOCS level evaluation:** ${isOwnerAuthor ? `suggested \`${level}\` (comment only; maintainer-authored pull requests are not labelled)` : `applied \`${level}\``}.\n\nReasons:\n${reasons.map(r => `- ${r}`).join('\n')}\n\nA maintainer confirms this label before merge; points are recorded at merge. To override, change the level label — the bot then stops re-applying labels.\n\napplied=${appliedTag}`;
 
             if (!isOwnerAuthor) {
               for (const l of levelLabels) {

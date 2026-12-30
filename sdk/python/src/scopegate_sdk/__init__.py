@@ -221,8 +221,9 @@ class ScopeGateClient:
         path = ENDPOINTS.get(name)
         if not path:
             raise ScopeGateError(f"Unknown endpoint: {name}")
+        quoted = {k: urllib.parse.quote(str(v), safe="") for k, v in params.items()}
         try:
-            return path.format(**params)
+            return path.format(**quoted)
         except KeyError as e:
             raise ScopeGateError(f"Missing endpoint parameter: {e.args[0]}") from e
 

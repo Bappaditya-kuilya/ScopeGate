@@ -6,13 +6,20 @@ name: Issue claims
 #   /unassign @user   /unassign                     -> maintainer-only (admin/maintain), removes assignee
 # A command counts only at the start of its own line, anywhere in the comment
 # (not just the first line); first matching line wins, fenced code is ignored.
-# Star check is a soft reminder only: claiming always works; non-starrers get a one-line star nudge.
+# Claim flow (verified method): 1) star the repository, 2) comment /claim or
+# /assign, 3) post the problem understanding and planned approach on the issue
+# before starting work. A star is required before any claim (checked via GraphQL).
+# Stale claims: check-in after 7 days without assignee activity, released back
+# to the pool after 10 days (scheduled job below).
 # No checkout, no contributor code runs. Static-script only via github-script.
 
 on:
   # zizmor: ignore[dangerous-triggers] -- safe: no checkout; static script reads the comment payload only, assigns/labels via API.
   issue_comment:
     types: [created]
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ concurrency:
 jobs:
   claims:
     name: Process claim commands
+    if: github.event_name == 'issue_comment'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -73,54 +81,52 @@ jobs:
             };
 
             if (cmd === 'claim' || cmd === 'assign') {
-              if (fresh.state !== 'open') { await commentOnIssue('This issue is closed, so it cannot be claimed.'); return; }
+              if (fresh.state !== 'open') { await commentOnIssue(`@${sender.login} — this issue is closed and cannot be claimed.`); return; }
               const assignees = freshAssignees();
               if (assignees.length > 0) {
                 const who = assignees.includes(sender.login) ? 'you have already claimed this issue' : `already claimed by @${assignees[0]}`;
-                await commentOnIssue(`@${sender.login} — ${who}. Please pick an open unassigned issue instead.`);
+                await commentOnIssue(`@${sender.login} — ${who}. Choose an open, unassigned issue instead.`);
                 return;
               }
               const found = await github.rest.search.issuesAndPullRequests({
                 q: `repo:${owner}/${repo} is:issue is:open assignee:${sender.login}`,
               });
               if (found.data.total_count >= MAX_CLAIMS) {
-                await commentOnIssue(`@${sender.login} — you already have ${MAX_CLAIMS} open claimed issues (the maximum). Finish or \`/release\` one before claiming another.`);
+                await commentOnIssue(`@${sender.login} — you already hold ${MAX_CLAIMS} open claimed issues, the maximum. Release a claim with \`/release\` before claiming another.`);
                 return;
               }
-              // Star requirement: level 2 and level 3 issues need a star before claiming.
-              // Level 1 remains open to all (soft reminder only).
-              const issueLabels = (fresh.labels || []).map(l => l.name);
-              const needsStar = issueLabels.includes('level 2') || issueLabels.includes('level 3');
+              // Step 1 of the claim flow: star first. A verified star is required
+              // before any claim, at every level.
               let starred = false;
-              if (needsStar) {
-                try {
-                  // GraphQL, not REST listStargazers: the job-scoped GITHUB_TOKEN
-                  // gets 403 on the REST activity endpoint ("Resource not
-                  // accessible by integration"), which failed every level 2/3
-                  // claim. Public-repo GraphQL reads need only metadata access.
-                  const starQuery = 'query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){stargazers(first:100,after:$cursor){nodes{login} pageInfo{hasNextPage endCursor}}}}';
-                  let cursor = null;
-                  for (let page = 0; page < 50 && !starred; page++) {
-                    const res = await github.graphql(starQuery, {owner, name: repo, cursor});
-                    const sg = res.repository.stargazers;
-                    starred = sg.nodes.some(n => n.login.toLowerCase() === sender.login.toLowerCase());
-                    if (!sg.pageInfo.hasNextPage) break;
-                    cursor = sg.pageInfo.endCursor;
-                  }
-                } catch (e) {
-                  console.log(`star check failed: ${e.status || ''} ${e.message}`);
-                  await commentOnIssue(`@${sender.login} — I couldn't verify your star status (error ${e.status || 'unknown'}; maintainers can assign manually if you have starred). Please star ScopeGate, then comment \`/claim\` again.`);
-                  return;
+              try {
+                // Check via the user's starred repositories, not the repo's
+                // stargazer list: both REST and GraphQL stargazer endpoints
+                // return 403 "Resource not accessible by integration" for the
+                // job-scoped GITHUB_TOKEN (verified in Actions). The user-side
+                // starredRepositories connection is readable with this token.
+                const starQuery = 'query($user:String!,$cursor:String){user(login:$user){starredRepositories(first:100,after:$cursor){nodes{nameWithOwner} pageInfo{hasNextPage endCursor}}}}';
+                let cursor = null;
+                for (let page = 0; page < 50 && !starred; page++) {
+                  const res = await github.graphql(starQuery, {user: sender.login, cursor});
+                  const sr = res.user && res.user.starredRepositories;
+                  if (!sr) break;
+                  starred = sr.nodes.some(n => n.nameWithOwner.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+                  if (!sr.pageInfo.hasNextPage) break;
+                  cursor = sr.pageInfo.endCursor;
                 }
-                if (!starred) {
-                  await commentOnIssue(`@${sender.login} — This is a \`level 2\` or \`level 3\` issue. Please star ScopeGate first, then comment \`/claim\` again to be assigned.`);
-                  return;
-                }
+              } catch (e) {
+                console.log(`star check failed: ${e.status || ''} ${e.message}`);
+                await commentOnIssue(`@${sender.login} — star status could not be verified (error: ${String(e.message || e.status || 'unknown').split('\n')[0].slice(0, 120)}). If you have starred this repository, a maintainer can assign you manually. Otherwise, star the repository and comment \`/claim\` again.`);
+                return;
+              }
+              if (!starred) {
+                await commentOnIssue(`@${sender.login} — a star is required before claiming. Star the repository first, then comment \`/claim\` again.`);
+                return;
               }
               await github.rest.issues.addAssignees({owner, repo, issue_number: issueNumber, assignees: [sender.login]});
               await github.rest.issues.addLabels({owner, repo, issue_number: issueNumber, labels: ['status:assigned']});
-              let body = `@${sender.login} — issue claimed! You are assigned. Please open a PR within 7 days, or comment here with an update. Use \`/release\` if you can no longer work on it.`;
-              if (!starred) body += `\n\nIf ScopeGate helps you, a ⭐ on the repo helps others discover it — never required, just appreciated.`;
+              // Step 3 of the claim flow: approach before starting work.
+              const body = `@${sender.login} — you are assigned to this issue. Before starting work, post a comment here describing the problem in your own words and your planned approach. When you open the pull request, reference this issue with \`Closes #${issueNumber}\`. If there is no update for 7 days, the claim bot will check in; after 10 days without activity the claim is released back to the pool. Comment \`/release\` to give the claim back.`;
               await commentOnIssue(body);
               return;
             }
@@ -128,12 +134,12 @@ jobs:
             if (cmd === 'release' || cmd === 'unclaim') {
               const assignees = freshAssignees();
               if (!assignees.includes(sender.login)) {
-                await commentOnIssue(`@${sender.login} — you are not assigned to this issue, so there is nothing to release.`);
+                await commentOnIssue(`@${sender.login} — you are not assigned to this issue; there is nothing to release.`);
                 return;
               }
               await github.rest.issues.removeAssignees({owner, repo, issue_number: issueNumber, assignees: [sender.login]});
               await removeStatusLabelIfUnassigned();
-              await commentOnIssue(`@${sender.login} — claim released. This issue is open for anyone to claim with \`/claim\`.`);
+              await commentOnIssue(`@${sender.login} — your claim has been released. This issue is open for anyone to claim with \`/claim\`.`);
               return;
             }
 
@@ -146,13 +152,80 @@ jobs:
                 } catch (e) { isMaintainer = false; }
               }
               if (!isMaintainer) {
-                await commentOnIssue(`@${sender.login} — only maintainers can use \`/unassign\`. Participants can use \`/release\` to release their own claim.`);
+                await commentOnIssue(`@${sender.login} — \`/unassign\` is restricted to maintainers. Use \`/release\` to release your own claim.`);
                 return;
               }
               const target = (arg === 'me' ? sender.login : arg) || freshAssignees()[0];
-              if (!target) { await commentOnIssue('No assignee to remove from this issue.'); return; }
+              if (!target) { await commentOnIssue(`@${sender.login} — no assignee to remove from this issue.`); return; }
               await github.rest.issues.removeAssignees({owner, repo, issue_number: issueNumber, assignees: [target]});
               await removeStatusLabelIfUnassigned();
-              await commentOnIssue(`@${target} unassigned by maintainer @${sender.login}. This issue is open for anyone to claim with \`/claim\`.`);
+              await commentOnIssue(`@${target} — you have been unassigned by maintainer @${sender.login}. This issue is open for anyone to claim with \`/claim\`.`);
               return;
+            }
+
+  stale-claims:
+    name: Release stale claims
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check in on or release stale claims
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const DAY = 24 * 60 * 60 * 1000;
+            const CHECKIN_MARKER = '<!-- claim-checkin:v1 -->';
+            // Pure decision: idle >= 10 days -> release; idle >= 7 days and no
+            // check-in comment yet -> checkin; otherwise null.
+            const claimDecision = ({assignedAt, lastActivityAt, hasCheckin, now}) => {
+              const last = Math.max(assignedAt, lastActivityAt || 0);
+              const idleDays = (now - last) / DAY;
+              if (idleDays >= 10) return 'release';
+              if (idleDays >= 7 && !hasCheckin) return 'checkin';
+              return null;
+            };
+            const {owner, repo} = context.repo;
+            const found = await github.paginate(github.rest.search.issuesAndPullRequests, {
+              q: `repo:${owner}/${repo} is:issue is:open label:status:assigned`,
+            });
+            for (const iss of found) {
+              const assignees = (iss.assignees || []).map(a => a.login);
+              if (assignees.length !== 1) continue;
+              const login = assignees[0];
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {owner, repo, issue_number: iss.number});
+              let assignedAt = 0;
+              for (const ev of events) {
+                if (ev.event === 'assigned' && ev.assignee && ev.assignee.login.toLowerCase() === login.toLowerCase()) {
+                  assignedAt = Math.max(assignedAt, Date.parse(ev.created_at));
+                }
+              }
+              if (!assignedAt) continue;
+              let lastActivityAt = 0;
+              let hasCheckin = false;
+              for (const ev of events) {
+                const at = Date.parse(ev.created_at);
+                if (at <= assignedAt) continue;
+                if (ev.event === 'cross-referenced' && ev.actor && ev.actor.login.toLowerCase() === login.toLowerCase()) {
+                  lastActivityAt = Math.max(lastActivityAt, at);
+                }
+              }
+              const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number: iss.number});
+              for (const c of comments) {
+                const at = Date.parse(c.created_at);
+                if (c.user && c.user.login.toLowerCase() === login.toLowerCase() && at > assignedAt) {
+                  lastActivityAt = Math.max(lastActivityAt, at);
+                }
+                if ((c.body || '').includes(CHECKIN_MARKER) && at > assignedAt) hasCheckin = true;
+              }
+              const decision = claimDecision({assignedAt, lastActivityAt, hasCheckin, now: Date.now()});
+              if (decision === 'release') {
+                await github.rest.issues.removeAssignees({owner, repo, issue_number: iss.number, assignees: [login]});
+                await github.rest.issues.removeLabel({owner, repo, issue_number: iss.number, name: 'status:assigned'}).catch(() => {});
+                await github.rest.issues.createComment({owner, repo, issue_number: iss.number, body: `@${login} — this claim has been released after 10 days without activity, and the issue is back in the pool. Comment \`/claim\` to claim it again.`});
+              } else if (decision === 'checkin') {
+                await github.rest.issues.createComment({owner, repo, issue_number: iss.number, body: `${CHECKIN_MARKER}\n@${login} — checking in on this claim. Please post an update here. If there is no activity for 3 more days, the claim will be released back to the pool.`});
+              }
             }
