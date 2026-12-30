@@ -55,11 +55,12 @@ For every pull request, verify and comment on:
 
 ## Build and test commands
 
-- Rust (full gate, as CI): `cargo test --all --all-features`,
-  `cargo fmt --all --check`, clippy with `-D warnings`. Targeted runs such as
-  `cargo test -p core --all-features` are for iteration only.
-- TypeScript SDK: `cd sdk/ts && npm run typecheck && npm test` (the test
-  script does not typecheck)
+- Rust (full gate, as CI): `cargo test --all`, `cargo test --all --all-features`,
+  `cargo fmt --all --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+  `cargo audit`, `cargo deny check advisories licenses bans sources`.
+  Targeted runs such as `cargo test -p core --all-features` are for iteration only.
+- TypeScript SDK: `cd sdk/ts && npx --yes -p typescript tsc -p tsconfig.json --noEmit && npm test`
+  (the test script does not typecheck, and no TypeScript dependency is declared)
 - Python SDK: `python3 -m unittest discover -s sdk/python/tests`
 - Dashboard: `cd dashboard && npm run build`
 - Bench/fuzz: `python3 -m pytest bench -q`, `bash scripts/fuzz_smoke.sh`
