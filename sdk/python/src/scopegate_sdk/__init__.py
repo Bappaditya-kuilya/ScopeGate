@@ -24,8 +24,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional, Protocol, runtime_checkable
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any, Dict, Mapping, Optional, Protocol, Union, runtime_checkable
 
 __all__ = [
     "ScopeGateError",
@@ -139,8 +139,6 @@ class AuditQuery:
     limit: Optional[int] = None
     offset: Optional[int] = None
     verify: Optional[bool] = None
-    trace_id: Optional[str] = None  # accepted for forward-compat; may be ignored by API
-    cursor: Optional[str] = None
 
 
 @dataclass
@@ -170,7 +168,7 @@ class ApprovalsAPI(Protocol):
 
 @runtime_checkable
 class AuditAPI(Protocol):
-    def query(self, query: Optional[AuditQuery] = None, **kwargs: Any) -> Any: ...
+    def query(self, query: Union[AuditQuery, Mapping[str, Any], None] = None, **kwargs: Any) -> Any: ...
     def verify(self, scope: Optional[str] = None) -> Any: ...
 
 
@@ -564,16 +562,20 @@ class _HttpAudit(AuditAPI):
     def __init__(self, client: ScopeGateClient) -> None:
         self._client = client
 
-    def query(self, query: Optional[AuditQuery] = None, **kwargs: Any) -> Any:
-        q = query or AuditQuery(**kwargs)
-        body = {
-            "task_id": q.task_id,
-            "decision": q.decision,
-            "limit": q.limit,
-            "offset": q.offset,
-            "verify": q.verify,
-        }
-        body = {k: v for k, v in body.items() if v is not None}
+    def query(self, query: Union[AuditQuery, Mapping[str, Any], None] = None, **kwargs: Any) -> Any:
+        if query is not None and kwargs:
+            raise ScopeGateError("audit.query() takes a query object or keyword arguments, not both")
+        if isinstance(query, AuditQuery):
+            filters: Mapping[str, Any] = asdict(query)
+        elif query is None or isinstance(query, Mapping):
+            filters = kwargs if query is None else query
+        else:
+            raise ScopeGateError(f"audit.query() does not accept {type(query).__name__}")
+        body = {k: v for k, v in filters.items() if v is not None}
+        # The gateway ignores unknown fields and would return unfiltered events, so reject them here.
+        unsupported = sorted(str(k) for k in body.keys() - {f.name for f in fields(AuditQuery)})
+        if unsupported:
+            raise ScopeGateError(f"audit.query() does not support: {', '.join(unsupported)}")
         # Current gateway audit handler accepts JSON body (GET/POST); POST is widely compatible.
         return self._client.request("POST", self._client.endpoint("audit"), json_body=body)
 
