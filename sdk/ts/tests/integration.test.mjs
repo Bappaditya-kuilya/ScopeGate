@@ -305,26 +305,37 @@ test('integration: tools.call() extracts a successful MCP result', async (t) => 
   });
 });
 
-test('integration: tools.call() reports an MCP-level error', async (t) => {
+test('integration: tools.call() throws ScopeGateError on gateway HTTP 404 method-not-found', async (t) => {
+  const gatewayErrorBody = {
+    ok: false,
+    payload_json: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      error: {
+        code: -32601,
+        message: 'Method not found',
+      },
+      fail_closed: true,
+    }),
+    fail_closed: true,
+  };
   const server = await startServer((req, res) => {
-    sendJson(res, 200, {
-      ok: true,
-      payload_json: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        error: { code: -32601, message: 'method not found' },
-      }),
-      fail_closed: false,
-    });
+    sendJson(res, 404, gatewayErrorBody);
   });
   t.after(server.close);
 
   const client = new ScopeGateClient({ baseUrl: server.baseUrl, timeoutMs: 5000 });
-  const result = await client.tools.call('missing.tool');
 
-  assert.equal(result.ok, false);
-  assert.equal(result.error, 'method not found');
-  assert.equal(result.decision, 'error');
+  await assert.rejects(
+    () => client.tools.call('missing.tool'),
+    (error) => {
+      assert.ok(error instanceof ScopeGateError);
+      assert.equal(error.status, 404);
+      assert.equal(error.url, `${server.baseUrl}/mcp`);
+      assert.deepEqual(error.body, gatewayErrorBody);
+      return true;
+    },
+  );
   assert.equal(server.requests.length, 1);
   assert.equal(server.requests[0].method, 'POST');
   assert.equal(server.requests[0].url, '/mcp');
