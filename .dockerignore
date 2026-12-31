@@ -32,6 +32,11 @@ bench/
 *.db-shm
 *.log
 
+# Local env files (may hold secrets; Vite inlines VITE_* values into the bundle)
+**/.env
+**/.env.*
+!**/.env.example
+
 # Editor / OS
 .idea/
 .vscode/
