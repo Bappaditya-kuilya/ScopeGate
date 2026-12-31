@@ -25,7 +25,12 @@ test: ## Run the full Rust test suite (all features)
 test-default: ## Run the Rust test suite (default features, as in CI)
 	cargo test --all
 
-check: fmt clippy test-default test cargo-audit cargo-deny ## Full Rust pre-beta gate
+# Run the two cargo test suites sequentially (not as parallel prerequisites):
+# a broker test uses a fixed temp-file path, so overlapping runs under
+# `make -j check` could remove/overwrite each other's file.
+check: fmt clippy cargo-audit cargo-deny ## Full Rust pre-beta gate
+	$(MAKE) test-default
+	$(MAKE) test
 
 cargo-audit: ## Run cargo audit
 	cargo audit
