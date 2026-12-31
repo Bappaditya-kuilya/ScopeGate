@@ -14,10 +14,9 @@
 #   pack permits only `initialize`, `ping`, and `tools/list`; every `tools/call`
 #   (including `gateway.health`) requires an explicit configured permit. Replace
 #   its no-op rule with least-privilege rules or a Cedar policy before use.
-# - VITE_API_BASE_URL is baked into the dashboard at build time and must be a
-#   URL reachable from the visitor's browser. For local Compose use the
-#   default http://localhost:8081 (admin host port). For a public deploy,
-#   rebuild with your public gateway URL.
+# - The dashboard uses /api/ on its own origin. nginx forwards requests to
+#   gateway:8081. For protected endpoints, put an authenticated reverse proxy
+#   in front of the dashboard that supplies the admin bearer header on /api/.
 # - Secrets belong in environment variables or mounted files, never in Git.
 
 name: scopegate
@@ -100,7 +99,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.dashboard
       args:
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8081}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
         VITE_STREAM_PATH: ${VITE_STREAM_PATH:-/v1/stream}
         VITE_API_TIMEOUT_MS: ${VITE_API_TIMEOUT_MS:-10000}
     image: ${SCOPEGATE_DASHBOARD_IMAGE:-scopegate-dashboard:v0.5.0-beta.1}

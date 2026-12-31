@@ -133,7 +133,7 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 
 - No security sign-off or external audit; no hosted demo.
 - Native TLS is not built into the gateway binary; terminate TLS at a reverse proxy ([ADR-014](docs/adr/ADR-014-tls-termination.md)).
-- Postgres tail serialization uses an advisory lock, but live Postgres tests are env-gated and Postgres/S2/HA are not validated for production.
+- Postgres tail serialization uses an advisory lock. Live Postgres tests are env-gated locally (`scripts/validate_postgres.sh`, default `postgres:16`) and run on every PR via the `pg-tests` job in `.github/workflows/rust-ci.yml`; Postgres/S2/HA are still not validated for production.
 - Config `[[rule]]` resource globs (`*`/`?`) compile as exact literal resource matches under Cedar 4.15; use exact resources or a Cedar policy. Store permits cannot grant (veto-only).
 - Secret scrubbing covers resolved canary values and known secret marker patterns, not arbitrary encoded or semantic exfiltration.
 - Audit append-before-return and keyed verification are proven on covered MCP and mutating admin API paths, not every lifecycle/background path.

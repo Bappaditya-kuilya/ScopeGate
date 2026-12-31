@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL release-gate validation (the `pg-tests` job now runs the ignored tests explicitly; a passing gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -45,6 +45,19 @@ cargo deny check
 ```
 
 Record the commit SHA, toolchain, and output summary. `cargo audit` currently reports the known allowed chrono advisory `RUSTSEC-2026-0543`; do not hide new advisories.
+
+### Live Postgres tests (PR gate)
+
+The `pg-tests` job in [`.github/workflows/rust-ci.yml`](.github/workflows/rust-ci.yml) runs on every pull request (and push to `main`): it provisions a `postgres:16` service and runs the `#[ignore]`d live tests in `crates/store/tests/postgres_live.rs` with `--ignored`, failing if zero tests pass. The release workflow runs the same job before publishing, so store changes are gated before merge, not only at tag time.
+
+To run the same check locally, use [`scripts/validate_postgres.sh`](scripts/validate_postgres.sh) (defaults to the `postgres:16` image, matching release/compose; override with `SCOPEGATE_PG_IMAGE`):
+
+```bash
+SCOPEGATE_PG_URL=postgres://scopegate:scopegate@127.0.0.1:54333/scopegate \
+  bash scripts/validate_postgres.sh
+```
+
+If nothing answers at that host:port and Docker is available, the script starts a throwaway Postgres 16 container on `SCOPEGATE_PG_HOST_PORT` (default 54333), runs the store suite plus the live tests with the non-zero-pass guard, and stops the container afterwards. With `SCOPEGATE_PG_URL` unset it skips gracefully (exit 0).
 
 ### Attack bench, matrix, fuzz, load
 
