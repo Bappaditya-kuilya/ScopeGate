@@ -8,9 +8,11 @@ Covers implemented gateway surfaces where available: `/healthz`, `/readyz`,
 Pre-beta preview client: the gateway implements Cedar single-source policy, signed
 Biscuit verification, optional keyed audit, split admin/agent listeners, and stdio
 upstream dispatch, but the SDK itself is a thin stdlib HTTP wrapper without live
-integration tests or security sign-off. Native TLS, hardened release signing, and
-production guarantees remain incomplete. Treat responses as envelopes and verify
-behavior against the running gateway. See README.md and SECURITY.md.
+integration tests or security sign-off. The gateway has no native TLS (terminate it
+at a reverse proxy) and is not production-ready. `/mcp` is served by the agent
+listener; `/v1/*` and `/metrics` are served by the admin listener and require an
+admin bearer token. Treat responses as envelopes and verify behavior against the
+running gateway. See README.md and SECURITY.md.
 """
 
 from __future__ import annotations
@@ -219,8 +221,9 @@ class ScopeGateClient:
         path = ENDPOINTS.get(name)
         if not path:
             raise ScopeGateError(f"Unknown endpoint: {name}")
+        quoted = {k: urllib.parse.quote(str(v), safe="") for k, v in params.items()}
         try:
-            return path.format(**params)
+            return path.format(**quoted)
         except KeyError as e:
             raise ScopeGateError(f"Missing endpoint parameter: {e.args[0]}") from e
 

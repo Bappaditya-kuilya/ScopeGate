@@ -65,3 +65,36 @@ jobs:
 
       - name: Tests (all features - biscuit, cedar, rmcp)
         run: cargo test --all --all-features
+
+  pg-tests:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: scopegate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Live Postgres tests
+        env:
+          SCOPEGATE_PG_URL: postgres://postgres:scopegate@localhost:5432/postgres
+        run: |
+          set -o pipefail
+          cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1 2>&1 | tee pg-test.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' pg-test.log || { echo "::error::Live Postgres tests reported zero passes; check SCOPEGATE_PG_URL / test discovery."; exit 1; }

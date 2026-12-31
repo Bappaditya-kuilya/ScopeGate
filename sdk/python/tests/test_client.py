@@ -2,6 +2,7 @@
 
 import io
 import json
+import ssl
 import sys
 import unittest
 import urllib.error
@@ -146,6 +147,271 @@ class RequestTests(unittest.TestCase):
         self.assertIn("q=a+b", fake.requests[0].full_url)
         self.assertNotIn("skip=", fake.requests[0].full_url)
 
+    def test_endpoint_quotes_reserved_path_params(self):
+        client = ScopeGateClient(base_url=BASE)
+        self.assertEqual(
+            client.endpoint("task", id="a/b?x=1#y z"),
+            "/v1/tasks/a%2Fb%3Fx%3D1%23y%20z",
+        )
+        self.assertEqual(
+            client.endpoint("task_revoke", id="task 1/2"),
+            "/v1/tasks/task%201%2F2/revoke",
+        )
+        self.assertEqual(client.endpoint("task", id="plain-123"), "/v1/tasks/plain-123")
+        self.assertEqual(client.endpoint("tasks"), "/v1/tasks")
+        with self.assertRaises(ScopeGateError):
+            client.endpoint("task")
+
+
+
+class RawResponse(FakeResponse):
+    """Response with an arbitrary body and content type."""
+
+    def __init__(self, body, content_type):
+        super().__init__()
+        self._body = body
+        self.headers = {"Content-Type": content_type}
+
+
+class ScriptedOpener:
+    """Returns or raises the given outcomes in order; records requests and timeouts."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.requests = []
+        self.timeouts = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        self.timeouts.append(timeout)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def http_error(status, body=b""):
+    return urllib.error.HTTPError(f"{BASE}/x", status, "error", hdrs=None, fp=io.BytesIO(body))
+
+
+def sent_json(req):
+    return json.loads(req.data.decode("utf-8"))
+
+
+class ScriptedTestCase(unittest.TestCase):
+    def run_scripted(self, call, *outcomes, **client_kwargs):
+        """Run call(client) against scripted outcomes; return (result, opener, handlers)."""
+        opener = ScriptedOpener(*outcomes)
+        patcher, captured = patched_opener(opener)
+        client = ScopeGateClient(base_url=BASE, **client_kwargs)
+        with patcher:
+            result = call(client)
+        return result, opener, captured["handlers"]
+
+
+class ApiSurfaceTests(ScriptedTestCase):
+    def test_methods_send_expected_route_and_body(self):
+        cases = [
+            ("health", lambda c: c.health(), "GET", "/healthz", None),
+            ("ready", lambda c: c.ready(), "GET", "/readyz", None),
+            ("metrics", lambda c: c.metrics(), "GET", "/metrics", None),
+            ("create_task", lambda c: c.create_task({"task_id": "t1"}), "POST", "/v1/tasks", {"task_id": "t1"}),
+            ("list_tasks", lambda c: c.list_tasks(), "GET", "/v1/tasks", None),
+            ("get_task", lambda c: c.get_task("t1"), "GET", "/v1/tasks/t1", None),
+            ("revoke_task", lambda c: c.revoke_task("t1"), "POST", "/v1/tasks/t1/revoke", None),
+            (
+                "revoke_task with payload",
+                lambda c: c.revoke_task("t1", {"reason": "done"}),
+                "POST",
+                "/v1/tasks/t1/revoke",
+                {"reason": "done"},
+            ),
+            ("list_policies", lambda c: c.list_policies(), "GET", "/v1/policies", None),
+            ("upsert_policy", lambda c: c.upsert_policy({"id": "p1"}), "POST", "/v1/policies", {"id": "p1"}),
+            ("approvals.list", lambda c: c.approvals.list(), "GET", "/v1/approvals", None),
+            ("approvals.create", lambda c: c.approvals.create({"id": "a1"}), "POST", "/v1/approvals", {"id": "a1"}),
+            ("audit.verify", lambda c: c.audit.verify(), "GET", "/v1/audit/verify", None),
+            (
+                "audit.query omits unset fields",
+                lambda c: c.audit.query(sdkmod.AuditQuery(task_id="t1", offset=0)),
+                "POST",
+                "/v1/audit",
+                {"task_id": "t1", "offset": 0},
+            ),
+        ]
+        for name, call, method, path, body in cases:
+            with self.subTest(name):
+                _, opener, _ = self.run_scripted(call, FakeResponse({"status": "Ok"}))
+                self.assertEqual(len(opener.requests), 1)
+                req = opener.requests[0]
+                self.assertEqual((req.get_method(), req.full_url), (method, BASE + path))
+                if body is None:
+                    self.assertIsNone(req.data)
+                else:
+                    self.assertEqual(sent_json(req), body)
+                    self.assertEqual(req.get_header("Content-type"), "application/json")
+
+    def test_endpoint_rejects_unknown_name_and_missing_parameter(self):
+        client = ScopeGateClient(base_url=BASE)
+        with self.assertRaises(ScopeGateError):
+            client.endpoint("nope")
+        with self.assertRaises(ScopeGateError):
+            client.endpoint("task")
+
+    def test_no_authorization_header_without_token(self):
+        _, opener, _ = self.run_scripted(lambda c: c.health(), FakeResponse({}))
+        self.assertFalse(opener.requests[0].has_header("Authorization"))
+
+
+class ResponseHandlingTests(ScriptedTestCase):
+    def test_success_bodies_decoded_by_content_type(self):
+        cases = [
+            ("text", RawResponse(b"up 1\n", "text/plain; version=0.0.4"), "up 1\n"),
+            ("empty", RawResponse(b"", "application/json"), None),
+            ("malformed json", RawResponse(b"{oops", "application/json"), "{oops"),
+        ]
+        for name, response, expected in cases:
+            with self.subTest(name):
+                out, _, _ = self.run_scripted(lambda c: c.request("GET", "/x"), response)
+                self.assertEqual(out, expected)
+
+    def test_http_error_with_non_json_or_empty_body(self):
+        for raw, expected in [(b"upstream down", "upstream down"), (b"", None)]:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    self.run_scripted(lambda c: c.health(), http_error(502, raw))
+                self.assertEqual(cm.exception.status, 502)
+                self.assertEqual(cm.exception.body, expected)
+
+    def test_connection_failure_raises_sdk_error_without_status(self):
+        for name, call in [("request", lambda c: c.health()), ("stream", lambda c: c.stream())]:
+            with self.subTest(name):
+                with self.assertRaises(ScopeGateError) as cm:
+                    self.run_scripted(call, urllib.error.URLError("refused"))
+                self.assertNotIsInstance(cm.exception, ScopeGateHTTPError)
+
+
+class McpTests(ScriptedTestCase):
+    def test_mcp_wraps_jsonrpc_in_gateway_envelope(self):
+        _, opener, _ = self.run_scripted(
+            lambda c: c.mcp("tools/list", {"token": "biscuit"}, req_id=7, upstream="demo"), FakeResponse({})
+        )
+        body = sent_json(opener.requests[0])
+        self.assertEqual(opener.requests[0].full_url, f"{BASE}/mcp")
+        self.assertEqual(body["upstream"], "demo")
+        self.assertEqual(
+            json.loads(body["payload_json"]),
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"token": "biscuit"}},
+        )
+
+    def test_mcp_omits_unset_params_and_upstream(self):
+        _, opener, _ = self.run_scripted(lambda c: c.mcp("ping"), FakeResponse({}))
+        body = sent_json(opener.requests[0])
+        self.assertEqual(set(body), {"payload_json"})
+        self.assertNotIn("params", json.loads(body["payload_json"]))
+
+    def test_tool_call_sends_name_and_arguments_and_keeps_raw_envelope(self):
+        envelope = {"ok": True, "payload_json": '{"jsonrpc":"2.0","id":1,"result":{}}', "fail_closed": False}
+        result, opener, _ = self.run_scripted(
+            lambda c: c.tools.call("demo.echo", {"text": "hi"}), FakeResponse(envelope)
+        )
+        rpc = json.loads(sent_json(opener.requests[0])["payload_json"])
+        self.assertEqual(rpc["method"], "tools/call")
+        self.assertEqual(rpc["params"], {"name": "demo.echo", "arguments": {"text": "hi"}})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.raw, envelope)
+
+    def test_tool_call_never_reports_failure_as_ok(self):
+        failures = [
+            {"ok": False, "payload_json": "{}", "fail_closed": True},
+            {"jsonrpc": "2.0", "id": 1, "error": {"code": -32003, "message": "denied"}},
+        ]
+        for payload in failures:
+            with self.subTest(payload=payload):
+                result, _, _ = self.run_scripted(lambda c: c.tools.call("demo.echo"), FakeResponse(payload))
+                self.assertFalse(result.ok)
+        self.assertEqual(result.error, "denied")
+
+    def test_tool_call_policy_denial_raises_with_envelope(self):
+        denial = {"ok": False, "payload_json": "{}", "fail_closed": True}
+        with self.assertRaises(ScopeGateHTTPError) as cm:
+            self.run_scripted(lambda c: c.tools.call("demo.echo"), http_error(403, json.dumps(denial).encode()))
+        self.assertEqual(cm.exception.status, 403)
+        self.assertEqual(cm.exception.body, denial)
+
+
+class ApprovalTests(ScriptedTestCase):
+    def test_get_unwraps_record_and_quotes_id(self):
+        payload = {"status": "Ok", "body": {"id": "a b?c", "status": "pending", "tool": "demo.echo"}}
+        result, opener, _ = self.run_scripted(lambda c: c.approvals.get("a b?c"), FakeResponse(payload))
+        self.assertEqual(opener.requests[0].full_url, f"{BASE}/v1/approvals/a%20b%3Fc")
+        self.assertEqual((result.approval_id, result.status, result.tool), ("a b?c", "pending", "demo.echo"))
+        self.assertEqual(result.raw, payload)
+
+    def test_resolve_uses_path_endpoint(self):
+        payload = {"status": "Ok", "body": {"id": "a1", "status": "denied"}}
+        result, opener, _ = self.run_scripted(lambda c: c.approvals.resolve("a1", "deny"), FakeResponse(payload))
+        self.assertEqual([r.full_url for r in opener.requests], [f"{BASE}/v1/approvals/a1/resolve"])
+        self.assertEqual(sent_json(opener.requests[0]), {"action": "deny", "decision": "deny"})
+        self.assertEqual(result.status, "denied")
+
+    def test_resolve_falls_back_only_when_path_endpoint_is_unavailable(self):
+        for status in (404, 405, 501):
+            with self.subTest(status=status):
+                _, opener, _ = self.run_scripted(
+                    lambda c: c.approvals.resolve("a1", "approve", "ok"), http_error(status), FakeResponse({})
+                )
+                self.assertEqual(opener.requests[1].full_url, f"{BASE}/v1/approvals")
+                self.assertEqual(
+                    sent_json(opener.requests[1]),
+                    {"id": "a1", "action": "approve", "decision": "approve", "reason": "ok"},
+                )
+
+    def test_resolve_does_not_retry_rejected_decisions(self):
+        for status in (401, 403, 409, 503):
+            with self.subTest(status=status):
+                opener = ScriptedOpener(http_error(status), FakeResponse({}))
+                patcher, _ = patched_opener(opener)
+                with patcher, self.assertRaises(ScopeGateHTTPError) as cm:
+                    ScopeGateClient(base_url=BASE).approvals.resolve("a1", "approve")
+                self.assertEqual(cm.exception.status, status)
+                self.assertEqual(len(opener.requests), 1)
+
+
+class StreamAndTlsTests(ScriptedTestCase):
+    def test_stream_returns_open_response_with_sse_headers(self):
+        response = FakeResponse({})
+        result, opener, handlers = self.run_scripted(lambda c: c.stream(), response, token="t", timeout_s=12)
+        req = opener.requests[0]
+        self.assertIs(result, response)
+        self.assertEqual(req.full_url, f"{BASE}/v1/stream")
+        self.assertTrue(req.get_header("Accept").startswith("text/event-stream"))
+        self.assertEqual(req.get_header("Authorization"), "Bearer t")
+        self.assertIsInstance(handlers[0], sdkmod._NoRedirectHandler)
+        self.assertEqual(opener.timeouts, [12])
+
+    def test_stream_timeout_override(self):
+        _, opener, _ = self.run_scripted(lambda c: c.stream(timeout_s=60), FakeResponse({}), timeout_s=12)
+        self.assertEqual(opener.timeouts, [60])
+
+    def test_stream_http_error_preserves_status_and_body(self):
+        with self.assertRaises(ScopeGateHTTPError) as cm:
+            self.run_scripted(lambda c: c.stream(), http_error(401, b'{"fail_closed": true}'))
+        self.assertEqual(cm.exception.status, 401)
+        self.assertEqual(cm.exception.body, {"fail_closed": True})
+
+    def test_tls_verification_disabled_only_on_explicit_opt_out(self):
+        for verify in (True, False):
+            for name, call in [("request", lambda c: c.health()), ("stream", lambda c: c.stream())]:
+                with self.subTest(verify=verify, call=name):
+                    patcher, captured = patched_opener(ScriptedOpener(FakeResponse({})))
+                    with patcher:
+                        call(ScopeGateClient(base_url="https://localhost:8443", verify_tls=verify))
+                    contexts = [
+                        h._context for h in captured["handlers"] if isinstance(h, urllib.request.HTTPSHandler)
+                    ]
+                    # With no explicit HTTPS handler, urllib installs its own verifying default.
+                    self.assertEqual([c.verify_mode for c in contexts], [] if verify else [ssl.CERT_NONE])
 
 if __name__ == "__main__":
     unittest.main()
