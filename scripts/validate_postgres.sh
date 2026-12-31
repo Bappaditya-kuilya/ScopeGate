@@ -3,10 +3,12 @@
 #
 # ScopeGate Postgres validation (PRD §8.5 S2, §17 M8 scaffold).
 #
-# Validates the Postgres store adapter against a live PostgreSQL by running
-# `cargo test -p store --all-features`, which compiles the `postgres-sqlx`
-# feature and runs the env-gated live tests in
-# crates/store/tests/postgres_live.rs:
+# Validates the Postgres store adapter against a live PostgreSQL: runs
+# `cargo test -p store --all-features`, then the #[ignore]d live tests in
+# crates/store/tests/postgres_live.rs explicitly (--ignored) with the same
+# non-zero-pass guard as the PR/release `pg-tests` CI jobs, so a run that
+# silently executes zero live tests fails instead of looking green.
+# The live tests cover:
 #   * connect + apply migrations (apply_migrations) on a fresh DB
 #   * idempotent re-migrate (second run applies nothing)
 #   * health check (SELECT 1)
@@ -17,8 +19,22 @@
 #   SCOPEGATE_PG_URL        postgres URL to validate.
 #                           Unset => graceful skip, exit 0 (no Postgres available).
 #   SCOPEGATE_PG_CONTAINER_NAME   (default scopegate-pg-validate)
-#   SCOPEGATE_PG_IMAGE            (default postgres:15-alpine)
+#   SCOPEGATE_PG_IMAGE            (default postgres:16)
 #   SCOPEGATE_PG_HOST_PORT        host port used when we start a container (default 54333)
+#   SCOPEGATE_PG_ALLOW_DESTRUCTIVE  set to 1 to allow the live tests against a
+#                                 pre-existing database/container. The live tests
+#                                 reset the ScopeGate schema (DROP ... CASCADE),
+#                                 so never point this at data you want to keep.
+#                                 Not required for a fresh container this script
+#                                 creates itself (disposable by construction).
+#
+# Usage (same check the PR `pg-tests` job in .github/workflows/rust-ci.yml
+# runs against a postgres:16 service):
+#   SCOPEGATE_PG_URL=postgres://scopegate:scopegate@127.0.0.1:54333/scopegate \
+#     bash scripts/validate_postgres.sh
+# If nothing answers at that host:port and Docker is available, the script
+# starts a throwaway container from SCOPEGATE_PG_IMAGE (default postgres:16,
+# matching release/compose) on SCOPEGATE_PG_HOST_PORT and stops it afterwards.
 #
 # Exits 0 on success or graceful skip, non-zero on validation failure.
 set -euo pipefail
@@ -28,7 +44,7 @@ cd "$ROOT"
 
 PG_URL="${SCOPEGATE_PG_URL:-}"
 CONTAINER="${SCOPEGATE_PG_CONTAINER_NAME:-scopegate-pg-validate}"
-IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:15-alpine}"
+IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:16}"
 HOST_PORT="${SCOPEGATE_PG_HOST_PORT:-54333}"
 
 log() { echo "[validate_postgres] $*"; }
@@ -66,14 +82,32 @@ pg_port_open() {
 pg_parse_host_port "$PG_URL"
 
 started_by_us=false
+reused_existing=false
+cleanup_container() {
+  if [[ "$started_by_us" == true ]]; then
+    log "stopping container $CONTAINER."
+    docker stop "$CONTAINER" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_container EXIT
 if [[ -z "$pg_host" || -z "$pg_port" ]]; then
+  # Unparsed/socket URLs may still reach a real database, so destructive tests need consent.
+  reused_existing=true
   log "WARN: could not parse host:port from SCOPEGATE_PG_URL; assuming an existing Postgres is reachable."
 elif pg_port_open "$pg_host" "$pg_port"; then
+  reused_existing=true
   log "existing Postgres reachable at $pg_host:$pg_port."
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   log "no Postgres answering at $pg_host:$pg_port; starting container $CONTAINER ($IMAGE) on $HOST_PORT:5432."
   existing="$(docker ps -aq -f "name=^${CONTAINER}$" 2>/dev/null || true)"
   if [[ -n "$existing" ]]; then
+    existing_image="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)"
+    if [[ "$existing_image" != "$IMAGE" ]]; then
+      log "ERROR: existing container $CONTAINER uses image '$existing_image', not '$IMAGE'." >&2
+      log "Remove it yourself (docker rm $CONTAINER) or set SCOPEGATE_PG_CONTAINER_NAME/SCOPEGATE_PG_IMAGE to match; refusing to validate against the wrong Postgres version." >&2
+      exit 1
+    fi
+    reused_existing=true
     docker start "$CONTAINER" >/dev/null 2>&1 || true
   else
     docker run -d --name "$CONTAINER" \
@@ -106,6 +140,15 @@ else
   exit 1
 fi
 
+# ---- 2b. Destructive-test consent for pre-existing databases -------------
+# The live tests reset the ScopeGate schema (DROP ... CASCADE). A fresh
+# container created above is disposable; anything pre-existing is not.
+if [[ "$reused_existing" == true && "${SCOPEGATE_PG_ALLOW_DESTRUCTIVE:-}" != "1" ]]; then
+  log "ERROR: live tests reset the ScopeGate schema (destructive) and this run would use a pre-existing database/container." >&2
+  log "Re-run with SCOPEGATE_PG_ALLOW_DESTRUCTIVE=1 only if that database is disposable." >&2
+  exit 1
+fi
+
 # ---- 3. Run store test suite (postgres-sqlx feature + live PG tests) ------
 if ! command -v cargo >/dev/null 2>&1; then
   log "ERROR: cargo not found. Run scripts/check_rust_toolchain.sh." >&2
@@ -113,14 +156,16 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 log "Running: cargo test -p store --all-features"
-log "         (live tests self-skip when SCOPEGATE_PG_URL is unset; here it is set,"
-log "          so they connect, migrate, and exercise audit append/verify against Postgres.)"
 cargo test -p store --all-features
 
-# ---- 4. Teardown container we started -------------------------------------
-if [[ "$started_by_us" == true ]]; then
-  log "stopping container $CONTAINER."
-  docker stop "$CONTAINER" >/dev/null 2>&1 || true
-fi
+log "Running live Postgres tests: cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1"
+# Live tests are #[ignore]d; without --ignored this validation would pass
+# running zero of them. The guard below (copied from the CI pg-tests jobs)
+# additionally fails the script if zero live tests pass.
+pg_log="$(mktemp)"
+trap 'rm -f "$pg_log"; cleanup_container' EXIT
+cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1 2>&1 | tee "$pg_log"
+grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "$pg_log"
+log "Postgres tests executed (non-zero pass count, zero ignored)."
 
 log "Postgres validation complete."
