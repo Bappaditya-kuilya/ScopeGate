@@ -252,7 +252,7 @@ impl GatewayConfig {
         {
             creds.push(AdminCredentialConfig {
                 label: "admin".to_string(),
-                token_sha256: hash.to_string(),
+                token_sha256: hash.to_ascii_lowercase(),
             });
         }
         creds
@@ -634,12 +634,6 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
             use sha2::{Digest, Sha256};
             let mut hasher = Sha256::new();
             hasher.update(v.trim().as_bytes());
-            if !cfg.admin_credentials.is_empty() {
-                tracing::warn!(
-                    labeled_count = cfg.admin_credentials.len(),
-                    "SCOPEGATE_ADMIN_TOKEN is set alongside [[gateway.admin_credentials]]; preserving labeled credentials and registering env token under label \"admin\""
-                );
-            }
             cfg.admin_token_sha256 = Some(format!("{:x}", hasher.finalize()));
         }
     }
@@ -1085,6 +1079,18 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     };
     validate_cedar_config(&cfg)?;
     validate_admin_credentials(&cfg)?;
+    if !cfg.admin_credentials.is_empty()
+        && cfg
+            .admin_token_sha256
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    {
+        tracing::warn!(
+            labeled_count = cfg.admin_credentials.len(),
+            "both [[gateway.admin_credentials]] and admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN are configured; preserving labeled credentials alongside the single token under label \"admin\". Remove admin_token_sha256 or unset SCOPEGATE_ADMIN_TOKEN if you only want labeled principals authorized"
+        );
+    }
     validate_audit_config(&cfg)?;
     validate_limits_config(&cfg)?;
     Ok(cfg)
@@ -1520,6 +1526,18 @@ token_sha256 = "{shared_hash}"
             err.contains("conflicting admin credential token_sha256"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn effective_admin_credentials_normalizes_uppercase_single_token_digest() {
+        let lower = "ab".repeat(32);
+        let upper = lower.to_ascii_uppercase();
+        let toml = format!("[gateway]\nadmin_token_sha256 = \"{upper}\"\n");
+        let cfg = parse_gateway_config_strict(&toml).unwrap();
+        let effective = cfg.effective_admin_credentials();
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].label, "admin");
+        assert_eq!(effective[0].token_sha256, lower);
     }
 
     #[test]
