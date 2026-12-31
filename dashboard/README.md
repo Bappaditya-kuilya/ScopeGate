@@ -42,14 +42,54 @@ DASHBOARD_URL=http://127.0.0.1:4173 npx playwright test e2e/a11y.spec.ts
 
 This is a scaffold, not a CI gate and not an accessibility sign-off; no pass result is claimed. The test file sits outside `src/` so `tsc -b` does not type-check it. `npm ci` removes the temporary tooling and restores the locked dependency tree.
 
-## Config
+## Connect to a local gateway
 
-- `VITE_API_BASE_URL` — gateway base URL (see `.env.example`)
-- `VITE_API_TOKEN` — optional bearer token
-- `VITE_STREAM_PATH` — SSE path (default `/v1/stream`)
-- `VITE_API_TIMEOUT_MS` — request timeout
+From the repository root, start the gateway in a terminal. Use a fresh local
+admin token and keep it private.
 
-When unset/unreachable, screens use mock data/fallback behavior and stream falls back to mock events where applicable.
+```bash
+export SCOPEGATE_ADMIN_TOKEN="$(openssl rand -hex 32)"
+cargo run --locked -p gateway
+```
+
+The agent listener defaults to `http://127.0.0.1:8080` and the admin listener
+to `http://127.0.0.1:8081`. In a second terminal, use the same token and run
+the dashboard from `dashboard/`.
+
+```bash
+export VITE_API_BASE_URL=/gateway
+export VITE_API_TOKEN='<same local admin token>'
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite (normally `http://127.0.0.1:5173`). The dev
+server proxies `/gateway` to `http://127.0.0.1:8081`, removing the prefix.
+This keeps browser requests same-origin because the gateway does not enable
+cross-origin browser access by default. For a CORS-enabled local proxy or
+gateway, `VITE_API_BASE_URL` can instead be its full URL. The admin token is
+sent as an `Authorization: Bearer` header on API requests.
+
+On Timeline, check the **live** badge. A fresh gateway may have no audit
+events, so an empty timeline can still be live. In browser developer tools,
+confirm `/gateway/v1/audit` returns HTTP 200 with a gateway response. A **mock**
+badge or gateway error indicates fallback. Check the admin listener, token,
+and browser network errors, then refresh. Some screens and the event stream
+can still use mock data when their endpoints are unavailable.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | empty | API base URL; empty enables mock mode. Use `/gateway` for the local dev proxy. |
+| `VITE_API_TOKEN` | empty | Admin bearer token for API requests. |
+| `VITE_STREAM_PATH` | `/v1/stream` | Event stream path. |
+| `VITE_API_TIMEOUT_MS` | `10000` | API request timeout in milliseconds. |
+
+Restart Vite after changing environment variables or `.env.local`. Values
+prefixed with `VITE_` are exposed to the browser and embedded in builds. Use
+this token only for local development, never commit it or deploy it in a
+public build. Browser EventSource cannot attach the bearer header, so an
+authenticated stream may fall back to mock events. The dev proxy is not a
+production authentication solution.
 
 ## Current integration notes (factual)
 
