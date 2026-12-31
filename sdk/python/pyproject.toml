@@ -5,19 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "scopegate-sdk"
 version = "0.0.1.dev0"
-description = "ScopeGate Python SDK (API-shaped scaffold; runtime transport/integration pending)"
+description = "Preview stdlib-only Python HTTP client for the ScopeGate gateway"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []
 
 [project.optional-dependencies]
-# Planned once runtime client is implemented:
-# http = ["httpx>=0.27"]
-# dev = ["pytest", "ruff", "mypy"]
+dev = ["pytest>=8.0"]
 
 [project.urls]
-Repository = "https://example.invalid/scopegate"
-Documentation = "https://example.invalid/scopegate/docs"
+Repository = "https://github.com/Bappaditya-kuilya/ScopeGate"
+Documentation = "https://github.com/Bappaditya-kuilya/ScopeGate/blob/main/sdk/python/README.md"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -25,4 +23,5 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# TODO: add real HTTP/MCP transport deps, tests, lint/typecheck, and publish tooling when APIs stabilize.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
