@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hosted demo, live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -70,7 +70,11 @@ bash scripts/fuzz_smoke.sh                # builds and runs 5 parser fuzz smoke 
 bash scripts/run_load_test.sh             # 30 s loopback load smoke baseline; target_met=false
 ```
 
-Expected latest clean managed matrix (2026-12-23): baseline `48 passed, 0 xfailed`; dryrun `46 passed, 2 xfailed` (dryrun audit-only policy denials cannot be hard-denied, explicitly xfailed); enforce `48 passed, 0 xfailed`. These are local loopback evidence, not independent security review or production capacity proof.
+Expected latest clean managed matrix (2026-12-23): baseline `47 passed, 0 xfailed`; dryrun `45 passed, 2 xfailed` (dryrun audit-only policy denials cannot be hard-denied, explicitly xfailed); enforce `47 passed, 0 xfailed`. These are the recorded local loopback results, not independent security review or production capacity proof.
+
+With the current 48-test collection, the expected next managed matrix totals are baseline/enforce `48 passed, 0 xfailed` and dryrun `46 passed, 2 xfailed`. These are expected counts, not yet verified by a regenerated matrix run.
+
+See [`bench/README.md`](bench/README.md), [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md), and [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md). When testing admin bearer behavior, configure `SCOPEGATE_ADMIN_TOKEN`; managed bench scripts set it for live admin probes.
 
 ### Dashboard
 

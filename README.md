@@ -6,7 +6,7 @@ ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions ar
 
 Tokens are issued offline via `scopegatectl token issue`; the private root key stays client-side and the gateway is configured with the root **public** key only. The default audit chain is unkeyed SHA-256 (tamper-evidence only). Optional `audit_algorithm = "hmac-sha256"` with an `audit_key` stores per-entry HMAC signatures; the key is supplied to the gateway at runtime and is not persisted in the store.
 
-> **Status:** Pre-beta preview. See [`SECURITY.md`](SECURITY.md) — do not treat this repository as production-hardened or security-audited. Native TLS, security sign-off, HA/S2 validation, and production readiness remain incomplete; the v0.5.0-beta.1 prerelease includes signed release artifacts.
+> **Status:** Pre-beta preview. See [`SECURITY.md`](SECURITY.md) — do not treat this repository as production-hardened or security-audited. Native TLS, security sign-off, HA/S2 validation, hosted demo, and production readiness remain incomplete; the v0.5.0-beta.1 prerelease includes signed release artifacts.
 
 ## Quickstart
 
@@ -112,7 +112,7 @@ Attack bench and managed matrix:
 ```bash
 python3 -m pip install -r bench/requirements.txt
 python3 -m pytest bench -q          # unconfigured baseline: 39 passed, 9 xfailed
-./bench/ci_artifacts.sh matrix     # managed baseline/enforce: 48 passed, 0 xfailed; dryrun: 46 passed, 2 xfailed
+./bench/ci_artifacts.sh matrix     # expected next matrix: baseline/enforce 48 passed, 0 xfailed; dryrun 46 passed, 2 xfailed (not yet verified)
 ```
 
 Fuzz smoke (five parser targets, short smoke run — not a long fuzz campaign):

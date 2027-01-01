@@ -113,11 +113,16 @@ Live enforcement evidence path: run `SCOPEGATE_GATEWAY_URL=http://localhost:8080
 
 Scenario coverage is self-contained in `test_attack_suite.py` and `METHODOLOGY.md`: local models cover scope attenuation/no-inflation, routing and unknown-capability handling, malformed/oversized/depth/pow input bounds, hash-chain tamper detection, secret marker redaction, and taint/rug-pull models; gateway-dependent live cases cover injection egress, concurrent MCP isolation, rug-pull pinning, secret redaction, and live policy/latency probes with explicit xfail reasons when unconfigured. Scenarios run entirely from this repository.
 
-## Verified defaults and matrix (2026-12-23)
+## Recorded defaults and managed matrix
 
 - Unconfigured local run: **39 passed, 9 xfailed** (live-gateway cases explicitly xfailed; not enforce-mode proof).
-- Managed live-gateway matrix (`BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix`) starts a fresh local SQLite+stdio gateway per mode on free loopback agent/admin ports:
-  - `baseline`: **48 passed, 0 xfailed** — JUnit/JSON/Markdown artifacts under `bench/artifacts/matrix/baseline/`
-  - `dryrun`: **46 passed, 2 xfailed** — dry-run policy denials are audit-only and explicitly xfailed under `bench/artifacts/matrix/dryrun/`
-  - `enforce`: **48 passed, 0 xfailed** — artifacts under `bench/artifacts/matrix/enforce/`
-- Summary: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. These are local loopback enforcement evidence, not an independent security audit or enforce-mode sign-off for production.
+- Recorded managed live-gateway matrix (2026-12-23), from the committed artifacts:
+  - `baseline`: **47 passed, 0 xfailed**
+  - `dryrun`: **45 passed, 2 xfailed** (dry-run policy denials are audit-only and explicitly xfailed)
+  - `enforce`: **47 passed, 0 xfailed**
+- With the current 48-test collection, expected next managed matrix totals are:
+  - `baseline`: **48 passed, 0 xfailed**
+  - `dryrun`: **46 passed, 2 xfailed**
+  - `enforce`: **48 passed, 0 xfailed**
+    These are expected counts, not yet verified by a regenerated matrix run.
+- Recorded artifacts: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. The committed artifacts retain the 2026-12-23 results above. These are local loopback enforcement evidence, not an independent security audit or enforce-mode sign-off for production.
