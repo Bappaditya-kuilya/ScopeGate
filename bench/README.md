@@ -3,6 +3,7 @@
 Pytest-based attack benchmark harness for ScopeGate. Maps attack classes to named test cases, implements gateway-independent local models where possible, and marks gateway-dependent cases as **xfail** with explicit reasons. Supports live gateway integration for enforcement evidence when a local gateway endpoint is available.
 
 ## Pass/fail/xfail semantics
+
 - **pass**: attack modeled locally and defense/invariant holds (or benign baseline behaves correctly, or live-enforced integration evidence observed).
 - **fail/error**: invariant broken or harness/test defect (CI-failing).
 - **xfail**: gateway-dependent capability not currently enforced/provable, or live integration case when endpoint not configured/reachable; documented reason in test output and captured explicitly in reports/artifacts, does not fail CI by default.
@@ -12,6 +13,7 @@ Pytest-based attack benchmark harness for ScopeGate. Maps attack classes to name
 - **Live gateway configured (`SCOPEGATE_GATEWAY_URL` reachable):** live integration probe/policy-denial/latency/E2E cases can pass when enforced; cases that cannot be proven on the configured gateway xfail with precise reasons (no fake pass).
 
 ## Layout
+
 - `test_attack_suite.py` — named cases per attack class (injection exfil, scope escalation, confused deputy, tool poisoning, rug pull, secret leak, DoS inputs, audit tamper).
 - `harness.py` — local models: hash-chain audit log + tamper verification, scope attenuation/inflation checks, budget/DoS guards, task-spec validation, clean routing lookup, secret/taint/rug-pull/drift helpers, latency/timing measurements (`TimingRecord`, `measure_call`, `time_block`, `summarize_latencies`), and live gateway helpers (`LiveGateway`, `gateway_env_summary`).
 - `conftest.py` — `--bench-mode` / `$SCOPEGATE_BENCH_MODE` (`baseline|dryrun|enforce`), `--gateway-url` / `$SCOPEGATE_GATEWAY_URL`, latency record collection, and `BENCH_LATENCY_OUT` artifact export.
@@ -23,6 +25,7 @@ Pytest-based attack benchmark harness for ScopeGate. Maps attack classes to name
 - `LOAD_TEST.md` — reproducible end-to-end loopback load-test baseline via `scripts/run_load_test.sh` and recorded numbers/non-goals.
 
 ## Quick run
+
 ```bash
 python3 -m pip install -r bench/requirements.txt
 python3 -m pytest bench -q
@@ -32,6 +35,7 @@ python3 bench/report.py
 ```
 
 ## Run against a locally started gateway (live/enforce evidence)
+
 Bench is runnable without a live gateway (gateway-dependent/live cases xfail explicitly). To collect live integration and stronger enforce-mode evidence:
 
 1. Start a local gateway from repo root (scripts run the real gateway binary):
@@ -54,6 +58,7 @@ Bench is runnable without a live gateway (gateway-dependent/live cases xfail exp
 `run_local_gateway.sh` writes `bench/artifacts/bench-live-junit.xml`, `bench-junit.xml`, `bench-latency.json`, `bench-summary.json`, `bench-report.md`, `bench-readme-table.md`, and `bench-env.json`. Live checks probe health/ops endpoints and best-effort policy-denial paths; in enforce mode denial evidence is required when the gateway is reachable. Artifacts record run mode and gateway URL/config/reachability context plus explicit xfail reasons.
 
 ## CI-friendly commands
+
 Run from repo root (no live gateway required; xfails are expected/documented):
 
 ```bash
@@ -76,6 +81,7 @@ python3 bench/report.py --junitxml bench-junit.xml --max-failures 0 --max-errors
 - Targeted runs: `python3 -m pytest bench -q -m dos_inputs` (or any attack marker, including `-m live`).
 
 ### GitHub Actions snippet
+
 ```yaml
 - name: Bench
   run: |
@@ -91,6 +97,7 @@ python3 bench/report.py --junitxml bench-junit.xml --max-failures 0 --max-errors
 Artifacts include `bench-junit.xml`, `bench-latency.json`, `bench-summary.json`, `bench-report.md`, `bench-readme-table.md`, and `bench-ci-env.json` (plus `bench-env.json`/`bench-live-junit.xml` for local gateway runs). Reports/env artifacts capture run mode, gateway URL/config/reachability context, and explicit xfail reasons.
 
 ## Report output formats
+
 - `--format ci` (default): full markdown report with run context (mode/gateway), totals, README-table block, explicit "XFailed cases" reasons, per-class/case tables, latency/overhead stats (case-duration + instrumented), and thresholds.
 - `--format readme-table`: compact markdown table block (status/mode/gateway context + metrics + by-class + xfail reasons when present) suitable for README/docs.
 - `--json <path>`: machine-readable `run_context`, summary/cases, `xfail_cases` with reasons, thresholds, `latency_ms`/`latency_ms_placeholders`, `instrumented_latency`, and `readme_table_markdown`.
@@ -99,17 +106,31 @@ Artifacts include `bench-junit.xml`, `bench-latency.json`, `bench-summary.json`,
 - `--bench-mode` / `--gateway-url`: override report metadata (defaults: `$SCOPEGATE_BENCH_MODE`/`baseline`, `$SCOPEGATE_GATEWAY_URL`).
 
 ## Scenario coverage and porting notes
+
 Local-model coverage includes scope attenuation/no-inflation/ordering/revocation, routing/tool-poisoning invariants (unknown-capability clean failures + benign routing), malformed/oversized/depth/list/pow/expression/budget DoS bounds with typed clean failures, hash-chain tamper/removal/ordering/integrity detection with scale/overhead checks, secret-redaction and taint/egress/rug-pull drift models, and latency/overhead measurement hooks. Gateway-dependent/live classes (injection exfil, confused-deputy isolation, rug pull, secret leak, live policy/health/latency probes) are env-gated xfail when endpoint/evidence is unavailable and can pass when configured with observable enforcement evidence.
 
 Live enforcement evidence path: run `SCOPEGATE_GATEWAY_URL=http://localhost:8080 ./bench/run_local_gateway.sh enforce` against a local gateway; live probe/policy/latency checks execute when reachable and artifacts capture JUnit, instrumented latency, JSON/MD reports, and README table output.
 
 Scenario coverage is self-contained in `test_attack_suite.py` and `METHODOLOGY.md`: local models cover scope attenuation/no-inflation, routing and unknown-capability handling, malformed/oversized/depth/pow input bounds, hash-chain tamper detection, secret marker redaction, and taint/rug-pull models; gateway-dependent live cases cover injection egress, concurrent MCP isolation, rug-pull pinning, secret redaction, and live policy/latency probes with explicit xfail reasons when unconfigured. Scenarios run entirely from this repository.
 
-## Verified defaults and matrix (2026-12-23)
+## Recorded defaults and managed matrix
 
 - Unconfigured local run: **39 passed, 9 xfailed** (live-gateway cases explicitly xfailed; not enforce-mode proof).
-- Managed live-gateway matrix (`BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix`) starts a fresh local SQLite+stdio gateway per mode on free loopback agent/admin ports:
-  - `baseline`: **47 passed, 0 xfailed** — JUnit/JSON/Markdown artifacts under `bench/artifacts/matrix/baseline/`
-  - `dryrun`: **45 passed, 2 xfailed** — dry-run policy denials are audit-only and explicitly xfailed under `bench/artifacts/matrix/dryrun/`
-  - `enforce`: **47 passed, 0 xfailed** — artifacts under `bench/artifacts/matrix/enforce/`
-- Summary: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. These are local loopback enforcement evidence, not an independent security audit or enforce-mode sign-off for production.
+
+- Recorded managed live-gateway matrix (2026-12-23), from committed artifacts:
+  - `baseline`: **47 passed, 0 xfailed**
+  - `dryrun`: **45 passed, 2 xfailed** (dry-run policy denials are audit-only and explicitly xfailed)
+  - `enforce`: **47 passed, 0 xfailed**
+
+- With the current 48-test collection, expected next managed matrix totals:
+  - `baseline`: **48 passed, 0 xfailed**
+  - `dryrun`: **46 passed, 2 xfailed**
+  - `enforce`: **48 passed, 0 xfailed**
+
+These are expected counts, not yet verified by a regenerated matrix run.
+
+Regenerate the managed matrix artifacts using:
+
+```bash
+BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
+```
