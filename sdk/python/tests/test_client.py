@@ -341,6 +341,21 @@ class McpTests(ScriptedTestCase):
 
 
 class ApprovalTests(ScriptedTestCase):
+    def test_list_sends_filters_as_query_params(self):
+        cases = [
+            ({"task_id": "t 1&x"}, "?task_id=t+1%26x"),
+            ({"status": "pending"}, "?status=pending"),
+            ({"task_id": "t1", "status": "approved", "limit": 5}, "?task_id=t1&status=approved&limit=5"),
+            ({"limit": 0}, "?limit=0"),
+            ({}, ""),
+        ]
+        for filters, query in cases:
+            with self.subTest(filters):
+                _, opener, _ = self.run_scripted(lambda c: c.approvals.list(**filters), FakeResponse({"status": "Ok"}))
+                req = opener.requests[0]
+                self.assertEqual((req.get_method(), req.full_url), ("GET", f"{BASE}/v1/approvals{query}"))
+                self.assertIsNone(req.data)
+
     def test_get_unwraps_record_and_quotes_id(self):
         payload = {"status": "Ok", "body": {"id": "a b?c", "status": "pending", "tool": "demo.echo"}}
         result, opener, _ = self.run_scripted(lambda c: c.approvals.get("a b?c"), FakeResponse(payload))
@@ -376,6 +391,43 @@ class ApprovalTests(ScriptedTestCase):
                     ScopeGateClient(base_url=BASE).approvals.resolve("a1", "approve")
                 self.assertEqual(cm.exception.status, status)
                 self.assertEqual(len(opener.requests), 1)
+
+
+class AuditVerifyTests(ScriptedTestCase):
+    REPORT = {"ok": False, "checked_events": 7, "first_bad_seq": 5, "message": "hash mismatch"}
+
+    def test_failed_verification_returns_report(self):
+        envelope = {
+            "status": "ServiceUnavailable",
+            "body": self.REPORT,
+            "fail_closed": True,
+            "error": "audit chain verification failed (fail-closed)",
+        }
+        result, _, _ = self.run_scripted(
+            lambda c: c.audit.verify(), http_error(503, json.dumps(envelope).encode())
+        )
+        self.assertEqual(result, self.REPORT)
+        self.assertEqual(result["first_bad_seq"], 5)
+
+    def test_successful_verification_keeps_envelope(self):
+        envelope = {"status": "Ok", "body": {"ok": True, "checked_events": 7}, "fail_closed": False, "error": None}
+        result, _, _ = self.run_scripted(lambda c: c.audit.verify(), FakeResponse(envelope))
+        self.assertEqual(result, envelope)
+
+    def test_errors_without_report_still_raise(self):
+        cases = [
+            ("store unavailable", 503, {"body": None, "fail_closed": True, "error": "store unavailable"}),
+            ("body without ok", 503, {"body": {"message": "busy"}}),
+            ("not an envelope", 503, ["busy"]),
+            ("empty body", 503, None),
+            ("other status", 401, {"body": self.REPORT}),
+        ]
+        for name, status, body in cases:
+            with self.subTest(name):
+                raw = b"" if body is None else json.dumps(body).encode()
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    self.run_scripted(lambda c: c.audit.verify(), http_error(status, raw))
+                self.assertEqual((cm.exception.status, cm.exception.body), (status, body))
 
 
 class StreamAndTlsTests(ScriptedTestCase):

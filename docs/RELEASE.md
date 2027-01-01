@@ -14,7 +14,7 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 - Split listeners: agent `127.0.0.1:8080` (`/healthz`, `/readyz`, `/mcp`) and admin `127.0.0.1:8081` (`/v1/*`, `/metrics` requiring bearer admin auth or fail-closed 503); non-loopback admin bind refused without a token. Request guards: 30 s timeout, 1 MiB default max body, optional concurrency limit (unlimited unless configured), poison-safe request-path locks.
 - Regression/evidence tooling: attack bench managed matrix (fresh SQLite+stdio gateway per mode on free loopback ports; baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed audit-only dry-run denials), refreshed matrix artifacts, parser fuzz smoke (`scripts/fuzz_smoke.sh`), G3-style loopback load smoke baseline (`target_met: false`; see `bench/LOAD_TEST.md`), and CI `cargo audit` + `cargo deny check` steps.
 - Optional Postgres adapter includes advisory-lock audit-tail serialization and migrations 005/006, but live Postgres tests remain env-gated and S2/HA are not validated for production.
-- Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`). `workflow_dispatch` validates the pipeline without publishing.
+- Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`) with verified provenance and SBOM attestations per image. `workflow_dispatch` validates the pipeline without publishing.
 
 **Remaining limits:** native TLS is deliberately deferred to a reverse proxy (ADR-014). The `v0.5.0-beta.1` annotated tag is cut on protected `main` and its release run passed; published artifacts are pre-beta prerelease only. Remaining before any production consideration: Postgres/HA/S2 validation, long fuzz campaigns, production load proof, external security review. Not production-ready; no security sign-off; no beta release artifacts beyond this prerelease.
 
@@ -79,6 +79,29 @@ cosign verify \
 ```
 
 Container images built on tag pushes are published to `ghcr.io/<owner>/scopegate-gateway` and `ghcr.io/<owner>/scopegate-dashboard` for `linux/amd64` and `linux/arm64`.
+
+### Container image provenance and SBOM
+
+Each platform image is built with two BuildKit attestations: SLSA provenance, and an SPDX SBOM of the final image. They are stored in the image index next to the image they describe, so they need no separate download. Images from `v0.5.0-beta.1` and earlier do not have them.
+
+The release workflow fails if either attestation is missing for a platform image or the SBOM lists no packages (`scripts/verify_image_attestations.py`). It checks each per-architecture image before the `v<version>` and `sha-<short>` tags are created, and the merged image afterwards. `workflow_dispatch` runs the same check on an unpushed OCI archive, and also checks that the subject inside each attestation is the image it is stored with.
+
+Inspect a published image:
+
+```bash
+IMAGE=ghcr.io/bappaditya-kuilya/scopegate-gateway@sha256:<digest>
+docker buildx imagetools inspect "$IMAGE"                                   # lists attestation manifests
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance }}'
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM }}'
+python3 scripts/verify_image_attestations.py registry "$IMAGE" --platform linux/amd64 --platform linux/arm64
+```
+
+Limits:
+
+- For pushed images the check matches attestations to images through the annotation that BuildKit writes in the image index. It does not read the subject inside the attestation, because `docker buildx imagetools inspect` does not expose it.
+- The attestations are not signed individually. The cosign signature covers the digest of the merged image index, which includes them, so run `cosign verify` on the same digest first. `gh attestation verify` covers the release bundle files, not the images.
+- The image SBOM lists what the scanner finds in the final image, such as OS packages. Use the CycloneDX SBOMs in the release bundle for the Rust binaries.
+- GHCR shows attestation manifests as platform `unknown/unknown`. This is expected.
 
 ## Local Docker preview
 
