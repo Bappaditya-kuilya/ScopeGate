@@ -5,21 +5,29 @@
   "description": "ScopeGate TypeScript SDK (API-shaped scaffold; runtime transport/integration pending)",
   "license": "UNLICENSED",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
-  "files": ["src", "README.md", "tsconfig.json"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npx --yes -p typescript tsc src/index.ts --ignoreConfig --module nodenext --moduleResolution nodenext --target es2022 --skipLibCheck --outDir .test-dist && node --test tests/*.test.mjs"
+    "prepack": "npm run build",
+    "test": "npm run build && node --test tests/client.test.mjs tests/integration.test.mjs tests/package.test.mjs"
   },
   "engines": {
     "node": ">=18"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
   }
 }

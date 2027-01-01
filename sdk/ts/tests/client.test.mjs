@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ScopeGateClient, ScopeGateError } from '../.test-dist/index.js';
+import { ScopeGateClient, ScopeGateError } from '../dist/index.js';
 
 function fakeResponse(status, bodyObj) {
   const text = bodyObj === undefined ? '' : JSON.stringify(bodyObj);
@@ -103,4 +103,21 @@ test('query params are encoded onto the resolved URL', async () => {
   await c.request('GET', '/v1/audit', undefined, { q: 'a b', skip: undefined });
   assert.ok(calls[0].url.includes('q=a+b'), calls[0].url);
   assert.ok(!calls[0].url.includes('skip='), calls[0].url);
+});
+
+test('audit.query sends only the supported filters that are set', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => fakeResponse(200, { status: 'Ok' }));
+  const c = new ScopeGateClient({ baseUrl: BASE, fetchImpl });
+  await c.audit.query({ taskId: 't1', decision: 'deny', limit: 5, offset: 0, verify: false, traceId: undefined });
+  assert.equal(calls[0].url, `${BASE}/v1/audit`);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { task_id: 't1', decision: 'deny', limit: 5, offset: 0, verify: false });
+});
+
+test('audit.query rejects unsupported filters before any fetch', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => fakeResponse(200, {}));
+  const c = new ScopeGateClient({ baseUrl: BASE, fetchImpl });
+  for (const [query, name] of [[{ traceId: 'tr1' }, 'traceId'], [{ taskId: 't1', cursor: 'c1' }, 'cursor'], [{ task_id: 't1' }, 'task_id']]) {
+    await assert.rejects(() => c.audit.query(query), (e) => e instanceof ScopeGateError && e.message.includes(name));
+  }
+  assert.equal(calls.length, 0);
 });

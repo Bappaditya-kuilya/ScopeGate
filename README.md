@@ -6,7 +6,7 @@ ScopeGate sits between AI agents and upstream MCP tools. MCP policy decisions ar
 
 Tokens are issued offline via `scopegatectl token issue`; the private root key stays client-side and the gateway is configured with the root **public** key only. The default audit chain is unkeyed SHA-256 (tamper-evidence only). Optional `audit_algorithm = "hmac-sha256"` with an `audit_key` stores per-entry HMAC signatures; the key is supplied to the gateway at runtime and is not persisted in the store.
 
-> **Status:** Pre-beta preview. See [`SECURITY.md`](SECURITY.md) — do not treat this repository as production-hardened or security-audited. Native TLS, security sign-off, HA/S2 validation, hosted demo, and published hardened signed release artifacts remain incomplete.
+> **Status:** Pre-beta preview. See [`SECURITY.md`](SECURITY.md) — do not treat this repository as production-hardened or security-audited. Native TLS, security sign-off, HA/S2 validation, hosted demo, and production readiness remain incomplete; the v0.5.0-beta.1 prerelease includes signed release artifacts.
 
 ## Quickstart
 
@@ -88,7 +88,7 @@ Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (`ini
 - `dashboard/` — Vite + React + TypeScript preview dashboard with mock fallback and CSP headers
 - `sdk/python` / `sdk/ts` — thin preview HTTP/MCP clients
 - `docker/` — distroless gateway image, nginx-unprivileged dashboard image, loopback-bound preview Compose
-- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy) run via `scripts/fuzz_smoke.sh`
+- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy, YAML scopes, gateway config) run via `scripts/fuzz_smoke.sh`
 - `bench/` — pytest attack bench, managed live-gateway matrix, and recorded loopback load baseline
 
 ## Local checks
@@ -111,11 +111,11 @@ Attack bench and managed matrix:
 
 ```bash
 python3 -m pip install -r bench/requirements.txt
-python3 -m pytest bench -q          # unconfigured baseline: 38 passed, 9 xfailed
-./bench/ci_artifacts.sh matrix     # managed baseline/enforce: 47 passed, 0 xfailed; dryrun: 45 passed, 2 xfailed
+python3 -m pytest bench -q          # unconfigured baseline: 39 passed, 9 xfailed
+./bench/ci_artifacts.sh matrix     # expected next matrix: baseline/enforce 48 passed, 0 xfailed; dryrun 46 passed, 2 xfailed (not yet verified)
 ```
 
-Fuzz smoke (three parser targets, short smoke run — not a long fuzz campaign):
+Fuzz smoke (five parser targets, short smoke run — not a long fuzz campaign):
 
 ```bash
 bash scripts/fuzz_smoke.sh

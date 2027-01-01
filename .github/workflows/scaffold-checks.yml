@@ -83,7 +83,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Run fuzz smoke (JSON-RPC, token, policy parsers)
+      - name: Run fuzz smoke (JSON-RPC, token, policy, YAML, config)
         run: bash scripts/fuzz_smoke.sh
 
   sdk:
@@ -110,9 +110,13 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install TypeScript SDK development dependencies
+        working-directory: sdk/ts
+        run: npm ci
+
       - name: TypeScript SDK typecheck
         working-directory: sdk/ts
-        run: npx --yes -p typescript tsc -p tsconfig.json --noEmit
+        run: npm run typecheck
 
       - name: TypeScript SDK unit tests
         working-directory: sdk/ts

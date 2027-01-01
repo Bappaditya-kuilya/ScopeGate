@@ -17,15 +17,15 @@ cargo audit
 cargo deny check
 
 python3 -m pip install -r bench/requirements.txt
-python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
+python3 -m pytest bench -q                 # unconfigured baseline: 39 passed, 9 xfailed
 BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
 bash scripts/fuzz_smoke.sh
 bash scripts/run_load_test.sh
 ```
 
 - [ ] Rust checks green (record commit SHA, toolchain, and output summary; only known allowed advisory is `RUSTSEC-2026-0543`)
-- [ ] Attack bench managed matrix rc 0 with fresh artifacts: baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed (dry-run audit-only denials)
-- [ ] Fuzz smoke passes all 3 targets (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`)
+- [ ] Attack bench managed matrix rc 0 with fresh artifacts: baseline/enforce 48 passed/0 xfailed, dryrun 46 passed/2 xfailed (dry-run audit-only denials)
+- [ ] Fuzz smoke passes all 5 targets (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`, `fuzz_yaml`, `fuzz_config`)
 - [ ] Load smoke baseline recorded with its caveats (`target_met: false`, loopback 30 s/25 concurrency is not production capacity or G3 proof)
 - [ ] Dashboard build green (`cd dashboard && npm ci && npm run build`)
 - [ ] Clean-clone stranger test following `README.md` / `docs/QUICKSTART.md` completes from a fresh clone; record commit, build/runtime elapsed time, commands, and observed allow/deny/audit outcomes (cold release build can take several minutes; Phase 5 measured ~8.5 min build)
