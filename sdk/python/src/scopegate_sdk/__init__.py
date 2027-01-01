@@ -306,10 +306,10 @@ class ScopeGateClient:
                 try:
                     raw = e.read()
                 except (OSError, http.client.HTTPException) as read_error:
-                    # Reading the error body can fail on its own: a reset, a timeout or a
-                    # truncated body is a transport failure, not the HTTP status. A safe read
-                    # may retry it; a write must not be replayed.
-                    raise ScopeGateError(f"Request failed for {url}: {read_error}") from read_error
+                    # Reading the error body can fail on its own, but the status is already
+                    # known: keep it, so a validation status is not retried, a 5xx still is,
+                    # and a write is still attempted once.
+                    raise ScopeGateHTTPError(e.code, e.reason, body=None, url=url) from read_error
                 body: Any
                 try:
                     body = json.loads(raw.decode("utf-8")) if raw else None

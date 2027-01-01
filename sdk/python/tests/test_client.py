@@ -277,10 +277,28 @@ class RetryTests(unittest.TestCase):
         opener = SequenceOpener(failed, FakeResponse({"ok": True}))
         patcher, client = self._client(opener)
         with patcher:
-            with self.assertRaises(ScopeGateError) as cm:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
                 client.request("POST", "/v1/tasks", json_body={"a": 1})
         self.assertEqual(len(opener.requests), 1)
-        self.assertNotIsInstance(cm.exception, ScopeGateHTTPError)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertIsNone(cm.exception.body)
+
+    def test_a_failed_error_body_read_keeps_a_status_that_is_not_retried(self):
+        for status in (400, 401, 404, 500):
+            failed = urllib.error.HTTPError(
+                f"{BASE}/healthz",
+                status,
+                "nope",
+                hdrs=None,
+                fp=BrokenBodyResponse(ConnectionResetError("reset")),
+            )
+            opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    client.request("GET", "/healthz")
+            self.assertEqual(len(opener.requests), 1, status)
+            self.assertEqual(cm.exception.status, status)
 
     def test_a_network_error_twice_stays_a_scope_gate_error(self):
         opener = SequenceOpener(urllib.error.URLError("reset"), urllib.error.URLError("reset"))
