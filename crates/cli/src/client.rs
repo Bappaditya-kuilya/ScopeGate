@@ -107,8 +107,14 @@ impl Client {
         self.get_envelope("/healthz")?.into_result()
     }
 
+    /// A failed reply that still has a body comes back with `ready` set to false.
     pub fn ready(&self) -> Result<Ready, String> {
-        self.get_envelope("/readyz")?.into_result()
+        let (mut ready, failure) = self.get_envelope::<Ready>("/readyz")?.into_report()?;
+        if let Some(failure) = failure {
+            ready.ready = false;
+            ready.reason.get_or_insert(failure);
+        }
+        Ok(ready)
     }
 
     /// `/metrics` is the one route that returns raw Prometheus text, not an
@@ -148,13 +154,31 @@ impl Client {
             .into_result()
     }
 
+    /// Events are kept from a failed reply so they can still be shown, but
+    /// `chain_verified` is then always false. Callers must check it.
     pub fn audit(&self, limit: u32) -> Result<AuditQueryView, String> {
-        self.get_envelope(&format!("/v1/audit?limit={limit}"))?
-            .into_result()
+        let (mut view, failure) = self
+            .get_envelope::<AuditQueryView>(&format!("/v1/audit?limit={limit}"))?
+            .into_report()?;
+        if let Some(failure) = failure {
+            view.chain_verified = false;
+            let report = view.verification.get_or_insert_with(Default::default);
+            report.ok = false;
+            report.message.get_or_insert(failure);
+        }
+        Ok(view)
     }
 
+    /// A failed reply that still has a report comes back with `ok` set to false.
     pub fn audit_verify(&self) -> Result<VerifyReport, String> {
-        self.get_envelope("/v1/audit/verify")?.into_result()
+        let (mut report, failure) = self
+            .get_envelope::<VerifyReport>("/v1/audit/verify")?
+            .into_report()?;
+        if let Some(failure) = failure {
+            report.ok = false;
+            report.message.get_or_insert(failure);
+        }
+        Ok(report)
     }
 
     pub fn policy(&self) -> Result<PolicyView, String> {
@@ -174,12 +198,14 @@ pub fn metrics_from_text(status: u16, body: String) -> Result<Metrics, String> {
 }
 
 fn parse_envelope<T: DeserializeOwned>(body: &str, status: u16) -> Result<Envelope<T>, String> {
-    serde_json::from_str(body).map_err(|e| {
+    let mut envelope: Envelope<T> = serde_json::from_str(body).map_err(|e| {
         format!(
             "invalid JSON from gateway (HTTP {status}): {e}; body: {}",
             truncate(body)
         )
-    })
+    })?;
+    envelope.http_status = Some(status);
+    Ok(envelope)
 }
 
 fn truncate(s: &str) -> String {
