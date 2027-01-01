@@ -13,6 +13,47 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(repo_root().join(path)).expect(path)
 }
 
+fn workflow_job_block(workflow: &str, job_name: &str) -> String {
+    let header = format!("  {job_name}:");
+    let mut found = false;
+    let mut block = String::new();
+
+    for line in workflow.lines() {
+        if found && line.starts_with("  ") && !line.starts_with("    ") {
+            break;
+        }
+        if line == header {
+            found = true;
+        }
+        if found {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+
+    assert!(found, "workflow is missing job {job_name}");
+    block
+}
+
+fn job_needs(workflow: &str, job_name: &str) -> Vec<String> {
+    let block = workflow_job_block(workflow, job_name);
+    let needs = block
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("needs:"))
+        .unwrap_or_else(|| panic!("job {job_name} has no needs declaration"))
+        .trim();
+    let dependencies = needs
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(needs);
+
+    dependencies
+        .split(',')
+        .map(|dependency| dependency.trim().trim_matches(['\'', '"']).to_owned())
+        .filter(|dependency| !dependency.is_empty())
+        .collect()
+}
+
 #[test]
 fn version_metadata_is_consistent_for_0_5_0_beta_1_candidate() {
     let cargo = read("Cargo.toml");
@@ -195,8 +236,59 @@ fn release_workflow_reads_pre_downloaded_image_metadata_recursively() {
         !release.contains("Path(\"image-meta\").glob(\"*.json\")"),
         "non-recursive image-meta glob finds no files when downloading multiple named artifacts"
     );
+}
+
+#[test]
+fn release_quality_job_runs_all_required_checks() {
+    let workflow = read(".github/workflows/release.yml");
+    let quality = workflow_job_block(&workflow, "quality");
+
+    for required in [
+        "cargo fmt --all --check",
+        "cargo clippy --all-targets --all-features -- -D warnings",
+        "cargo test --all",
+        "cargo test --all --all-features",
+        "cargo audit",
+        "cargo deny check advisories licenses bans sources",
+    ] {
+        assert!(
+            quality
+                .lines()
+                .any(|line| line.trim() == format!("run: {required}")),
+            "release quality job is missing required check: {required}"
+        );
+    }
+}
+
+#[test]
+fn release_build_and_publish_jobs_require_quality_gate() {
+    let workflow = read(".github/workflows/release.yml");
+
+    for job in ["build-release", "images-build", "images-merge", "sign"] {
+        let needs = job_needs(&workflow, job);
+        assert!(
+            needs.iter().any(|dependency| dependency == "quality"),
+            "{job} must depend on quality; found {needs:?}"
+        );
+    }
+
+    let release_needs = job_needs(&workflow, "release");
+    for required in ["prepare", "sign", "pg-tests", "quality"] {
+        assert!(
+            release_needs
+                .iter()
+                .any(|dependency| dependency == required),
+            "release must depend on {required}; found {release_needs:?}"
+        );
+    }
+
+    let postgres = workflow_job_block(&workflow, "pg-tests");
     assert!(
-        release.contains("needs: [prepare, sign, pg-tests]"),
-        "publishing a prerelease must wait for the Postgres test job"
+        postgres.contains("image: postgres:16"),
+        "the live PostgreSQL release test service must remain configured"
+    );
+    assert!(
+        postgres.contains("cargo test -p store --test postgres_live --features postgres-sqlx -- --ignored --test-threads=1"),
+        "the live PostgreSQL tests must remain in the release workflow"
     );
 }

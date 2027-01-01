@@ -71,10 +71,55 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Prepared version=$VERSION tag=$TAG mode=$MODE"
 
+  quality:
+    name: Rust release quality gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        # zizmor: ignore[cache-poisoning] release runs only on maintainer tags/dispatch; no untrusted PR code executes here.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install security tools
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
+        with:
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.3
+          fallback: none
+
+      - name: Cargo audit
+        run: cargo audit
+
+      - name: Cargo deny check
+        run: cargo deny check advisories licenses bans sources
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Tests (default features)
+        run: cargo test --all
+
+      - name: Tests (all features)
+        run: cargo test --all --all-features
+
   build-release:
     name: Build release artifacts (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    needs: prepare
+    needs: [prepare, quality]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -199,7 +244,7 @@ jobs:
   images-build:
     name: Build ${{ matrix.image }} image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: prepare
+    needs: [prepare, quality]
     timeout-minutes: 60
     permissions:
       contents: read
@@ -350,7 +395,7 @@ jobs:
   images-merge:
     name: Merge multi-arch image manifests
     runs-on: ubuntu-latest
-    needs: [prepare, images-build]
+    needs: [prepare, quality, images-build]
     permissions:
       contents: read
       packages: write
@@ -542,7 +587,7 @@ jobs:
   sign:
     name: Sign and attest release bundle
     runs-on: ubuntu-latest
-    needs: [prepare, package]
+    needs: [prepare, quality, package]
     permissions:
       contents: read
       id-token: write
@@ -657,7 +702,7 @@ jobs:
     name: Publish GitHub prerelease
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
-    needs: [prepare, sign, pg-tests]
+    needs: [prepare, quality, sign, pg-tests]
     permissions:
       contents: write
     steps:
