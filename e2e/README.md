@@ -5,7 +5,7 @@ Best-effort local harness for exercising real gateway commands and capturing log
 ## Current state (factual, 2026-12-23)
 
 - **Local gate:** `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all --all-features`, `cargo audit`, and `cargo deny check` pass on the recorded Phase 4 commit; `rust` is a required CI check.
-- **Attack bench matrix:** fresh managed SQLite+stdio gateway per mode on free loopback ports — `baseline` **47 passed, 0 xfailed**, `dryrun` **45 passed, 2 xfailed** (audit-only dry-run policy denials explicitly xfailed), `enforce` **47 passed, 0 xfailed**. Unconfigured baseline is **38 passed, 9 xfailed**. See `../bench/artifacts/bench-matrix-report.md` and `../bench/README.md`.
+- **Attack bench matrix:** fresh managed SQLite+stdio gateway per mode on free loopback ports — `baseline` **48 passed, 0 xfailed**, `dryrun` **46 passed, 2 xfailed** (audit-only dry-run policy denials explicitly xfailed), `enforce` **48 passed, 0 xfailed**. Unconfigured baseline is **39 passed, 9 xfailed**. See `../bench/artifacts/bench-matrix-report.md` and `../bench/README.md`.
 - **Load smoke baseline:** 30 s loopback/25 concurrency recorded in `../bench/LOAD_TEST.md` (`target_met: false`; not production capacity or G3 hot-path proof).
 - **Gateway/runtime:** `crates/gateway` is an Axum HTTP/MCP-dispatch server with split listeners: agent `127.0.0.1:8080` (`/healthz`, `/readyz`, `/mcp`) and admin `127.0.0.1:8081` (`/v1/tasks`, `/v1/approvals`, `/v1/policies`, `/v1/audit`, `/v1/audit/verify`, `/v1/stream`, `/metrics`; admin bearer auth required or fail-closed 503). MCP policy is one compiled Cedar policy set (starter safe-surface pack + Cedar config/`[[rule]]` entries), with filtered `tools/list`; store policy can veto but not grant. Signed Biscuit verification, approvals bound to `args_hash`, transport-edge secret injection/canary scrubbing, 30 s timeout, 1 MiB body cap, and optional concurrency limits are wired. Stdio upstreams are proxied per request; `mcp-pool` has an optional `rmcp` stdio client tested under `--all-features`.
 - **Audit chain:** SHA-256 hash-chain is the default (unkeyed tamper-evidence only); optional HMAC-SHA256 signing persists per-entry `signature` columns (migration 006) and verifies fail-closed on tamper/unsigned/wrong-key entries. Append-before-return fail-closed behavior is tested on covered MCP and mutating admin API paths, not every lifecycle path.
@@ -32,7 +32,7 @@ Starts a real local SQLite gateway with one real stdio upstream demo (`e2e/stdio
 E2E_LOG_DIR=./e2e/logs/s1-evidence ./e2e/capture_live_evidence.sh
 ```
 
-Key outputs: `evidence-manifest.json`, `demo_flow.*.log`, `api_flow/` (generated config, per-request HTTP/MCP req/resp/meta including allow/deny/approval evidence, managed gateway log/pid/summary, runtime audit-verify probes), and `bench/<mode>/` per mode (`bench-junit.xml`, `bench-summary.json`, `bench-report.md`, `bench-readme-table.md`, `bench-latency.json`, `bench-ci-env.json`). Baseline bench without a gateway remains 38 passed/9 xfailed; a configured clean-gateway/data-dir live capture runs the same live-gated cases with evidence (latest managed matrix counts above).
+Key outputs: `evidence-manifest.json`, `demo_flow.*.log`, `api_flow/` (generated config, per-request HTTP/MCP req/resp/meta including allow/deny/approval evidence, managed gateway log/pid/summary, runtime audit-verify probes), and `bench/<mode>/` per mode (`bench-junit.xml`, `bench-summary.json`, `bench-report.md`, `bench-readme-table.md`, `bench-latency.json`, `bench-ci-env.json`). Baseline bench without a gateway remains 39 passed/9 xfailed; a configured clean-gateway/data-dir live capture runs the same live-gated cases with evidence (latest managed matrix counts above).
 
 ## `demo_flow.sh`
 
@@ -66,6 +66,7 @@ Orchestrates the steps above, writes timestamped logs to `e2e/logs/` (or `E2E_LO
 When enabled and `cargo`+`curl` are available, `demo_flow.sh` generates a live runtime config (SQLite + stdio upstream demo), starts a managed gateway, and captures artifacts under `E2E_API_ARTIFACT_DIR` (or `$E2E_LOG_DIR/api_flow`): `generated-scopegate-live.toml`, response JSON, `.meta` files, stderr files, `gateway.pid`, `summary.txt`, `api_flow.log`, and `runtime_audit_verify.*`.
 
 Exercised flows (best-effort, runtime-dependent): `/healthz`, `/readyz`, `POST/GET /v1/tasks` (+ get/revoke), `POST /v1/approvals` create/resolve, `POST|GET /v1/audit` query, `GET /v1/audit/verify`, MCP JSON-RPC over `/mcp` (`initialize`, `tools/list`, `tools/call gateway.health`), and stdio upstream demo evidence via `demo.echo`:
+
 - **allow:** permitted `tools/call demo.echo` forwarded to stdio upstream
 - **deny:** unpermitted `tools/call demo.forbidden` denied fail-closed by policy
 - **approval:** pending approval denies; approved approval allows matching gated call
