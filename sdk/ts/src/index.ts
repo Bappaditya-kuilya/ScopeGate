@@ -145,8 +145,6 @@ export interface AuditQuery {
   limit?: number;
   offset?: number;
   verify?: boolean;
-  traceId?: string;
-  cursor?: string;
 }
 
 export interface AuditEvent {
@@ -287,6 +285,10 @@ class HttpApprovalsClient implements ApprovalsClient {
 class HttpAuditClient implements AuditClient {
   constructor(private readonly client: ScopeGateClient) {}
   async query(query: AuditQuery = {}): Promise<AuditQueryResponse | any> {
+    // The gateway ignores unknown fields and would return unfiltered events, so reject them here.
+    const supported = ["taskId", "decision", "limit", "offset", "verify"];
+    const unsupported = Object.entries(query).filter(([k, v]) => v != null && !supported.includes(k)).map(([k]) => k);
+    if (unsupported.length) throw new ScopeGateError(`audit.query() does not support: ${unsupported.sort().join(", ")}`);
     const body: Record<string, any> = {};
     if (query.taskId != null) body.task_id = query.taskId;
     if (query.decision != null) body.decision = query.decision;
