@@ -88,7 +88,7 @@ Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (`ini
 - `dashboard/` — Vite + React + TypeScript preview dashboard with mock fallback and CSP headers
 - `sdk/python` / `sdk/ts` — thin preview HTTP/MCP clients
 - `docker/` — distroless gateway image, nginx-unprivileged dashboard image, loopback-bound preview Compose
-- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy) run via `scripts/fuzz_smoke.sh`
+- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy, YAML scopes, gateway config) run via `scripts/fuzz_smoke.sh`
 - `bench/` — pytest attack bench, managed live-gateway matrix, and recorded loopback load baseline
 
 ## Local checks
@@ -115,7 +115,7 @@ python3 -m pytest bench -q          # unconfigured baseline: 38 passed, 9 xfaile
 ./bench/ci_artifacts.sh matrix     # managed baseline/enforce: 47 passed, 0 xfailed; dryrun: 45 passed, 2 xfailed
 ```
 
-Fuzz smoke (three parser targets, short smoke run — not a long fuzz campaign):
+Fuzz smoke (five parser targets, short smoke run — not a long fuzz campaign):
 
 ```bash
 bash scripts/fuzz_smoke.sh
@@ -133,7 +133,7 @@ See [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md) for the recorded numbers, environ
 
 - No security sign-off or external audit; no hosted demo.
 - Native TLS is not built into the gateway binary; terminate TLS at a reverse proxy ([ADR-014](docs/adr/ADR-014-tls-termination.md)).
-- Postgres tail serialization uses an advisory lock, but live Postgres tests are env-gated and Postgres/S2/HA are not validated for production.
+- Postgres tail serialization uses an advisory lock. Live Postgres tests are env-gated locally (`scripts/validate_postgres.sh`, default `postgres:16`) and run on every PR via the `pg-tests` job in `.github/workflows/rust-ci.yml`; Postgres/S2/HA are still not validated for production.
 - Config `[[rule]]` resource globs (`*`/`?`) compile as exact literal resource matches under Cedar 4.15; use exact resources or a Cedar policy. Store permits cannot grant (veto-only).
 - Secret scrubbing covers resolved canary values and known secret marker patterns, not arbitrary encoded or semantic exfiltration.
 - Audit append-before-return and keyed verification are proven on covered MCP and mutating admin API paths, not every lifecycle/background path.

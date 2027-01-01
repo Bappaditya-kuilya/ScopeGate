@@ -53,6 +53,9 @@ curl -s -H "Authorization: Bearer $SCOPEGATE_TOKEN" http://127.0.0.1:8081/metric
 
 Without the bearer token, `/v1/*` and `/metrics` return `401` (or `503` if no admin credential is configured); public `/healthz` and `/readyz` still work.
 
+To connect the dashboard to this gateway and verify live data, see
+[Connect to a local gateway](../dashboard/README.md#connect-to-a-local-gateway).
+
 ## 4. Operator CLI (`scopegatectl`)
 
 ```bash

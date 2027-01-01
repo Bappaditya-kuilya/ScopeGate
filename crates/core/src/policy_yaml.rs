@@ -12,7 +12,7 @@
 //! version: 1                 # required, must be 1
 //! name: allow-readonly       # optional metadata (ignored)
 //! description: ...           # optional metadata (ignored)
-//! subjects:                  # optional; if present, permits only listed `Principal::"<id>"`
+//! subjects:                  # optional; if non-empty, permits only listed `Principal::"<id>"`
 //!   - id: example-agent      # wildcards (`*`) are rejected; `roles` are rejected fail-closed
 //! tools:
 //!   allow:                   # required, at least one entry
@@ -40,8 +40,10 @@
 //!
 //! # Gaps
 //!
-//! `subjects` are compiled to principal-scoped `permit` rules (`Principal::"<id>"`),
-//! while non-empty `roles` are rejected fail-closed at compile time. `audit` is
+//! A non-empty `subjects` list limits permits to the listed `Principal::"<id>"` values.
+//! Omitting `subjects` or setting `subjects: []` emits `permit(principal, ...)`,
+//! so any principal can perform otherwise allowed operations.
+//! Non-empty `roles` are rejected at compile time. `audit` is
 //! validated but has no runtime effect yet, and only the subset above is supported
 //! (no full YAML or Cedar parity).
 

@@ -4,7 +4,7 @@
 
 ## Current state (factual)
 
-- `package.json`: `@scopegate/sdk` (`0.0.1-dev`, private), exports `src/index.ts`.
+- `package.json`: `@scopegate/sdk` (`0.0.1-dev`, private), exports compiled ESM JavaScript at `dist/index.js` and declarations at `dist/index.d.ts`. The package remains private because this preview is not approved for public npm publishing; local tarballs can be packed and installed.
 - Thin preview HTTP client (not security-signed-off); gateway-side enforcement includes Cedar single-source policy, signed Biscuit tokens, optional keyed audit, and stdio upstream dispatch, but the SDK itself only sends requests and surfaces fail-closed responses.
 - `src/index.ts` implements `ScopeGateClient` (uses `fetch`) for current gateway surfaces:
   - ops: `GET /healthz`, `GET /readyz`, `GET /metrics`
@@ -34,10 +34,53 @@ console.log(await client.mcp("initialize", { clientInfo: { name: "sdk", version:
 console.log(await client.tools.call("gateway.health"));
 ```
 
+## Testing
+
+Requirements: Node.js `>=18` and npm. CI uses Node 20.
+
+```bash
+cd sdk/ts
+npm ci
+npm run typecheck
+npm run build
+npm test
+npm pack --dry-run
+```
+
+`npm ci` installs the pinned TypeScript development compiler. `npm test` builds the same `dist/` artifact shipped in the tarball, runs the existing mock HTTP tests, and verifies that a fresh plain Node.js project can install and import the packed SDK. The `prepack` hook builds the package before packing, and the dry-run lists compiled JavaScript and declarations, not raw TypeScript.
+
+The SDK uses ESM. Use `import` from JavaScript or TypeScript (no transpiler is required for JavaScript consumers). CommonJS `require` is not advertised on the minimum supported Node version.
+
+No running gateway is required for `npm test`. The mock tests use synthetic data and dummy tokens only.
+
+The SDK CI job runs mock tests and does not start a live gateway. Other repository CI jobs may launch managed gateways for their own checks.
+
+Optional live gateway smoke test:
+
+- Start the gateway locally. See the [root README](../../README.md#2-run-the-gateway-local-sqlite-demo) for local startup instructions.
+- Agent plane is `http://127.0.0.1:8080` for `/healthz`, `/readyz`, and `/mcp`.
+- Admin plane is `http://127.0.0.1:8081` for `/metrics` and `/v1/*`. Admin routes need `Authorization: Bearer <admin token>`.
+- The SDK does not choose a plane; set `baseUrl` for the route you call.
+
+```ts
+const agent = new ScopeGateClient({ baseUrl: "http://127.0.0.1:8080" });
+console.log(await agent.health());
+```
+
+`dist/` is generated, ignored by git, and included in npm tarballs.
+
+Remaining integration limits:
+
+- The SDK CI job does not run a live gateway.
+- The SDK is a preview scaffold.
+- Mock server responses follow current gateway contracts but can differ from a real configured gateway.
+- Mock HTTP tests do not establish actual gateway policy or security enforcement.
+- No live gateway test covers policy, token, or broker behavior.
+
 ## Remaining gaps
 
 - Stable client-side auth helpers beyond the optional bearer token/header; token issuance/attenuation remains in `scopegatectl`, not the SDK.
-- Approval wait/poll/stream consumers, richer retry/backoff strategies, tracing propagation, build artifacts/publish workflow.
+- Approval wait/poll/stream consumers, richer retry/backoff strategies, tracing propagation, public publish workflow.
 - Integration tests against a live gateway and S2 configuration (env-gated only elsewhere; SDK has none yet).
 
 See `README.md` for build and run instructions.
