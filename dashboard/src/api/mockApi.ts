@@ -124,13 +124,8 @@ export const api = {
   },
   async revokeTask(id: string, payload: { reason?: string; revoked_by?: string } = {}): Promise<WithSource<TaskNode>> {
     if (!isApiConfigured()) return { data: await this.getTask(id).then(r => r.data), source: 'mock', error: 'API base URL not configured' }
-    try {
-      const t = await client.revokeTask(id, { ...payload, revoked_by: payload.revoked_by || 'dashboard' })
-      return { data: { id: t.id, title: t.id, status: taskStatus(t), tokens: 0, detail: `scopes: ${scopesText(t.scopes)} · budget: ${t.budget ?? '—'}`, api: t }, source: 'live' }
-    } catch (e) {
-      const fallback = await this.getTask(id)
-      return { data: fallback.data, source: fallback.source, error: errMsg(e) }
-    }
+    const t = await client.revokeTask(id, { ...payload, revoked_by: payload.revoked_by || 'dashboard' })
+    return { data: { id: t.id, title: t.id, status: taskStatus(t), tokens: 0, detail: `scopes: ${scopesText(t.scopes)} · budget: ${t.budget ?? '—'}`, api: t }, source: 'live' }
   },
   async getApprovals(): Promise<WithSource<Approval[]>> {
     return tryLive(async () => (await client.getApprovals()).map(toApproval), mock.getApprovals)
@@ -145,15 +140,11 @@ export const api = {
   },
   async decideApproval(id: string, status: ApprovalStatus, note: string): Promise<WithSource<Approval>> {
     if (!isApiConfigured()) return { data: await mock.decideApproval(id, status, note), source: 'mock', error: 'API base URL not configured' }
-    try {
-      const action = status === 'approved' ? 'approve' : status === 'denied' ? 'deny' : status === 'timeout' ? 'timeout' : status
-      const a = await client.resolveApproval(id, action as any, { principal: 'dashboard' })
-      const ap = toApproval(a)
-      ap.history = [...(ap.history || []), { at: (a as any)?.resolved_at || new Date().toISOString(), status: (ap.status as ApprovalStatus) || status, note }]
-      return { data: ap, source: 'live' }
-    } catch (e) {
-      return { data: await mock.decideApproval(id, status, note), source: 'mock', error: errMsg(e) }
-    }
+    const action = status === 'approved' ? 'approve' : status === 'denied' ? 'deny' : status === 'timeout' ? 'timeout' : status
+    const a = await client.resolveApproval(id, action as any, { principal: 'dashboard' })
+    const ap = toApproval(a)
+    ap.history = [...(ap.history || []), { at: (a as any)?.resolved_at || new Date().toISOString(), status: (ap.status as ApprovalStatus) || status, note }]
+    return { data: ap, source: 'live' }
   },
   async getAudit(): Promise<WithSource<{ entries: AuditEntry[]; chainVerified?: boolean; verification?: AuditVerificationReport }>> {
     return tryLive(async () => {
@@ -185,14 +176,13 @@ export const api = {
   },
   async savePolicy(draft: string): Promise<WithSource<Policy>> {
     if (!isApiConfigured()) return { data: await mock.savePolicy(draft), source: 'mock', error: 'API base URL not configured' }
-    try {
-      const p = await client.putPolicy(draft)
-      return { data: toPolicy(p), source: 'live' }
-    } catch (e) {
-      return { data: await mock.savePolicy(draft), source: 'mock', error: errMsg(e) }
-    }
+    const p = await client.putPolicy(draft)
+    return { data: toPolicy(p), source: 'live' }
   },
   async resetPolicy(): Promise<WithSource<Policy>> {
+    if (isApiConfigured()) {
+      throw new ApiError('Mock policy reset is disabled when live API is configured')
+    }
     return { data: await mock.resetPolicy(), source: 'mock' }
   },
   async getStreamEvents(): Promise<WithSource<import('../types').StreamEvent[]>> {
