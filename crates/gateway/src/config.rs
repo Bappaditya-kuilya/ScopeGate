@@ -1088,7 +1088,7 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     {
         tracing::warn!(
             labeled_count = cfg.admin_credentials.len(),
-            "both [[gateway.admin_credentials]] and admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN are configured; preserving labeled credentials alongside the single token under label \"admin\". Remove admin_token_sha256 or unset SCOPEGATE_ADMIN_TOKEN if you only want labeled principals authorized"
+            "both [[gateway.admin_credentials]] and admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN are configured; preserving labeled credentials alongside the single token under label \"admin\". To authorize only labeled principals, remove admin_token_sha256 from the config and unset SCOPEGATE_ADMIN_TOKEN. Clearing only one leaves the other active."
         );
     }
     validate_audit_config(&cfg)?;
