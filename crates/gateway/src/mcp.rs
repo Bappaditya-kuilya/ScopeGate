@@ -1839,21 +1839,39 @@ pub async fn handle_mcp_request_async_with_context(
     if method == "tools/call" {
         let store_policy_check =
             store_policy_allows_dispatch(state, &principal, &action, &resource).await;
-        let (reason, message) = match store_policy_check {
-            Ok(true) => (None, ""),
+        let (reason, message, preview) = match store_policy_check {
+            Ok(true) => (None, "", false),
             Ok(false) => (
                 Some("store_policy_denied".to_string()),
                 "Denied by store policy (fail-closed)",
+                state.config.dry_run,
             ),
-            Err(reason) => (Some(reason), "Store policy unavailable (fail-closed)"),
+            Err(reason) => (
+                Some(reason),
+                "Store policy unavailable (fail-closed)",
+                false,
+            ),
         };
         if let Some(reason) = reason {
-            emit(state, "mcp.denied", message, task_id.clone());
+            emit(
+                state,
+                if preview {
+                    "mcp.would_deny"
+                } else {
+                    "mcp.denied"
+                },
+                if preview {
+                    "Denied by store policy (dry-run would-deny)"
+                } else {
+                    message
+                },
+                task_id.clone(),
+            );
             if append_mcp_audit(
                 state,
                 task_id.clone(),
                 &method,
-                "deny",
+                if preview { "would-deny" } else { "deny" },
                 Some(reason),
                 Some(digest(&parsed.to_string())),
                 None,
@@ -1870,7 +1888,9 @@ pub async fn handle_mcp_request_async_with_context(
                 );
                 return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
             }
-            return jsonrpc_error(id, -32003, message);
+            if !preview {
+                return jsonrpc_error(id, -32003, message);
+            }
         }
     }
     let demo_forbidden_call = method == "tools/call" && tool_name == "demo.forbidden";
@@ -3154,9 +3174,10 @@ mod tests {
         state.config = permit_all_config();
         let server_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../e2e/stdio_demo_mcp_server.py");
+        let python_command = if cfg!(windows) { "python" } else { "python3" };
         let server = mcp_pool::UpstreamServerConfig::with_stdio(
             "demo",
-            "python3",
+            python_command,
             vec![server_path.to_string_lossy().to_string()],
         );
         state.config.mcp_upstreams = vec![crate::config::McpUpstreamConfig {
@@ -3431,6 +3452,77 @@ mod tests {
                 "msg={msg}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn store_forbid_in_dry_run_audits_would_deny_and_dispatches_upstream() {
+        let mut state = demo_stdio_state();
+        state.config.dry_run = true;
+        state.initialize_cedar_engine().expect("cedar engine init");
+        let list = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":27,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: None,
+        };
+        let list_resp = handle_mcp_request_async(&state, list).await;
+        assert!(list_resp.ok, "{}", list_resp.payload_json);
+        let store = state.store.as_ref().unwrap();
+        store
+            .upsert_policy(store::PolicyRecord {
+                id: "p-forbid-demo-echo-dry-run".into(),
+                version: 1,
+                body: r#"{"principal":"anonymous","action":"tools/call","resource":"demo.echo","decision":"forbid"}"#.into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":27,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"dry-run-dispatch"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(
+            v["result"]["structuredContent"]["echo"]["message"],
+            "dry-run-dispatch"
+        );
+
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(events.iter().any(|event| {
+            event["kind"] == "mcp.would_deny"
+                && event["message"] == "Denied by store policy (dry-run would-deny)"
+        }));
+        assert!(events.iter().any(|event| {
+            event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+        }));
+
+        let audit = store
+            .query_audit(store::AuditQuery {
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(audit.iter().any(|event| {
+            event.tool.as_deref() == Some("tools/call")
+                && event.decision == "would-deny"
+                && event
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason == "store_policy_denied")
+        }));
     }
 
     #[tokio::test]
@@ -4474,15 +4566,46 @@ mod tests {
             }),
             "store read failure reached upstream dispatch: {events:?}"
         );
-        let audit = audit_events.lock().unwrap();
-        assert!(audit.iter().any(|event| {
-            event.tool.as_deref() == Some("tools/call")
-                && event.decision == "deny"
-                && event
-                    .reason
-                    .as_deref()
-                    .is_some_and(|reason| reason.starts_with("store_policy_read_failed:"))
-        }));
+        {
+            let audit = audit_events.lock().unwrap();
+            assert!(audit.iter().any(|event| {
+                event.tool.as_deref() == Some("tools/call")
+                    && event.decision == "deny"
+                    && event
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.starts_with("store_policy_read_failed:"))
+            }));
+        }
+
+        state.config.dry_run = true;
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":216,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"must-not-run"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert_eq!(
+            v["error"]["message"],
+            "Store policy unavailable (fail-closed)"
+        );
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(
+            !events.iter().any(|event| {
+                event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+            }),
+            "store read failure in dry-run reached upstream dispatch: {events:?}"
+        );
     }
 
     #[tokio::test]
