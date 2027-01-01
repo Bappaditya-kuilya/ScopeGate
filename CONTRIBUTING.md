@@ -66,7 +66,7 @@ python3 -m pip install -r bench/requirements.txt
 python3 -m unittest discover -s scripts/tests -v   # release bundle assembler/verifier tests
 python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
 ./bench/ci_artifacts.sh matrix            # managed live-gateway matrix, fresh ports/data
-bash scripts/fuzz_smoke.sh                # builds and runs 3 parser fuzz smoke targets
+bash scripts/fuzz_smoke.sh                # builds and runs 5 parser fuzz smoke targets
 bash scripts/run_load_test.sh             # 30 s loopback load smoke baseline; target_met=false
 ```
 

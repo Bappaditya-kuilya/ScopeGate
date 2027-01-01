@@ -21,6 +21,7 @@ cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_jsonrpc
 cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_token
 cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_policy
 cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_yaml
+cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_config
 ```
 
 In CI, the `fence` job in `.github/workflows/scaffold-checks.yml` runs `bash scripts/fuzz_smoke.sh`.
@@ -35,26 +36,50 @@ Each target runs a deterministic smoke `corpus` followed by `2000` pseudo-random
 | `fuzz_token` | `fuzz/src/token.rs` | `BiscuitTokenEngine::verifier(...).verify(...)` with `VerificationContext::new(0, &[])` | 9 inputs (empty, invalid strings, valid/malformed base64, dot-separated token, raw binary bytes) | 2,000 × 512-byte inputs |
 | `fuzz_policy` | `fuzz/src/policy.rs` | `CedarPolicyEngine::compile(...)` | 10 inputs (empty, valid `permit`/`forbid` rules, invalid syntax, `;;;`, JSON object, raw binary bytes, 500-clause `when` expression) | 2,000 × 1,024-byte inputs |
 | `fuzz_yaml` | `fuzz/src/yaml.rs` | `compile_yaml_scopes_to_cedar(...)` and `CedarPolicyEngine::compile(...)` | 23 inputs (bundled `allow-readonly.yaml`, empty/comments, bad indentation, tabs, duplicate keys, unsupported YAML features, flow sequence/string edge cases, schema/fail-closed errors, raw binary bytes, 500-item sequence) | 2,000 × 1,024-byte inputs |
+| `fuzz_config` | `fuzz/src/config.rs` | `gateway::config::parse_gateway_config_strict(...)` (TOML deserialization plus validation) | 36 inputs: 35 with an expected accept/reject outcome and one checked only for panics (bundled `scopegate.toml.example`, duplicate keys and tables, unknown fields, missing fields, wrong types, extreme numbers, both Cedar sources, audit key and admin credential errors, malformed syntax, invalid UTF-8, 10,000-deep nesting, 1,000 rules) | 1,000 × 1,024-byte inputs and 1,000 mutated corpus inputs |
+
+### `fuzz_config` notes
+
+- **Dependency:** the target links the `gateway` crate so that it runs the production parser instead of a copy. This makes a cold fuzz build larger than with `core` alone.
+- **Side effects:** the strict parser only reads its argument. The target opens no files or sockets and reads no environment variables.
+- **Invalid UTF-8:** the gateway loads its config with `fs::read_to_string`, which rejects invalid UTF-8 before parsing. The target treats such input as rejected and also feeds a lossy copy to the parser.
+- **Both Cedar sources:** `load_gateway_config_from_path` rejects `cedar_policy` together with `cedar_policy_path` after applying environment overrides. `parse_gateway_config_strict` does not check the pair, so this corpus input only asserts that nothing panics. A unit test in `crates/gateway/src/config.rs` covers the rejection.
+- **Longer local run:** pass a randomized input count. Inputs are derived from their index, so a run is reproducible.
+
+  ```bash
+  cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_config -- 200000
+  ```
+
+## Reproducing and reporting a failure
+
+1. Rerun the failing binary. Inputs are fixed, so the same corpus entry or `randomized input <i>` fails again. `fuzz_config` needs a count greater than `<i>`.
+2. Add the input to the target's corpus as a regression case, and fix the parser rather than the expectation.
+3. If the failure could affect a running gateway, such as a crash or an accepted malformed config, report it privately as described in [`SECURITY.md`](../SECURITY.md). Do not open a public issue with the input.
 
 ## Pass criteria and regression expectations
 
 A run of `bash scripts/fuzz_smoke.sh` passes when:
 
 1. `cargo build --release --locked --manifest-path fuzz/Cargo.toml` succeeds.
-2. All four binaries (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`, `fuzz_yaml`) exist and are executable in `fuzz/target/release/`.
-3. Each binary completes all deterministic corpus inputs and all 2,000 randomized inputs without triggering a panic, printing `OK (<N> corpus + 2000 randomized inputs, no panics)` and exiting with status `0`.
+2. All five binaries (`fuzz_jsonrpc`, `fuzz_token`, `fuzz_policy`, `fuzz_yaml`, `fuzz_config`) exist and are executable in `fuzz/target/release/`.
+3. Each binary completes all deterministic corpus inputs and all 2,000 randomized inputs without triggering a panic, printing `OK (<N> corpus + 2000 randomized inputs, no panics)` and exiting with status `0`. `fuzz_config` also checks the accept/reject outcome of 35 of its 36 corpus inputs; the pair of Cedar sources is checked only for panics.
 4. `scripts/fuzz_smoke.sh` exits `0` with `[fuzz_smoke] all fuzz targets passed`.
 
-Any panic in a corpus or randomized input causes the binary to print `FAILURES DETECTED` and exit `1`, which causes `scripts/fuzz_smoke.sh` to fail with `[fuzz_smoke] FAILURES DETECTED`.
+Any panic in a corpus or randomized input causes the binary to print `FAILURES DETECTED` and exit `1` (a stack overflow aborts the process instead). Either causes `scripts/fuzz_smoke.sh` to fail with `[fuzz_smoke] FAILURES DETECTED`.
 
-**Expectation for parser changes:** Contributors modifying JSON-RPC ingress parsing, Biscuit token verification, Cedar policy compilation, or YAML-scopes parsing must ensure `bash scripts/fuzz_smoke.sh` passes and that malformed or untrusted inputs fail closed (`Err`) rather than panicking.
+**Expectation for parser changes:** Contributors modifying JSON-RPC ingress parsing, Biscuit token verification, Cedar policy compilation, YAML-scopes parsing, or gateway config parsing must ensure `bash scripts/fuzz_smoke.sh` passes and that malformed or untrusted inputs fail closed (`Err`) rather than panicking.
 
 ## Extending coverage
 
 ### Adding corpus inputs to an existing target
 
-1. Open the relevant target in `fuzz/src/` (`jsonrpc.rs`, `token.rs`, `policy.rs`, or `yaml.rs`).
-2. Append new regression or edge-case byte vectors to `corpus: Vec<Vec<u8>>` (for example, malformed inputs discovered during bug fixes or new syntax edge cases).
+1. Open the relevant target in `fuzz/src/` (`jsonrpc.rs`, `token.rs`, `policy.rs`, `yaml.rs`, or `config.rs`).
+2. Append new regression or edge-case byte vectors to `corpus: Vec<Vec<u8>>` (for example, malformed inputs discovered during bug fixes or new syntax edge cases). In `config.rs`, `corpus()` returns `(name, Expect, bytes)` tuples instead, so give each input a name and an expected outcome (`Accept`, `Reject`, or `NoPanic`):
+
+   ```rust
+   ("unknown broker key", Reject, b"[broker]\nnope = 1\n".to_vec()),
+   ```
+
 3. Run `bash scripts/fuzz_smoke.sh` and confirm the updated corpus count and `no panics` output.
 
 ### Adding a new fuzz target

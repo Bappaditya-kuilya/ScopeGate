@@ -268,8 +268,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: true
           tags: ${{ steps.image.outputs.ref }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
-          provenance: false
-          sbom: false
+          provenance: true
+          sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
@@ -283,10 +283,27 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platform }}
           push: false
-          load: true
+          # An OCI archive keeps the attestations; loading into the Docker
+          # image store is not guaranteed to.
+          outputs: type=oci,dest=${{ runner.temp }}/validation-image.tar
           tags: local/scopegate-${{ matrix.image }}:${{ matrix.arch }}-validation
-          provenance: false
-          sbom: false
+          provenance: true
+          sbom: true
+
+      # Runs before images-merge creates the version tags.
+      - name: Verify image attestations
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ steps.image.outputs.ref }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            python3 scripts/verify_image_attestations.py registry "${REF}@${DIGEST}" --platform "$PLATFORM"
+          else
+            python3 scripts/verify_image_attestations.py oci "$RUNNER_TEMP/validation-image.tar" --platform "$PLATFORM"
+          fi
 
       - name: Write image metadata
         env:
@@ -460,6 +477,10 @@ jobs:
           Path("container-images.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
           print(json.dumps(document, indent=2))
           PY
+
+      - name: Verify merged image attestations
+        if: github.event_name == 'push'
+        run: python3 scripts/verify_image_attestations.py containers container-images.json
 
       - name: Upload container metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -699,6 +720,14 @@ jobs:
               --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               ghcr.io/<owner>/scopegate-gateway@sha256:<digest>
+            ```
+
+            Images carry BuildKit provenance and SBOM attestations for each platform,
+            covered by the signature above. Inspect them with:
+
+            ```bash
+            docker buildx imagetools inspect ghcr.io/<owner>/scopegate-gateway@sha256:<digest> \
+              --format '{{ json .Provenance }}'   # or .SBOM
             ```
 
             Mark binaries executable after download (`chmod +x`). Supported release
