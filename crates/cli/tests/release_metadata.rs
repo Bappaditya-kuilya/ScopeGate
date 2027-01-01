@@ -164,6 +164,27 @@ fn release_workflow_hardens_signing_sbom_provenance_and_multiarch() {
 }
 
 #[test]
+fn release_workflow_attests_and_verifies_every_image_build() {
+    let release = read(".github/workflows/release.yml");
+    let builds = release.matches("uses: docker/build-push-action@").count();
+    assert!(builds > 0, "release workflow builds no images");
+    for setting in ["provenance: true", "sbom: true"] {
+        assert_eq!(
+            release.matches(setting).count(),
+            builds,
+            "every image build step must set {setting}"
+        );
+    }
+    for mode in ["registry", "oci", "containers"] {
+        let command = format!("scripts/verify_image_attestations.py {mode}");
+        assert!(
+            release.contains(&command),
+            "release workflow missing: {command}"
+        );
+    }
+}
+
+#[test]
 fn release_workflow_reads_pre_downloaded_image_metadata_recursively() {
     let release = read(".github/workflows/release.yml");
     assert!(

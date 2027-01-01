@@ -110,9 +110,13 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install TypeScript SDK development dependencies
+        working-directory: sdk/ts
+        run: npm ci
+
       - name: TypeScript SDK typecheck
         working-directory: sdk/ts
-        run: npx --yes -p typescript tsc -p tsconfig.json --noEmit
+        run: npm run typecheck
 
       - name: TypeScript SDK unit tests
         working-directory: sdk/ts

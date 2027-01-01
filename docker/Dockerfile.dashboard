@@ -2,9 +2,8 @@
 # ScopeGate dashboard — pre-beta preview static build served by nginx.
 #
 # VITE_API_BASE_URL is a build-time value because Vite inlines import.meta.env
-# into the browser bundle. For a deployed dashboard, set it to the public URL
-# of the gateway (not the Docker service name). Do not bake API tokens into
-# this image.
+# into the browser bundle. Keep it same-origin for connect-src 'self'.
+# nginx forwards /api/ to the admin listener. Never bake tokens into the image.
 
 ARG NODE_IMAGE=node:22-alpine
 FROM ${NODE_IMAGE} AS builder
@@ -16,7 +15,7 @@ RUN npm ci
 
 COPY dashboard ./
 
-ARG VITE_API_BASE_URL=http://localhost:8081
+ARG VITE_API_BASE_URL=/api
 ARG VITE_STREAM_PATH=/v1/stream
 ARG VITE_API_TIMEOUT_MS=10000
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \

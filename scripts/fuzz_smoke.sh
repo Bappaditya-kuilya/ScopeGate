@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # fuzz_smoke.sh - Run ScopeGate fuzz targets without cargo-fuzz nightly.
 #
-# Runs the three fuzz bins (jsonrpc, token, policy) as release binaries with
+# Runs the five fuzz bins (jsonrpc, token, policy, yaml, config) as release binaries with
 # deterministic + randomized smoke inputs. Each bin exits non-zero if a panic
-# is detected. Suitable for CI (nightly fuzz job) and local smoke testing.
+# or missed expectation is detected. Suitable for CI (nightly fuzz job) and local smoke testing.
 #
 # Usage: ./scripts/fuzz_smoke.sh
 set -euo pipefail
@@ -37,6 +37,8 @@ run_bin() {
 run_bin fuzz_jsonrpc
 run_bin fuzz_token
 run_bin fuzz_policy
+run_bin fuzz_yaml
+run_bin fuzz_config
 
 if [[ "$FAIL" -ne 0 ]]; then
   echo "[fuzz_smoke] FAILURES DETECTED" >&2

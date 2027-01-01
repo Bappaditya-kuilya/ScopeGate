@@ -2,11 +2,13 @@
 
 [package]
 name = "scopegate-fuzz"
-version = "0.2.0"
+version = "0.5.0-beta.1"
 edition = "2021"
 publish = false
 
 [dependencies]
+# fuzz_config needs the production config parser, which lives in the gateway crate.
+gateway = { path = "../crates/gateway" }
 scopegate-core = { path = "../crates/core", package = "core", features = ["biscuit", "sha2", "cedar"] }
 serde_json = "1"
 biscuit-auth = "7"
@@ -25,3 +27,11 @@ path = "src/token.rs"
 [[bin]]
 name = "fuzz_policy"
 path = "src/policy.rs"
+
+[[bin]]
+name = "fuzz_yaml"
+path = "src/yaml.rs"
+
+[[bin]]
+name = "fuzz_config"
+path = "src/config.rs"
