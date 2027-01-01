@@ -104,3 +104,64 @@ test('query params are encoded onto the resolved URL', async () => {
   assert.ok(calls[0].url.includes('q=a+b'), calls[0].url);
   assert.ok(!calls[0].url.includes('skip='), calls[0].url);
 });
+
+test('stream() rejects cross-origin paths before any fetch', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => fakeResponse(200, {}));
+  const c = new ScopeGateClient({ baseUrl: BASE, token: 'secret-token', fetchImpl });
+  await assert.rejects(async () => {
+    for await (const _ev of c.stream({ path: 'https://attacker.example/v1/stream' })) {
+      void _ev;
+    }
+  }, ScopeGateError);
+  assert.equal(calls.length, 0);
+});
+
+test('stream() sends bearer token, Accept: text/event-stream, and redirect:error', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: (n) => (n.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(': keepalive\n\nevent: gateway\ndata: {"kind":"mcp.request","task_id":"t1"}\n\n'));
+        controller.close();
+      },
+    }),
+  }));
+  const c = new ScopeGateClient({ baseUrl: BASE, token: 'secret-token', fetchImpl });
+  const events = [];
+  for await (const ev of c.stream()) {
+    events.push(ev);
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${BASE}/v1/stream`);
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer secret-token');
+  assert.match(calls[0].init.headers.Accept, /^text\/event-stream/);
+  assert.equal(calls[0].init.redirect, 'error');
+  assert.equal(events.length, 2);
+  assert.equal(events[0].keepalive, true);
+  assert.equal(events[0].comment, 'keepalive');
+  assert.equal(events[1].event, 'gateway');
+  assert.equal(events[1].keepalive, false);
+  assert.deepEqual(JSON.parse(events[1].data), { kind: 'mcp.request', task_id: 't1' });
+});
+
+test('stream() preserves HTTP 401 status and body without retrying', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => fakeResponse(401, { fail_closed: true, error: 'unauthorized' }));
+  const c = new ScopeGateClient({ baseUrl: BASE, token: 'bad-token', fetchImpl });
+  await assert.rejects(
+    async () => {
+      for await (const _ev of c.stream()) {
+        void _ev;
+      }
+    },
+    (e) => {
+      assert.ok(e instanceof ScopeGateError);
+      assert.equal(e.status, 401);
+      assert.deepEqual(e.body, { fail_closed: true, error: 'unauthorized' });
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+});

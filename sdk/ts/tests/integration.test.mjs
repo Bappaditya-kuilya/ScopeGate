@@ -347,3 +347,99 @@ test('integration: tools.call() throws ScopeGateError on gateway HTTP 404 method
     params: { name: 'missing.tool', arguments: {} },
   });
 });
+
+test('integration: stream() sends bearer auth, parses split-chunk gateway and keepalive frames, and aborts cleanly', async (t) => {
+  let reqClosed = false;
+  let receivedHeaders = null;
+  const server = createServer((req, res) => {
+    receivedHeaders = req.headers;
+    if (req.url !== '/v1/stream') {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    if (req.headers.authorization !== 'Bearer test-admin-token') {
+      sendJson(res, 401, { fail_closed: true, error: 'unauthorized' });
+      return;
+    }
+    req.on('close', () => { reqClosed = true; });
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    });
+    res.write(': keepalive\n\n');
+    setTimeout(() => {
+      res.write('event: gateway\r');
+    }, 10);
+    setTimeout(() => {
+      res.write('\ndata: {"kind":"mcp.request","task_id":"t1"}\r\n\r\n');
+    }, 20);
+    setTimeout(() => {
+      res.write('event: gateway\ndata: {"kind":"stream.lagged","message":"missed 2 events"}\n\n');
+    }, 30);
+    // Intentionally keep the socket open until the client aborts.
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  t.after(() => new Promise((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+  }));
+
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const client = new ScopeGateClient({ baseUrl, token: 'test-admin-token', timeoutMs: 5000 });
+  const ctrl = new AbortController();
+  const events = [];
+
+  for await (const ev of client.stream({ signal: ctrl.signal })) {
+    events.push(ev);
+    if (events.length === 3) ctrl.abort();
+  }
+
+  assert.equal(receivedHeaders.authorization, 'Bearer test-admin-token');
+  assert.match(String(receivedHeaders.accept), /^text\/event-stream/);
+  assert.equal(events.length, 3);
+  assert.equal(events[0].keepalive, true);
+  assert.equal(events[0].comment, 'keepalive');
+  assert.equal(events[1].event, 'gateway');
+  assert.equal(events[1].keepalive, false);
+  assert.deepEqual(JSON.parse(events[1].data), { kind: 'mcp.request', task_id: 't1' });
+  assert.equal(events[2].event, 'gateway');
+  assert.deepEqual(JSON.parse(events[2].data), { kind: 'stream.lagged', message: 'missed 2 events' });
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reqClosed, true);
+});
+
+test('integration: stream() throws ScopeGateError on 401 without retrying', async (t) => {
+  const server = await startServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer valid-token') {
+      sendJson(res, 401, { fail_closed: true, error: 'missing or invalid token' });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(': keepalive\n\n');
+  });
+  t.after(server.close);
+
+  const client = new ScopeGateClient({ baseUrl: server.baseUrl, token: 'wrong-token', timeoutMs: 5000 });
+  await assert.rejects(
+    async () => {
+      for await (const _ev of client.stream()) {
+        void _ev;
+      }
+    },
+    (error) => {
+      assert.ok(error instanceof ScopeGateError);
+      assert.equal(error.status, 401);
+      assert.equal(error.url, `${server.baseUrl}/v1/stream`);
+      assert.deepEqual(error.body, { fail_closed: true, error: 'missing or invalid token' });
+      return true;
+    },
+  );
+  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests[0].headers.authorization, 'Bearer wrong-token');
+});
