@@ -15,6 +15,52 @@ function npm(args, cwd) {
   });
 }
 
+function packMetadata(output) {
+  const result = JSON.parse(output);
+  const packageName = '@scopegate/sdk';
+  let metadata;
+  if (Array.isArray(result)) {
+    assert.equal(result.length, 1, 'npm pack must describe exactly one package');
+    metadata = result[0];
+    assert.equal(metadata?.name, packageName, 'npm pack returned an unexpected package');
+  } else {
+    assert.ok(result && typeof result === 'object' && Object.hasOwn(result, packageName),
+      'npm pack did not describe the SDK package');
+    assert.equal(Object.keys(result).length, 1, 'npm pack must describe exactly one package');
+    metadata = result[packageName];
+    assert.ok(metadata?.name === undefined || metadata.name === packageName,
+      'npm pack returned an unexpected package');
+  }
+  assert.ok(metadata && Array.isArray(metadata.files) &&
+    metadata.files.every(file => typeof file?.path === 'string') &&
+    typeof metadata.filename === 'string' && metadata.filename.length > 0,
+  'npm pack returned invalid file metadata');
+  return metadata;
+}
+
+const packedFixture = {
+  name: '@scopegate/sdk',
+  filename: 'scopegate-sdk-0.0.1-dev.tgz',
+  files: [{ path: 'dist/index.js' }, { path: 'dist/index.d.ts' }],
+};
+
+test('pack metadata accepts a single array record', () => {
+  assert.deepEqual(packMetadata(JSON.stringify([packedFixture])), packedFixture);
+});
+
+test('pack metadata accepts a package-keyed object', () => {
+  assert.deepEqual(packMetadata(JSON.stringify({ '@scopegate/sdk': packedFixture })), packedFixture);
+  const { name, ...unnamed } = packedFixture;
+  assert.deepEqual(packMetadata(JSON.stringify({ '@scopegate/sdk': unnamed })), unnamed);
+});
+
+test('pack metadata rejects missing or malformed package records', () => {
+  for (const response of [[], [packedFixture, packedFixture], {}, { other: packedFixture },
+    { '@scopegate/sdk': {} }, [{ ...packedFixture, name: 'other' }], null]) {
+    assert.throws(() => packMetadata(JSON.stringify(response)), /npm pack/);
+  }
+});
+
 test('packed SDK contains built ESM/declarations and imports in a clean Node project', () => {
   const root = mkdtempSync(join(tmpdir(), 'scopegate-sdk-pack-'));
   try {
@@ -23,13 +69,13 @@ test('packed SDK contains built ESM/declarations and imports in a clean Node pro
     mkdirSync(packDir);
     mkdirSync(consumer);
 
-    const check = JSON.parse(npm(['pack', '--dry-run', '--json'], sdkDir))[0];
+    const check = packMetadata(npm(['pack', '--dry-run', '--json'], sdkDir));
     const paths = check.files.map(file => file.path);
     assert.ok(paths.includes('dist/index.js'));
     assert.ok(paths.includes('dist/index.d.ts'));
     assert.ok(!paths.some(path => path.startsWith('src/') || path.startsWith('tests/')));
 
-    const packed = JSON.parse(npm(['pack', '--json', '--pack-destination', packDir], sdkDir))[0];
+    const packed = packMetadata(npm(['pack', '--json', '--pack-destination', packDir], sdkDir));
     assert.deepEqual(packed.files.map(file => file.path), paths);
 
     writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
