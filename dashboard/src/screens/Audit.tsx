@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isApiConfigured } from '../api/config'
 import { api } from '../api/mockApi'
 import type { AuditEntry } from '../types'
 
@@ -32,13 +33,17 @@ export default function Audit() {
     setVerifyDetail(bits.length ? bits.join(' · ') : (res.error || null))
   }
 
+  const configured = isApiConfigured()
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
+
   return (
     <section className="screen">
       <h1 className="h1">Audit</h1>
       <p className="subtitle">Hash-chained audit log from GET /v1/audit when available (envelope-wrapped events, chain_verified). Verify uses GET /v1/audit/verify when available.</p>
       <div className="panel filters" aria-label="Audit chain verification">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
         <button className="btn" type="button" onClick={() => void verify()} aria-label="Verify audit hash chain">Verify chain</button>
         {queryChain !== null && <span className={`badge ${queryChain ? 'approved' : 'denied'}`} title="chain_verified from GET /v1/audit">query: {queryChain ? 'valid' : 'invalid'}</span>}
         {verified !== null && <span className={`badge ${verified ? 'approved' : 'denied'}`} role="status">verify: {verified ? 'chain valid' : 'chain broken'}{verifySource ? ` (${verifySource})` : ''}</span>}
