@@ -88,7 +88,7 @@ export default function Policies() {
         {loading ? <p className="muted">Loading policy…</p> : (
           <>
             <label htmlFor="policy-editor"><strong>Policy body (YAML/Cedar source)</strong></label>
-            <textarea id="policy-editor" className="editor" value={draft} onChange={(e) => { setDraft(e.target.value); setStatus('unsaved changes') }} spellCheck={false} aria-describedby="policy-help" />
+            <textarea id="policy-editor" className="editor" value={draft} onChange={(e) => { setDraft(e.target.value); setSaveError(null); setStatus('unsaved changes') }} spellCheck={false} aria-describedby="policy-help" />
             <div id="policy-help" className="muted small">Loads active policy from GET /v1/policies and saves via POST /v1/policies when gateway is configured; live save errors are surfaced without mutating local mock state.</div>
             <div className="actions" style={{ marginTop: 8 }}>
               <button className="btn approve" type="button" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save draft'}</button>

@@ -143,8 +143,17 @@ test('policy save 503 keeps version unchanged and surfaces error without mock ve
     await page.route('**/gateway/v1/stream', (route) =>
       route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) }),
     )
+    let failGet = false
     await page.route('**/gateway/v1/policies', async (route) => {
       if (route.request().method() === 'GET') {
+        if (failGet) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'policy read unavailable' }),
+          })
+          return
+        }
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -188,6 +197,20 @@ test('policy save 503 keeps version unchanged and surfaces error without mock ve
     await expect(meta.getByRole('row', { name: /^version/ })).toContainText('3')
     await expect(meta).toContainText('live')
     await expect(editor).toHaveValue(edited)
+
+    // Editing the draft clears the stale save failure alert.
+    await editor.fill(`${edited}# retry edit\n`)
+    await expect(main.getByRole('alert')).toHaveCount(0)
+    await expect(main.getByText('Status: unsaved changes')).toBeVisible()
+
+    // Trigger a read fallback in the same page (without reloading) to verify the
+    // underlying in-memory mock policy stayed at version 1 with its original body.
+    failGet = true
+    await main.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await expect(main.getByRole('status')).toContainText('mock fallback')
+    await expect(meta).toContainText('pol-1')
+    await expect(meta.getByRole('row', { name: /^version/ })).toContainText('1')
+    await expect(editor).toHaveValue(/allow\.read/)
   } finally {
     await vite.stop()
   }
