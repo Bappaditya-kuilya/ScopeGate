@@ -79,6 +79,46 @@ async function startVite(apiBaseUrl: string): Promise<{ url: string; stop: () =>
   return { url, stop }
 }
 
+for (const gatewayStatus of ['timed_out', 'expired']) {
+  test(`approval timeout sends the gateway action and displays ${gatewayStatus} as timed_out`, async ({ page }) => {
+    const vite = await startVite('/gateway')
+    try {
+      const id = 'apr-live-timeout'
+      const pending = { id, status: 'pending', created_at: '2026-12-01T10:00:00Z' }
+      const resolved = {
+        ...pending,
+        status: gatewayStatus,
+        history: [{ at: '2026-12-01T10:01:00Z', status: gatewayStatus, note: 'Gateway decision' }],
+      }
+      const requests: unknown[] = []
+      await page.route('**/gateway/v1/stream', route => route.fulfill({ status: 204 }))
+      await page.route('**/gateway/v1/approvals', async route => {
+        if (route.request().method() === 'POST') {
+          requests.push(route.request().postDataJSON())
+          await route.fulfill({ json: { status: 'ok', body: { id, status: 'timed_out' } } })
+          return
+        }
+        // The queue reloads after resolution and may receive the stored "expired" alias.
+        const approvals = [requests.length ? resolved : pending]
+        await route.fulfill({ json: { status: 'ok', body: { approvals } } })
+      })
+
+      await page.goto(vite.url)
+      await page.getByRole('button', { name: 'Approvals', exact: true }).click()
+      const row = page.getByRole('row').filter({ hasText: id })
+      await expect(row.getByRole('cell', { name: 'pending', exact: true })).toBeVisible()
+      await row.getByRole('button', { name: `timed_out ${id}` }).click()
+      await expect(row.getByRole('cell', { name: 'timed_out', exact: true })).toBeVisible()
+      expect(requests).toEqual([expect.objectContaining({ id, action: 'timeout' })])
+      await expect(row.getByText('timed_out — Gateway decision')).toBeVisible()
+      await expect(row.getByText('no actions')).toBeVisible()
+      await expect(row.getByRole('button')).toHaveCount(0)
+    } finally {
+      await vite.stop()
+    }
+  })
+}
+
 test('approval resolve 503 leaves record unchanged and surfaces error without mock fallback', async ({ page }) => {
   const vite = await startVite('/gateway')
   try {
