@@ -40,8 +40,10 @@ services:
       GATEWAY_ADDR: 0.0.0.0:8080
       SCOPEGATE_BIND_ADDR: 0.0.0.0:8080
       GATEWAY_ADMIN_ADDR: 0.0.0.0:8081
-      # Required: the gateway refuses to bind a non-loopback address without
-      # an admin bearer token (F-01). Set this in .env or the environment.
+      # Required unless [[gateway.admin_credentials]] is configured in scopegate.toml:
+      # the gateway refuses to bind a non-loopback address without an admin credential (F-01).
+      # When both SCOPEGATE_ADMIN_TOKEN and [[gateway.admin_credentials]] are set, labeled
+      # credentials are preserved alongside this token (registered under label "admin").
       SCOPEGATE_ADMIN_TOKEN: ${SCOPEGATE_ADMIN_TOKEN:-}
       GATEWAY_STORE_BACKEND: ${GATEWAY_STORE_BACKEND:-${SCOPEGATE_STORE_BACKEND:-sqlite_wal}}
       SCOPEGATE_STORE_BACKEND: ${SCOPEGATE_STORE_BACKEND:-${GATEWAY_STORE_BACKEND:-sqlite_wal}}

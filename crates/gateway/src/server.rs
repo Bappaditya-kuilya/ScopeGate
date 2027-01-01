@@ -1278,6 +1278,194 @@ token_sha256 = "{}"
     }
 
     #[tokio::test]
+    async fn labeled_credentials_and_env_admin_token_preserve_resolver_identity() {
+        use sha2::{Digest, Sha256};
+        fn hash(t: &str) -> String {
+            format!("{:x}", Sha256::digest(t.as_bytes()))
+        }
+        let alice_token = "alice-mixed-token";
+        let bob_token = "bob-mixed-token";
+        let env_token = "env-mixed-token";
+        let toml = format!(
+            r#"
+[gateway]
+fail_closed = true
+admin_token_sha256 = "{}"
+[[gateway.admin_credentials]]
+label = "alice"
+token_sha256 = "{}"
+[[gateway.admin_credentials]]
+label = "bob"
+token_sha256 = "{}"
+"#,
+            hash(env_token),
+            hash(alice_token),
+            hash(bob_token)
+        );
+        let cfg = crate::config::parse_gateway_config_strict(&toml)
+            .expect("labeled credentials + distinct single token should parse");
+        let store = Arc::new(store::InMemoryStore::default()) as Arc<dyn store::Store>;
+        let mut state = AppState::fail_closed().with_store(store.clone());
+        state.config = cfg;
+        let app = router(Arc::new(state));
+
+        // Bob creates an approval; Alice resolves it and keeps her labeled identity.
+        let create_1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals")
+                    .header("authorization", format!("Bearer {bob_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "a-mixed-1",
+                            "action": "create",
+                            "principal": "bob",
+                            "tool": "act",
+                            "resource": "task-mixed-1",
+                            "args_hash": "hash-mixed-1",
+                            "now": 1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_1.status(), StatusCode::OK);
+
+        let resolve_alice = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-mixed-1/resolve")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "spoofed", "now": 2}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolve_alice.status(), StatusCode::OK);
+        let rec_1 = store.get_approval("a-mixed-1").await.unwrap().unwrap();
+        assert_eq!(rec_1.resolver.as_deref(), Some("alice"));
+
+        // Alice creates an approval; Bob resolves it as "bob", while Alice self-resolve is denied.
+        let create_2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "a-mixed-2",
+                            "action": "create",
+                            "principal": "alice",
+                            "tool": "act",
+                            "resource": "task-mixed-2",
+                            "args_hash": "hash-mixed-2",
+                            "now": 3
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_2.status(), StatusCode::OK);
+
+        let self_resolve = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-mixed-2/resolve")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "bob", "now": 4}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(self_resolve.status(), StatusCode::FORBIDDEN);
+
+        let resolve_bob = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-mixed-2/resolve")
+                    .header("authorization", format!("Bearer {bob_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "spoofed", "now": 5}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolve_bob.status(), StatusCode::OK);
+        let rec_2 = store.get_approval("a-mixed-2").await.unwrap().unwrap();
+        assert_eq!(rec_2.resolver.as_deref(), Some("bob"));
+
+        // The single/env admin token still authenticates under label "admin".
+        let create_3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals")
+                    .header("authorization", format!("Bearer {alice_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "id": "a-mixed-3",
+                            "action": "create",
+                            "principal": "alice",
+                            "tool": "act",
+                            "resource": "task-mixed-3",
+                            "args_hash": "hash-mixed-3",
+                            "now": 6
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_3.status(), StatusCode::OK);
+
+        let resolve_env = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/a-mixed-3/resolve")
+                    .header("authorization", format!("Bearer {env_token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"action": "approve", "principal": "spoofed", "now": 7}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolve_env.status(), StatusCode::OK);
+        let rec_3 = store.get_approval("a-mixed-3").await.unwrap().unwrap();
+        assert_eq!(rec_3.resolver.as_deref(), Some("admin"));
+    }
+
+    #[tokio::test]
     async fn v1_route_without_configured_token_is_503() {
         let app = router(app_state_without_token());
         let res = app.oneshot(admin_auth("/v1/audit/verify")).await.unwrap();

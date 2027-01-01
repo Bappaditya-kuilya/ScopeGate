@@ -310,7 +310,7 @@ async fn async_main() -> anyhow::Result<()> {
         enforce_admin_token_for_bind(
             mode == config::McpMode::Http,
             admin_addr,
-            state.config.admin_token_sha256.is_some(),
+            !state.config.effective_admin_credentials().is_empty(),
         )?;
         (mode, state, store_kind, agent_addr, admin_addr)
     };

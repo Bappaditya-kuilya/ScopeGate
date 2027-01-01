@@ -114,7 +114,8 @@ pub struct GatewaySection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_requests: Option<usize>,
     /// Multiple labeled admin credentials (`[[gateway.admin_credentials]]`).
-    /// When set, these take precedence over the legacy single `admin_token_sha256`.
+    /// When configured alongside `admin_token_sha256` or `SCOPEGATE_ADMIN_TOKEN`,
+    /// labeled credentials are preserved alongside the single token (under label `admin`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_credentials: Option<Vec<AdminCredentialSection>>,
     /// Path to the Biscuit root private key used offline by token issuance.
