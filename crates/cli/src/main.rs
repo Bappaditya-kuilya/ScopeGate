@@ -34,7 +34,14 @@ enum Command {
     /// Open the full-screen terminal UI
     Tui,
     /// List tasks
-    Tasks,
+    Tasks {
+        /// Tasks per page (gateway default 100, max 500)
+        #[arg(long)]
+        limit: Option<u32>,
+        /// Number of tasks to skip
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
     /// Inspect or resolve approvals
     Approvals {
         #[command(subcommand)]
@@ -151,7 +158,7 @@ fn run() -> Result<(), String> {
     match cli.command {
         Command::Status => commands::status(&client),
         Command::Tui => tui::run(client),
-        Command::Tasks => commands::tasks(&client),
+        Command::Tasks { limit, offset } => commands::tasks(&client, limit, offset),
         Command::Approvals { action } => match action {
             ApprovalAction::List { status } => commands::approvals(&client, status.as_deref()),
             ApprovalAction::Resolve { id, decision } => commands::resolve(&client, &id, &decision),

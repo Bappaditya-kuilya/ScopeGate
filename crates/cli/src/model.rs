@@ -182,6 +182,11 @@ pub struct TaskRecordView {
 pub struct TaskListView {
     #[serde(default)]
     pub tasks: Vec<TaskRecordView>,
+    #[serde(default)]
+    pub offset: u32,
+    /// Absent on older gateways, which read as `false`.
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

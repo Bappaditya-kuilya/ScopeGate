@@ -136,7 +136,7 @@ impl App {
         self.health = self.client.health();
         self.ready = self.client.ready();
         self.metrics = self.client.metrics();
-        self.tasks = self.client.tasks();
+        self.tasks = self.client.tasks(None, 0).map(|page| page.tasks);
         self.approvals = self.client.approvals(None);
         self.audit = self.client.audit(100);
         self.policy = self.client.policy();

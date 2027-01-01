@@ -22,7 +22,7 @@ Start a local gateway first, for example `./scripts/run_sqlite_demo.sh`.
 | Command | Description |
 |---|---|
 | `status` | health, readiness, metrics summary |
-| `tasks` | list tasks |
+| `tasks [--limit N] [--offset N]` | list one page of tasks (default 100, max 500) and say when more exist |
 | `approvals list [--status pending]` | list approvals |
 | `approvals resolve <id> <approve\|deny\|timeout>` | resolve an approval |
 | `audit list [--limit N]` | show recent audit events; exits 1 if the audit chain is not verified |
