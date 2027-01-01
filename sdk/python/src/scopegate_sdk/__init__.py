@@ -158,7 +158,9 @@ class ToolsAPI(Protocol):
 
 @runtime_checkable
 class ApprovalsAPI(Protocol):
-    def list(self) -> Any: ...
+    def list(
+        self, *, task_id: Optional[str] = None, status: Optional[str] = None, limit: Optional[int] = None
+    ) -> Any: ...
     def get(self, approval_id: str) -> ApprovalRequest: ...
     def create(self, payload: Mapping[str, Any]) -> Any: ...
     def resolve(self, approval_id: str, decision: str, reason: Optional[str] = None) -> ApprovalRequest: ...
@@ -426,9 +428,12 @@ class _HttpApprovals(ApprovalsAPI):
     def __init__(self, client: ScopeGateClient) -> None:
         self._client = client
 
-    def list(self) -> Any:
+    def list(
+        self, *, task_id: Optional[str] = None, status: Optional[str] = None, limit: Optional[int] = None
+    ) -> Any:
         # Gateway exposes GET /v1/approvals (store-backed; results depend on runtime wiring).
-        return self._client.request("GET", self._client.endpoint("approvals"))
+        params = {"task_id": task_id, "status": status, "limit": limit}
+        return self._client.request("GET", self._client.endpoint("approvals"), params=params)
 
     def get(self, approval_id: str) -> ApprovalRequest:
         resp = self._client.request("GET", f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id)}")
@@ -490,4 +495,12 @@ class _HttpAudit(AuditAPI):
     def verify(self, scope: Optional[str] = None) -> Any:
         # Current gateway verifies store-backed chain via GET /v1/audit/verify (scope accepted for compatibility).
         _ = scope
-        return self._client.request("GET", self._client.endpoint("audit_verify"))
+        try:
+            return self._client.request("GET", self._client.endpoint("audit_verify"))
+        except ScopeGateHTTPError as e:
+            # A failed verification is a fail-closed 503 that carries the report in the envelope body.
+            # Any other error, including a 503 without a report, is still raised.
+            report = e.body.get("body") if e.status == 503 and isinstance(e.body, Mapping) else None
+            if isinstance(report, Mapping) and "ok" in report:
+                return report
+            raise

@@ -77,7 +77,7 @@ except ScopeGateHTTPError as e:
 print(admin.list_tasks())
 print(admin.audit.query(task_id="task-demo-1", limit=20))
 print(admin.audit.verify())
-print(admin.approvals.list())
+print(admin.approvals.list(task_id="task-demo-1", status="pending"))
 
 try:
     print(admin.list_policies())
@@ -130,6 +130,7 @@ with admin.stream(timeout_s=30) as events:
 
 - JSON responses are returned as parsed by the client, without unwrapping. Admin and health routes use a `status` / `body` / `fail_closed` / `error` envelope. `approvals.get()`, `approvals.resolve()` and `tools.call()` return dataclasses that keep the original response in `raw`.
 - HTTP error statuses, including policy denials, raise `ScopeGateHTTPError` with `status`, `body` and `url`. For example, `ready()` raises on `503`.
+- `audit.verify()` does not raise when the audit chain fails verification. The gateway answers `503` with a report, and the method returns that report (`ok` is `False`, with `first_bad_seq` and `message`). A successful check returns the usual envelope with the report in `body`, so check `ok` instead of relying on an exception. A `503` without a report still raises.
 - Connection failures, redirects and rejected URLs raise `ScopeGateError`, the base class of `ScopeGateHTTPError`.
 - Redirects are never followed, and absolute URLs outside the origin of `base_url` are rejected, so the bearer token is not sent to another origin.
 
@@ -138,7 +139,7 @@ with admin.stream(timeout_s=30) as events:
 - `tools.call()` does not parse `payload_json`: `ToolCallResult.output` stays `None` for gateway envelopes. Read `result.raw["payload_json"]` as shown above.
 - `tools.call()` sends only the tool name and arguments. Keyword arguments other than `id` are ignored; use `mcp()` to send `token`, `task_id`, `approval_id` or `args_hash`.
 - `approvals.resolve()` does not send `args_hash`, and the gateway does not record the `reason` passed to it. `approvals.create()` needs an `args_hash` in its payload.
-- `approvals.list()` takes no filters. `audit.query()` does not send `trace_id` or `cursor`.
+- `audit.query()` does not send `trace_id` or `cursor`.
 - There are no wrappers for `/v1/tasks/{id}/attenuate` or `/v1/audit/anchor`, and no token issuance or attenuation; use `scopegatectl` for tokens.
 - No async client, retries or backoff, or parsed event stream.
 - `verify_tls=False` disables certificate verification; use it only for local testing. The gateway has no native TLS, so terminate TLS at a reverse proxy.
