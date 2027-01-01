@@ -3,6 +3,7 @@
 import http.client
 import io
 import json
+import re
 import ssl
 import sys
 import unittest
@@ -394,6 +395,61 @@ class ApprovalTests(ScriptedTestCase):
                     ScopeGateClient(base_url=BASE).approvals.resolve("a1", "approve")
                 self.assertEqual(cm.exception.status, status)
                 self.assertEqual(len(opener.requests), 1)
+
+
+class AuditQueryTests(ScriptedTestCase):
+    def test_all_input_shapes_send_the_same_body(self):
+        filters = {"task_id": "t1", "decision": "deny", "limit": 5, "offset": 0, "verify": False}
+        cases = [
+            ("keyword arguments", lambda c: c.audit.query(**filters)),
+            ("dict", lambda c: c.audit.query(filters)),
+            ("AuditQuery", lambda c: c.audit.query(sdkmod.AuditQuery(**filters))),
+        ]
+        for name, call in cases:
+            with self.subTest(name):
+                _, opener, _ = self.run_scripted(call, FakeResponse({"status": "Ok"}))
+                req = opener.requests[0]
+                self.assertEqual((req.get_method(), req.full_url), ("POST", f"{BASE}/v1/audit"))
+                self.assertEqual(sent_json(req), filters)
+
+    def test_unset_filters_are_omitted(self):
+        for name, call in [
+            ("nothing", lambda c: c.audit.query()),
+            ("empty dict", lambda c: c.audit.query({})),
+            ("None values", lambda c: c.audit.query({"task_id": None, "trace_id": None})),
+        ]:
+            with self.subTest(name):
+                _, opener, _ = self.run_scripted(call, FakeResponse({"status": "Ok"}))
+                self.assertEqual(sent_json(opener.requests[0]), {})
+
+    def test_unsupported_input_raises_before_any_request(self):
+        cases = [
+            ("trace_id keyword", lambda c: c.audit.query(trace_id="tr1"), "trace_id"),
+            ("cursor in dict", lambda c: c.audit.query({"task_id": "t1", "cursor": "c1"}), "cursor"),
+            ("both named", lambda c: c.audit.query(trace_id="tr1", cursor="c1"), "cursor, trace_id"),
+            ("typo", lambda c: c.audit.query({"taskid": "t1"}), "taskid"),
+            ("query and keywords", lambda c: c.audit.query({"task_id": "t1"}, limit=5), "not both"),
+            ("wrong type", lambda c: c.audit.query("t1"), "str"),
+        ]
+        for name, call, message in cases:
+            with self.subTest(name):
+                opener = ScriptedOpener(FakeResponse({}))
+                patcher, _ = patched_opener(opener)
+                with patcher, self.assertRaisesRegex(ScopeGateError, message):
+                    call(ScopeGateClient(base_url=BASE))
+                self.assertEqual(opener.requests, [])
+        self.assertFalse({"trace_id", "cursor"} & set(sdkmod.AuditQuery.__dataclass_fields__))
+
+    def test_readme_example_runs(self):
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        blocks = [b for b in re.findall(r"```python\n(.*?)```", readme, re.S) if "client.audit.query(" in b]
+        self.assertEqual(len(blocks), 1)
+        opener = FakeOpener(FakeResponse({"status": "Ok", "body": None}))
+        patcher, _ = patched_opener(opener)
+        with patcher, mock.patch("builtins.print"):
+            exec(compile(blocks[0], "README.md", "exec"), {})
+        audit = [r for r in opener.requests if r.full_url.endswith("/v1/audit")]
+        self.assertEqual([sent_json(r) for r in audit], [{"task_id": "task-demo-1", "limit": 20}])
 
 
 class AuditVerifyTests(ScriptedTestCase):
