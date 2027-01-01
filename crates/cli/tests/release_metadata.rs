@@ -1,5 +1,14 @@
 use std::path::PathBuf;
 
+const REQUIRED_QUALITY_COMMANDS: [&str; 6] = [
+    "cargo fmt --all --check",
+    "cargo clippy --all-targets --all-features -- -D warnings",
+    "cargo test --all",
+    "cargo test --all --all-features",
+    "cargo audit",
+    "cargo deny check advisories licenses bans sources",
+];
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -52,6 +61,66 @@ fn job_needs(workflow: &str, job_name: &str) -> Vec<String> {
         .map(|dependency| dependency.trim().trim_matches(['\'', '"']).to_owned())
         .filter(|dependency| !dependency.is_empty())
         .collect()
+}
+
+fn quality_step_blocking_error(step: &[String]) -> Option<String> {
+    let required = REQUIRED_QUALITY_COMMANDS.iter().find(|command| {
+        step.iter().any(|line| {
+            line.len() - line.trim_start().len() == 8 && line.trim() == format!("run: {command}")
+        })
+    })?;
+
+    for line in step {
+        if line.len() - line.trim_start().len() != 8 {
+            continue;
+        }
+        match line.trim() {
+            "if: false" => {
+                return Some(format!("required quality step `{required}` is disabled"));
+            }
+            "continue-on-error: true" => {
+                return Some(format!(
+                    "required quality step `{required}` is allowed to fail"
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn quality_job_blocking_error(workflow: &str) -> Option<String> {
+    let quality = workflow_job_block(workflow, "quality");
+    let mut in_steps = false;
+    let mut current_step = Vec::new();
+
+    for line in quality.lines().skip(1) {
+        let indentation = line.len() - line.trim_start().len();
+        let trimmed = line.trim();
+        if indentation == 4 {
+            match trimmed {
+                "if: false" => return Some("quality job is disabled".to_owned()),
+                "continue-on-error: true" => {
+                    return Some("quality job is allowed to fail".to_owned());
+                }
+                "steps:" => in_steps = true,
+                _ => {}
+            }
+            continue;
+        }
+
+        if in_steps && indentation == 6 && trimmed.starts_with("- ") {
+            if let Some(error) = quality_step_blocking_error(&current_step) {
+                return Some(error);
+            }
+            current_step.clear();
+        }
+        if in_steps && (!current_step.is_empty() || indentation == 6 && trimmed.starts_with("- ")) {
+            current_step.push(line.to_owned());
+        }
+    }
+
+    quality_step_blocking_error(&current_step)
 }
 
 #[test]
@@ -243,19 +312,51 @@ fn release_quality_job_runs_all_required_checks() {
     let workflow = read(".github/workflows/release.yml");
     let quality = workflow_job_block(&workflow, "quality");
 
-    for required in [
-        "cargo fmt --all --check",
-        "cargo clippy --all-targets --all-features -- -D warnings",
-        "cargo test --all",
-        "cargo test --all --all-features",
-        "cargo audit",
-        "cargo deny check advisories licenses bans sources",
-    ] {
+    for required in REQUIRED_QUALITY_COMMANDS {
         assert!(
             quality
                 .lines()
                 .any(|line| line.trim() == format!("run: {required}")),
             "release quality job is missing required check: {required}"
+        );
+    }
+    assert_eq!(
+        quality_job_blocking_error(&workflow),
+        None,
+        "all required release quality checks must remain blocking"
+    );
+}
+
+#[test]
+fn release_quality_blocking_helper_rejects_bypass_configurations() {
+    let fixtures = [
+        (
+            "disabled quality job",
+            "jobs:\n  quality:\n    if: false\n    steps:\n      - name: Format\n        run: cargo fmt --all --check\n",
+            "quality job is disabled",
+        ),
+        (
+            "disabled required step",
+            "jobs:\n  quality:\n    steps:\n      - name: Format\n        if: false\n        run: cargo fmt --all --check\n",
+            "required quality step `cargo fmt --all --check` is disabled",
+        ),
+        (
+            "continue-on-error at job scope",
+            "jobs:\n  quality:\n    continue-on-error: true\n    steps:\n      - name: Format\n        run: cargo fmt --all --check\n",
+            "quality job is allowed to fail",
+        ),
+        (
+            "continue-on-error on a required step",
+            "jobs:\n  quality:\n    steps:\n      - name: Format\n        continue-on-error: true\n        run: cargo fmt --all --check\n",
+            "required quality step `cargo fmt --all --check` is allowed to fail",
+        ),
+    ];
+
+    for (name, workflow, expected_error) in fixtures {
+        assert_eq!(
+            quality_job_blocking_error(workflow).as_deref(),
+            Some(expected_error),
+            "blocking helper should reject {name}"
         );
     }
 }
