@@ -1612,6 +1612,23 @@ token_sha256 = "{same_hash}"
     }
 
     #[test]
+    fn load_from_path_rejects_both_cedar_sources() {
+        let path = std::env::temp_dir().join(format!(
+            "scopegate-both-cedar-sources-{}.toml",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "[gateway]\ncedar_policy = \"permit(principal, action, resource);\"\ncedar_policy_path = \"policy.cedar\"\n",
+        )
+        .unwrap();
+        let result = load_gateway_config_from_path(&path);
+        fs::remove_file(&path).unwrap();
+        let err = result.unwrap_err();
+        assert!(err.contains("mutually exclusive"), "unexpected: {err}");
+    }
+
+    #[test]
     fn unknown_audit_algorithm_is_rejected() {
         let toml = "[gateway]\naudit_algorithm = \"md5\"\n";
         let err = parse_gateway_config_strict(toml).unwrap_err();

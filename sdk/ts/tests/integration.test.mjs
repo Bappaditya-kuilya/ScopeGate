@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { ScopeGateClient, ScopeGateError } from '../.test-dist/index.js';
+import { ScopeGateClient, ScopeGateError } from '../dist/index.js';
 
 async function startServer(handler) {
   const requests = [];

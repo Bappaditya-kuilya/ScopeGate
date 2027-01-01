@@ -25,7 +25,7 @@ Start a local gateway first, for example `./scripts/run_sqlite_demo.sh`.
 | `tasks` | list tasks |
 | `approvals list [--status pending]` | list approvals |
 | `approvals resolve <id> <approve\|deny\|timeout>` | resolve an approval |
-| `audit list [--limit N]` | show recent audit events |
+| `audit list [--limit N]` | show recent audit events; exits 1 if the audit chain is not verified |
 | `audit verify` | verify the store-backed hash chain |
 | `policies` | show the active policy |
 | `init [--config PATH] [--key PATH]` | generate a root key, write `scopegate.toml`, and print a one-time admin token |
@@ -175,6 +175,15 @@ Keys:
 ## Notes
 
 - Gateway error envelopes are surfaced verbatim, including `fail-closed` errors.
+- One-shot commands exit 0 only when the gateway reply is a success: `status` is
+  `Ok` or `Accepted`, `fail_closed` is false, and the HTTP status is 2xx. A reply
+  that fails any of these exits 1, even when it carries a body.
+  Exceptions: `status` only reports unavailable metrics, and `demo` expects its
+  request without a token to be rejected and continues if it cannot read the
+  audit log.
+- `audit list` also exits 1 when `chain_verified=false`, including on a 200 reply
+  from a gateway running with `fail_closed = false`. The events are still printed
+  to `stdout`; the reason goes to `stderr`.
 - A missing active policy is reported as an error, not shown as empty state.
 - `tui` requires an interactive terminal; one-shot commands work anywhere.
 - Output is plain tab-separated text so it can be piped or parsed.

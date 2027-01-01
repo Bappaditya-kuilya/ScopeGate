@@ -88,7 +88,7 @@ Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (`ini
 - `dashboard/` — Vite + React + TypeScript preview dashboard with mock fallback and CSP headers
 - `sdk/python` / `sdk/ts` — thin preview HTTP/MCP clients
 - `docker/` — distroless gateway image, nginx-unprivileged dashboard image, loopback-bound preview Compose
-- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy) run via `scripts/fuzz_smoke.sh`
+- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy, YAML scopes, gateway config) run via `scripts/fuzz_smoke.sh`
 - `bench/` — pytest attack bench, managed live-gateway matrix, and recorded loopback load baseline
 
 ## Local checks
@@ -115,7 +115,7 @@ python3 -m pytest bench -q          # unconfigured baseline: 38 passed, 9 xfaile
 ./bench/ci_artifacts.sh matrix     # managed baseline/enforce: 47 passed, 0 xfailed; dryrun: 45 passed, 2 xfailed
 ```
 
-Fuzz smoke (three parser targets, short smoke run — not a long fuzz campaign):
+Fuzz smoke (five parser targets, short smoke run — not a long fuzz campaign):
 
 ```bash
 bash scripts/fuzz_smoke.sh
