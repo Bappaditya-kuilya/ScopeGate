@@ -419,6 +419,33 @@ fn store_policy_allows(body: &str, principal: &str, action: &str, resource: &str
     allowed
 }
 
+fn store_policy_vetoes_dispatch(body: &str, principal: &str, action: &str, resource: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<StorePolicyBody>(body) else {
+        return true;
+    };
+    if parsed.allow_all && parsed.decision.as_deref() != Some("permit") {
+        return true;
+    }
+
+    let mut rules = parsed.rules;
+    if let Some(decision) = parsed.decision {
+        let has_rule_fields =
+            parsed.principal.is_some() || parsed.action.is_some() || parsed.resource.is_some();
+        if !parsed.allow_all || has_rule_fields {
+            rules.push(StorePolicyRule {
+                principal: parsed.principal,
+                action: parsed.action,
+                resource: parsed.resource,
+                decision,
+            });
+        }
+    }
+
+    rules
+        .iter()
+        .any(|rule| rule.matches(principal, action, resource) && rule.decision != "permit")
+}
+
 async fn store_policy_allows_dispatch(
     state: &AppState,
     principal: &str,
@@ -433,7 +460,7 @@ async fn store_policy_allows_dispatch(
         .await
         .map_err(|e| format!("store_policy_read_failed:{e}"))?;
     match active_policy {
-        Some(policy) => Ok(store_policy_allows(
+        Some(policy) => Ok(!store_policy_vetoes_dispatch(
             &policy.body,
             principal,
             action,
@@ -3356,6 +3383,80 @@ mod tests {
                     .as_deref()
                     .is_some_and(|reason| reason == "store_policy_denied")
         }));
+    }
+
+    #[tokio::test]
+    async fn store_dispatch_policy_is_a_pure_veto_and_malformed_policy_denies() {
+        let mut state = state_with_store();
+        state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+            "anonymous",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        )]);
+        state.initialize_cedar_engine().expect("cedar engine init");
+        let store = state.store.as_ref().unwrap();
+        store
+            .upsert_policy(store::PolicyRecord {
+                id: "p-forbid-demo-echo".into(),
+                version: 1,
+                body: r#"{"principal":"anonymous","action":"tools/call","resource":"demo.echo","decision":"forbid"}"#.into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":139,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let value: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(value["result"]["structuredContent"]["ok"], true);
+
+        let mut malformed_state = state_with_store();
+        malformed_state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+            "anonymous",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        )]);
+        malformed_state
+            .initialize_cedar_engine()
+            .expect("cedar engine init");
+        malformed_state
+            .store
+            .as_ref()
+            .unwrap()
+            .upsert_policy(store::PolicyRecord {
+                id: "p-malformed".into(),
+                version: 1,
+                body: "not valid JSON".into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":140,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&malformed_state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let value: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(value["error"]["code"], -32003);
     }
 
     #[tokio::test]
