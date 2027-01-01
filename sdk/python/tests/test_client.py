@@ -202,6 +202,30 @@ class ToolCallTests(unittest.TestCase):
         result, _ = self._call(envelope)
         self.assertFalse(result.ok)
 
+    def test_a_tool_result_that_reports_is_error_is_not_ok(self):
+        tool_result = {"isError": True, "content": [{"type": "text", "text": "disk full"}]}
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": tool_result}),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope, "write", {})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.decision, "error")
+        self.assertEqual(result.output, tool_result)
+        self.assertIsNone(result.error)
+
+    def test_a_tool_result_without_is_error_stays_ok(self):
+        tool_result = {"content": [{"type": "text", "text": "done"}]}
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": tool_result}),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope, "write", {})
+        self.assertTrue(result.ok)
+        self.assertIsNone(result.decision)
+
     def test_the_call_context_is_forwarded(self):
         envelope = {"ok": True, "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), "fail_closed": False}
         result, params = self._call(

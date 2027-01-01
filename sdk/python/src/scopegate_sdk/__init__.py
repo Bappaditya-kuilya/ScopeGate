@@ -450,11 +450,19 @@ class _HttpTools(ToolsAPI):
                 raw=dict(raw),
             )
         output = inner.get("result") if inner is not None and "result" in inner else raw.get("result")
-        ok = bool(raw.get("ok", True)) and not bool(raw.get("fail_closed", False))
+        # The gateway sets the envelope `ok` from the absence of a JSON-RPC error, so a tool
+        # that reports its own failure arrives as ok=true with `isError` set on the result.
+        tool_failed = isinstance(output, Mapping) and bool(output.get("isError", False))
+        ok = (
+            bool(raw.get("ok", True))
+            and not bool(raw.get("fail_closed", False))
+            and not tool_failed
+        )
         return ToolCallResult(
             ok=ok,
             output=output,
             error=None,
+            decision="error" if tool_failed else None,
             task_id=params.get("task_id"),
             trace_id=params.get("trace_id"),
             approval_id=params.get("approval_id"),
