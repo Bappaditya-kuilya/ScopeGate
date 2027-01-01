@@ -237,24 +237,25 @@ pub struct AdminCredentialConfig {
 }
 
 impl GatewayConfig {
-    /// Effective admin credentials: labeled credentials when configured,
-    /// otherwise the legacy single token under the label `admin`.
+    /// Effective admin credentials: all configured labeled credentials
+    /// (`[[gateway.admin_credentials]]`) plus the single admin token
+    /// (`admin_token_sha256` / `SCOPEGATE_ADMIN_TOKEN`) under label `admin`
+    /// when configured. Preserving both ensures setting `SCOPEGATE_ADMIN_TOKEN`
+    /// never silently erases labeled principals.
     pub fn effective_admin_credentials(&self) -> Vec<AdminCredentialConfig> {
-        if !self.admin_credentials.is_empty() {
-            return self.admin_credentials.clone();
-        }
-        match self
+        let mut creds = self.admin_credentials.clone();
+        if let Some(hash) = self
             .admin_token_sha256
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(hash) => vec![AdminCredentialConfig {
+            creds.push(AdminCredentialConfig {
                 label: "admin".to_string(),
-                token_sha256: hash.to_string(),
-            }],
-            None => Vec::new(),
+                token_sha256: hash.to_ascii_lowercase(),
+            });
         }
+        creds
     }
 
     pub fn with_rules(mut self, rules: Vec<Rule>) -> Self {
@@ -626,12 +627,13 @@ fn apply_env(mut cfg: GatewayConfig, file_explicit_hooks: ExplicitRuntimeHooks) 
         }
     }
     // Admin bearer token for /v1/* admin API. SHA-256 digest is stored; raw token never touches disk.
+    // Preserve any labeled [[gateway.admin_credentials]] loaded from the config file so
+    // separation-of-duties principals are never silently dropped when SCOPEGATE_ADMIN_TOKEN is set.
     if let Ok(v) = std::env::var("SCOPEGATE_ADMIN_TOKEN") {
         if !v.trim().is_empty() {
             use sha2::{Digest, Sha256};
             let mut hasher = Sha256::new();
             hasher.update(v.trim().as_bytes());
-            cfg.admin_credentials.clear();
             cfg.admin_token_sha256 = Some(format!("{:x}", hasher.finalize()));
         }
     }
@@ -723,7 +725,8 @@ pub fn parse_gateway_config_strict(source: &str) -> Result<GatewayConfig, String
 }
 
 fn validate_admin_credentials(cfg: &GatewayConfig) -> Result<(), String> {
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_digests: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for cred in &cfg.admin_credentials {
         let label = cred.label.trim();
         if label.is_empty() || label.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -739,8 +742,34 @@ fn validate_admin_credentials(cfg: &GatewayConfig) -> Result<(), String> {
                 "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
             ));
         }
-        if !seen.insert(label.to_ascii_lowercase()) {
+        if !seen_labels.insert(label.to_ascii_lowercase()) {
             return Err(format!("duplicate admin credential label '{label}'"));
+        }
+        if !seen_digests.insert(cred.token_sha256.to_ascii_lowercase()) {
+            return Err(format!(
+                "duplicate admin token_sha256 for credential '{label}': distinct labels must not share a token"
+            ));
+        }
+    }
+    if let Some(env_hash) = cfg
+        .admin_token_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !cfg.admin_credentials.is_empty() {
+            if seen_labels.contains("admin") {
+                return Err(
+                    "conflicting admin credential label 'admin': cannot combine labeled credential 'admin' with admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN"
+                        .to_string(),
+                );
+            }
+            if seen_digests.contains(&env_hash.to_ascii_lowercase()) {
+                return Err(
+                    "conflicting admin credential token_sha256: admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN matches a labeled credential in [[gateway.admin_credentials]]"
+                        .to_string(),
+                );
+            }
         }
     }
     Ok(())
@@ -1050,6 +1079,18 @@ pub fn load_gateway_config_from_path(path: impl AsRef<Path>) -> Result<GatewayCo
     };
     validate_cedar_config(&cfg)?;
     validate_admin_credentials(&cfg)?;
+    if !cfg.admin_credentials.is_empty()
+        && cfg
+            .admin_token_sha256
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    {
+        tracing::warn!(
+            labeled_count = cfg.admin_credentials.len(),
+            "both [[gateway.admin_credentials]] and admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN are configured; preserving labeled credentials alongside the single token under label \"admin\". To authorize only labeled principals, remove admin_token_sha256 from the config and unset SCOPEGATE_ADMIN_TOKEN. Clearing only one leaves the other active."
+        );
+    }
     validate_audit_config(&cfg)?;
     validate_limits_config(&cfg)?;
     Ok(cfg)
@@ -1354,9 +1395,23 @@ database_url = "sqlite://./.scopegate/s1.db"
         assert_eq!(cfg.admin_token_sha256.as_deref(), Some(hash.as_str()));
     }
 
+    fn write_temp_config(toml: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "scopegate_config_test_{}.toml",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, toml).unwrap();
+        path
+    }
+
+    static ADMIN_TOKEN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn env_overrides_file_token() {
         use sha2::Digest;
+        let _guard = ADMIN_TOKEN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let file_hash = "b".repeat(64);
         let toml = format!("[gateway]\nadmin_token_sha256 = \"{file_hash}\"\n");
         let parsed: FileConfig = toml::from_str(&toml).unwrap();
@@ -1366,6 +1421,145 @@ database_url = "sqlite://./.scopegate/s1.db"
         std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
         let expected = hex::encode(sha2::Sha256::digest(b"env-secret"));
         assert_eq!(cfg.admin_token_sha256.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn env_admin_token_preserves_labeled_file_credentials() {
+        use sha2::Digest;
+        let _guard = ADMIN_TOKEN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let alice_hash = hex::encode(sha2::Sha256::digest(b"alice-secret"));
+        let bob_hash = hex::encode(sha2::Sha256::digest(b"bob-secret"));
+        let env_hash = hex::encode(sha2::Sha256::digest(b"compose-env-secret"));
+        let toml = format!(
+            r#"
+[gateway]
+fail_closed = true
+
+[[gateway.admin_credentials]]
+label = "alice"
+token_sha256 = "{alice_hash}"
+
+[[gateway.admin_credentials]]
+label = "bob"
+token_sha256 = "{bob_hash}"
+"#
+        );
+        let path = write_temp_config(&toml);
+
+        std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "compose-env-secret");
+        let result = load_gateway_config_from_path(&path);
+        std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
+        let _ = std::fs::remove_file(&path);
+
+        let cfg = result.expect("labeled credentials + distinct env token should load");
+        assert_eq!(cfg.admin_credentials.len(), 2);
+        assert_eq!(cfg.admin_token_sha256.as_deref(), Some(env_hash.as_str()));
+
+        let effective = cfg.effective_admin_credentials();
+        assert_eq!(effective.len(), 3);
+        assert!(effective
+            .iter()
+            .any(|c| c.label == "alice" && c.token_sha256 == alice_hash));
+        assert!(effective
+            .iter()
+            .any(|c| c.label == "bob" && c.token_sha256 == bob_hash));
+        assert!(effective
+            .iter()
+            .any(|c| c.label == "admin" && c.token_sha256 == env_hash));
+    }
+
+    #[test]
+    fn env_admin_token_rejects_duplicate_admin_label_conflict() {
+        use sha2::Digest;
+        let _guard = ADMIN_TOKEN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let admin_file_hash = hex::encode(sha2::Sha256::digest(b"file-admin-secret"));
+        let toml = format!(
+            r#"
+[gateway]
+[[gateway.admin_credentials]]
+label = "admin"
+token_sha256 = "{admin_file_hash}"
+"#
+        );
+        let path = write_temp_config(&toml);
+
+        std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "env-admin-secret");
+        let result = load_gateway_config_from_path(&path);
+        std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
+        let _ = std::fs::remove_file(&path);
+        let err = result.unwrap_err();
+
+        assert!(
+            err.contains("conflicting admin credential label 'admin'"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn env_admin_token_rejects_duplicate_digest_conflict() {
+        use sha2::Digest;
+        let _guard = ADMIN_TOKEN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let shared_hash = hex::encode(sha2::Sha256::digest(b"shared-secret"));
+        let toml = format!(
+            r#"
+[gateway]
+[[gateway.admin_credentials]]
+label = "alice"
+token_sha256 = "{shared_hash}"
+"#
+        );
+        let path = write_temp_config(&toml);
+
+        std::env::set_var("SCOPEGATE_ADMIN_TOKEN", "shared-secret");
+        let result = load_gateway_config_from_path(&path);
+        std::env::remove_var("SCOPEGATE_ADMIN_TOKEN");
+        let _ = std::fs::remove_file(&path);
+        let err = result.unwrap_err();
+
+        assert!(
+            err.contains("conflicting admin credential token_sha256"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn effective_admin_credentials_normalizes_uppercase_single_token_digest() {
+        let lower = "ab".repeat(32);
+        let upper = lower.to_ascii_uppercase();
+        let toml = format!("[gateway]\nadmin_token_sha256 = \"{upper}\"\n");
+        let cfg = parse_gateway_config_strict(&toml).unwrap();
+        let effective = cfg.effective_admin_credentials();
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].label, "admin");
+        assert_eq!(effective[0].token_sha256, lower);
+    }
+
+    #[test]
+    fn duplicate_token_sha256_in_admin_credentials_rejected() {
+        let same_hash = "c".repeat(64);
+        let toml = format!(
+            r#"
+[gateway]
+[[gateway.admin_credentials]]
+label = "alice"
+token_sha256 = "{same_hash}"
+
+[[gateway.admin_credentials]]
+label = "bob"
+token_sha256 = "{same_hash}"
+"#
+        );
+        let err = parse_gateway_config_strict(&toml).unwrap_err();
+        assert!(
+            err.contains("duplicate admin token_sha256"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

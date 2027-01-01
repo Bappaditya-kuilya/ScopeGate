@@ -17,8 +17,10 @@ running gateway. See README.md and SECURITY.md.
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -289,31 +291,63 @@ class ScopeGateClient:
         context = None
         if url.startswith("https://") and not self.verify_tls:
             context = ssl._create_unverified_context()
-        try:
-            with self._open(req, timeout=self.timeout_s, context=context) as resp:
-                raw = resp.read()
-                ctype = resp.headers.get("Content-Type", "")
-                if not expect_json or "text/plain" in ctype or "text/" in ctype and "json" not in ctype:
-                    try:
-                        return raw.decode("utf-8")
-                    except Exception:
-                        return raw
-                if not raw:
-                    return None
-                try:
-                    return json.loads(raw.decode("utf-8"))
-                except Exception:
-                    return raw.decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            body: Any
+        def attempt() -> Any:
             try:
-                body = json.loads(raw.decode("utf-8")) if raw else None
-            except Exception:
-                body = raw.decode("utf-8", errors="replace") if raw else None
-            raise ScopeGateHTTPError(e.code, e.reason, body=body, url=url) from None
-        except urllib.error.URLError as e:
-            raise ScopeGateError(f"Request failed for {url}: {e}") from e
+                with self._open(req, timeout=self.timeout_s, context=context) as resp:
+                    raw = resp.read()
+                    ctype = resp.headers.get("Content-Type", "")
+                    if not expect_json or "text/plain" in ctype or "text/" in ctype and "json" not in ctype:
+                        try:
+                            return raw.decode("utf-8")
+                        except Exception:
+                            return raw
+                    if not raw:
+                        return None
+                    try:
+                        return json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        return raw.decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as e:
+                try:
+                    raw = e.read()
+                except (OSError, http.client.HTTPException) as read_error:
+                    # Reading the error body can fail on its own, but the status is already
+                    # known: keep it, so a validation status is not retried, a 5xx still is,
+                    # and a write is still attempted once.
+                    raise ScopeGateHTTPError(e.code, e.reason, body=None, url=url) from read_error
+                body: Any
+                try:
+                    body = json.loads(raw.decode("utf-8")) if raw else None
+                except Exception:
+                    body = raw.decode("utf-8", errors="replace") if raw else None
+                raise ScopeGateHTTPError(e.code, e.reason, body=body, url=url) from None
+            except urllib.error.URLError as e:
+                raise ScopeGateError(f"Request failed for {url}: {e}") from e
+            except (OSError, http.client.HTTPException) as e:
+                # Opening the response is not the only thing that can fail: a read can raise a
+                # reset, a timeout or a truncated body on its own, and a safe read should retry
+                # those as well.
+                raise ScopeGateError(f"Request failed for {url}: {e}") from e
+
+        # Retry only safe reads, exactly as the TypeScript SDK does: a mutating request
+        # must never be replayed after an ambiguous failure, because the first attempt
+        # may already have committed on the server.
+        retryable = method.upper() in ("GET", "HEAD")
+
+        def retryable_failure(exc: BaseException) -> bool:
+            if not retryable:
+                return False
+            if isinstance(exc, ScopeGateHTTPError):
+                return exc.status in (502, 503, 504)
+            return isinstance(exc, ScopeGateError)  # a network error or a timeout
+
+        try:
+            return attempt()
+        except ScopeGateError as e:
+            if not retryable_failure(e):
+                raise
+            time.sleep(0.15)
+            return attempt()
 
     # Ops / convenience
     def health(self) -> Any:
@@ -405,6 +439,16 @@ class ScopeGateClient:
         return None
 
 
+# The tool-call context the gateway accepts inside the MCP params, as the TypeScript SDK sends it.
+_CALL_CONTEXT_KEYS = ("task_id", "trace_id", "approval_id", "metadata")
+
+
+def _error_message(error: Any) -> str:
+    if isinstance(error, Mapping):
+        return str(error.get("message") or error.get("code") or error)
+    return str(error)
+
+
 class _HttpTools(ToolsAPI):
     def __init__(self, client: ScopeGateClient) -> None:
         self._client = client
@@ -412,16 +456,57 @@ class _HttpTools(ToolsAPI):
     def call(self, tool: str, arguments: Optional[Dict[str, Any]] = None, **kwargs: Any) -> ToolCallResult:
         # Current gateway MCP dispatch supports limited methods/tools (e.g. initialize/tools.list/gateway.health).
         # We attempt tools/call and normalize the envelope; unsupported tools may return fail-closed MCP errors.
-        req_id = kwargs.get("id", 1)
-        resp = self._client.mcp("tools/call", {"name": tool, "arguments": arguments or {}}, req_id=req_id)
+        unknown = sorted(set(kwargs) - set(_CALL_CONTEXT_KEYS) - {"id"})
+        if unknown:
+            raise ScopeGateError(f"tools.call does not accept {', '.join(unknown)}")
+        params: Dict[str, Any] = {"name": tool, "arguments": arguments or {}}
+        for key in _CALL_CONTEXT_KEYS:
+            if kwargs.get(key) is not None:
+                params[key] = kwargs[key]
+        resp = self._client.mcp("tools/call", params, req_id=kwargs.get("id", 1))
         raw = resp if isinstance(resp, Mapping) else {"value": resp}
-        if isinstance(raw, Mapping) and "error" in raw:
-            err = raw.get("error")
-            msg = err.get("message") if isinstance(err, Mapping) else str(err)
-            return ToolCallResult(ok=False, error=msg, decision="error", output=None, raw=dict(raw))
-        result = raw.get("result") if isinstance(raw, Mapping) else None
-        ok = bool(raw.get("ok", True)) if isinstance(raw, Mapping) else True
-        return ToolCallResult(ok=ok, output=result, error=None, raw=dict(raw) if isinstance(raw, Mapping) else None)
+        # The gateway answers `{ok, payload_json, fail_closed}`; the JSON-RPC object with the
+        # result or the error is the string inside `payload_json`.
+        inner: Optional[Mapping[str, Any]] = None
+        payload = raw.get("payload_json")
+        if isinstance(payload, str):
+            try:
+                decoded = json.loads(payload)
+            except ValueError:
+                decoded = None
+            if isinstance(decoded, Mapping):
+                inner = decoded
+        error = (inner or {}).get("error", raw.get("error"))
+        if error is not None:
+            return ToolCallResult(
+                ok=False,
+                error=_error_message(error),
+                decision="error",
+                output=None,
+                task_id=params.get("task_id"),
+                trace_id=params.get("trace_id"),
+                approval_id=params.get("approval_id"),
+                raw=dict(raw),
+            )
+        output = inner.get("result") if inner is not None and "result" in inner else raw.get("result")
+        # The gateway sets the envelope `ok` from the absence of a JSON-RPC error, so a tool
+        # that reports its own failure arrives as ok=true with `isError` set on the result.
+        tool_failed = isinstance(output, Mapping) and bool(output.get("isError", False))
+        ok = (
+            bool(raw.get("ok", True))
+            and not bool(raw.get("fail_closed", False))
+            and not tool_failed
+        )
+        return ToolCallResult(
+            ok=ok,
+            output=output,
+            error=None,
+            decision="error" if tool_failed else None,
+            task_id=params.get("task_id"),
+            trace_id=params.get("trace_id"),
+            approval_id=params.get("approval_id"),
+            raw=dict(raw),
+        )
 
 
 class _HttpApprovals(ApprovalsAPI):

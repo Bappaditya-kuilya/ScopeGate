@@ -48,13 +48,17 @@ export default function Ops() {
 
   const streamNote: StreamEvent = { type: 'ops', id: 'ops', ts: '', summary: 'SSE stream panel is shown in sidebar (GET /v1/stream, event gateway).' }
 
+  const configured = isApiConfigured()
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
+
   return (
     <section className="screen">
       <h1 className="h1">Ops / MCP</h1>
       <p className="subtitle">Gateway ops endpoints (healthz, readyz, metrics) and MCP probe against current API. Stream shown in sidebar.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh ops</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
         {error && <span className="muted"><span className="badge warn">gateway</span> {error}</span>}
       </div>
       <div className="grid">
