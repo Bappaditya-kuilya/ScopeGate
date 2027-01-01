@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
+from collections import UserDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -404,6 +405,7 @@ class AuditQueryTests(ScriptedTestCase):
             ("keyword arguments", lambda c: c.audit.query(**filters)),
             ("dict", lambda c: c.audit.query(filters)),
             ("AuditQuery", lambda c: c.audit.query(sdkmod.AuditQuery(**filters))),
+            ("UserDict", lambda c: c.audit.query(UserDict(filters))),
         ]
         for name, call in cases:
             with self.subTest(name):
