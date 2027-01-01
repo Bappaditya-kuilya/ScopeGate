@@ -120,11 +120,17 @@ Scenario coverage is self-contained in `test_attack_suite.py` and `METHODOLOGY.m
   - `baseline`: **47 passed, 0 xfailed**
   - `dryrun`: **45 passed, 2 xfailed** (dry-run policy denials are audit-only and explicitly xfailed)
   - `enforce`: **47 passed, 0 xfailed**
-- With the current 48-test collection, expected next managed matrix totals:
-  - `baseline`: **48 passed, 0 xfailed**
-  - `dryrun`: **46 passed, 2 xfailed**
-  - `enforce`: **48 passed, 0 xfailed**
+    -With the current 48-test collection, expected next managed matrix totals:
+- `baseline`: **48 passed, 0 xfailed**
+- `dryrun`: **46 passed, 2 xfailed**
+- `enforce`: **48 passed, 0 xfailed**
+
+Regenerate the managed matrix artifacts using:
+
+```bash
+BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
 
   These are expected counts, not yet verified by a regenerated matrix run.
 
 - Recorded artifacts: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. These are local loopback evidence, not an independent security audit or production sign-off.
+```
