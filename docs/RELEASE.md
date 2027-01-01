@@ -12,7 +12,7 @@ Unreleased work since `v0.2.0` is on protected `main` and is covered by the loca
 - Transport-edge credential broker injection and canary/secret-marker scrubbing for agent-visible output, with tests for marker/JSON canary redaction.
 - Durable four-eyes approvals bound to `args_hash` (migration 005): resolver distinct from requester, terminal re-resolution rejected, concurrent resolution exactly-one-winner test, SQLite restart persistence tests.
 - Split listeners: agent `127.0.0.1:8080` (`/healthz`, `/readyz`, `/mcp`) and admin `127.0.0.1:8081` (`/v1/*`, `/metrics` requiring bearer admin auth or fail-closed 503); non-loopback admin bind refused without a token. Request guards: 30 s timeout, 1 MiB default max body, optional concurrency limit (unlimited unless configured), poison-safe request-path locks.
-- Regression/evidence tooling: attack bench managed matrix (fresh SQLite+stdio gateway per mode on free loopback ports; baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed audit-only dry-run denials), refreshed matrix artifacts, parser fuzz smoke (`scripts/fuzz_smoke.sh`), G3-style loopback load smoke baseline (`target_met: false`; see `bench/LOAD_TEST.md`), and CI `cargo audit` + `cargo deny check` steps.
+- Regression/evidence tooling: attack bench managed matrix with recorded results from 2026-12-23 (baseline/enforce 47 passed/0 xfailed, dryrun 45 passed/2 xfailed audit-only dry-run denials); expected next counts with the current 48-test collection are baseline/enforce 48 passed/0 xfailed and dryrun 46 passed/2 xfailed (not yet verified by regenerated artifacts); parser fuzz smoke (`scripts/fuzz_smoke.sh`), G3-style loopback load smoke baseline (`target_met: false`; see `bench/LOAD_TEST.md`), and CI `cargo audit` + `cargo deny check` steps.
 - Optional Postgres adapter includes advisory-lock audit-tail serialization and migrations 005/006, but live Postgres tests remain env-gated and S2/HA are not validated for production.
 - Release engineering: native four-target build matrix (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), CycloneDX SBOMs for binaries and source, cross-platform checksum/manifest assembly with verification (`scripts/release_bundle.py`), keyless Sigstore signing of checksums, GitHub build provenance attestations, and native-arch multi-arch GHCR image builds (`linux/amd64`, `linux/arm64`) with verified provenance and SBOM attestations per image. `workflow_dispatch` validates the pipeline without publishing.
 
@@ -40,7 +40,7 @@ Additional evidence commands:
 
 ```bash
 python3 -m pip install -r bench/requirements.txt
-python3 -m pytest bench -q          # unconfigured baseline: 38 passed, 9 xfailed
+python3 -m pytest bench -q          # unconfigured baseline: 39 passed, 9 xfailed
 ./bench/ci_artifacts.sh matrix
 bash scripts/fuzz_smoke.sh
 bash scripts/run_load_test.sh
