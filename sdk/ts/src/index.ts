@@ -105,6 +105,168 @@ export interface ScopeGateClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+export interface SseEvent {
+  event: string;
+  data: string;
+  id?: string;
+  retry?: number;
+  comment?: string;
+  keepalive: boolean;
+}
+
+export interface StreamOptions {
+  path?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  includeKeepalives?: boolean;
+}
+
+class SseParser {
+  private buffer = "";
+  private pendingCR = false;
+  private eventName = "";
+  private dataLines: string[] = [];
+  private commentLines: string[] = [];
+  private eventId: string | undefined;
+  private eventRetry: number | undefined;
+
+  push(chunk: string): SseEvent[] {
+    const events: SseEvent[] = [];
+    let input = chunk;
+    if (this.pendingCR) {
+      this.pendingCR = false;
+      if (input.startsWith("\n")) {
+        input = input.slice(1);
+      }
+      this.processLine(this.buffer, events);
+      this.buffer = "";
+    }
+
+    let i = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === "\r") {
+        if (i === input.length - 1) {
+          this.pendingCR = true;
+          i += 1;
+          break;
+        }
+        this.processLine(this.buffer, events);
+        this.buffer = "";
+        i += input[i + 1] === "\n" ? 2 : 1;
+      } else if (ch === "\n") {
+        this.processLine(this.buffer, events);
+        this.buffer = "";
+        i += 1;
+      } else {
+        this.buffer += ch;
+        i += 1;
+      }
+    }
+    return events;
+  }
+
+  finish(): SseEvent[] {
+    const events: SseEvent[] = [];
+    if (this.pendingCR) {
+      this.pendingCR = false;
+      this.processLine(this.buffer, events);
+      this.buffer = "";
+    }
+    // Discard any unterminated trailing line or buffered fields without a blank-line delimiter.
+    this.buffer = "";
+    this.eventName = "";
+    this.dataLines = [];
+    this.commentLines = [];
+    this.eventId = undefined;
+    this.eventRetry = undefined;
+    return events;
+  }
+
+  private processLine(line: string, events: SseEvent[]): void {
+    if (line === "") {
+      const ev = this.dispatch();
+      if (ev) events.push(ev);
+      return;
+    }
+    if (line.startsWith(":")) {
+      const raw = line.slice(1);
+      this.commentLines.push(raw.startsWith(" ") ? raw.slice(1) : raw);
+      return;
+    }
+    const colonIdx = line.indexOf(":");
+    const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+    let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+
+    if (field === "event") {
+      this.eventName = value;
+    } else if (field === "data") {
+      this.dataLines.push(value);
+    } else if (field === "id") {
+      if (!value.includes("\0")) this.eventId = value;
+    } else if (field === "retry") {
+      if (/^\d+$/.test(value)) this.eventRetry = Number(value);
+    }
+  }
+
+  private dispatch(): SseEvent | null {
+    const hasData = this.dataLines.length > 0;
+    const hasComment = this.commentLines.length > 0;
+    if (!hasData && !hasComment) {
+      this.eventName = "";
+      this.eventId = undefined;
+      this.eventRetry = undefined;
+      return null;
+    }
+
+    if (hasData) {
+      const event = this.eventName || "message";
+      const data = this.dataLines.join("\n");
+      const out: SseEvent = {
+        event,
+        data,
+        keepalive: event === "keepalive" || data === "keepalive",
+      };
+      if (this.eventId !== undefined) out.id = this.eventId;
+      if (this.eventRetry !== undefined) out.retry = this.eventRetry;
+      this.eventName = "";
+      this.dataLines = [];
+      this.commentLines = [];
+      this.eventId = undefined;
+      this.eventRetry = undefined;
+      return out;
+    }
+
+    const commentText = this.commentLines.join("\n");
+    this.eventName = "";
+    this.commentLines = [];
+    this.eventId = undefined;
+    this.eventRetry = undefined;
+    return {
+      event: "keepalive",
+      data: commentText,
+      comment: commentText,
+      keepalive: true,
+    };
+  }
+}
+
+export function parseSseText(text: string, includeKeepalives = true): SseEvent[] {
+  const parser = new SseParser();
+  const events = [...parser.push(text), ...parser.finish()];
+  return includeKeepalives ? events : events.filter((e) => !e.keepalive);
+}
+
+function isEventStreamContentType(header: string | null): boolean {
+  return (header ?? "").split(";")[0].trim().toLowerCase() === "text/event-stream";
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && (err as { name?: string }).name === "AbortError");
+}
+
 export interface ToolCallRequest {
   tool: string;
   arguments?: Record<string, unknown>;
@@ -462,6 +624,127 @@ export class ScopeGateClient {
   async createApproval(payload: Record<string, unknown>): Promise<any> { return this.approvals.create(payload); }
   async listPolicies(): Promise<PolicyView | PolicyView[] | any> { return this.request("GET", ENDPOINTS.policies); }
   async upsertPolicy(payload: Record<string, unknown>): Promise<PolicyView | any> { return this.request("POST", ENDPOINTS.policies, payload); }
+  async *stream(options: StreamOptions = {}): AsyncGenerator<SseEvent, void, void> {
+    const url = this.resolveUrl(options.path ?? ENDPOINTS.stream);
+    const includeKeepalives = options.includeKeepalives ?? true;
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream, application/json;q=0.9, */*;q=0.8",
+    };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    Object.assign(headers, this.headers);
+    if (options.headers) Object.assign(headers, options.headers);
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+    let onOuterAbort: (() => void) | undefined;
+    if (controller && options.signal) {
+      if (options.signal.aborted) return;
+      onOuterAbort = () => controller.abort();
+      options.signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    const connectTimeout = options.timeoutMs;
+    const timer =
+      controller && connectTimeout !== undefined && connectTimeout > 0
+        ? setTimeout(() => controller.abort(), connectTimeout)
+        : undefined;
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      let resp: Response;
+      try {
+        resp = await this.fetchImpl(url, {
+          method: "GET",
+          headers,
+          signal: controller?.signal as any,
+          redirect: "error",
+        });
+      } catch (e: any) {
+        if (options.signal?.aborted && isAbortError(e)) return;
+        throw new ScopeGateError(`Request failed: ${e?.message || String(e)}`, { url });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+
+      if (!resp.ok) {
+        const ctype = resp.headers.get("content-type") || "";
+        const text = await resp.text();
+        let data: any = text;
+        if (text) {
+          if (ctype.includes("json")) {
+            try { data = JSON.parse(text); } catch { data = text; }
+          }
+        } else {
+          data = ctype.includes("json") ? null : text;
+        }
+        throw new ScopeGateError(`HTTP ${resp.status} ${resp.statusText}`, { status: resp.status, body: data, url });
+      }
+
+      const contentType = resp.headers.get("content-type");
+      if (!isEventStreamContentType(contentType)) {
+        const mime = (contentType ?? "").split(";")[0].trim() || "missing";
+        if (resp.body && typeof resp.body.cancel === "function") {
+          void resp.body.cancel().catch(() => { /* ignore cancel error */ });
+        }
+        throw new ScopeGateError(`Expected text/event-stream response, got "${mime}"`, { status: resp.status, url });
+      }
+
+      if (!resp.body || typeof resp.body.getReader !== "function") {
+        const text = await resp.text();
+        for (const ev of parseSseText(text, includeKeepalives)) {
+          if (options.signal?.aborted) return;
+          yield ev;
+        }
+        return;
+      }
+
+      reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      const parser = new SseParser();
+
+      while (true) {
+        let result: ReadableStreamReadResult<Uint8Array>;
+        try {
+          result = await reader.read();
+        } catch (e: any) {
+          if (options.signal?.aborted || isAbortError(e)) return;
+          throw new ScopeGateError(`Stream read failed: ${e?.message || String(e)}`, { url });
+        }
+        if (result.done) break;
+        const chunkText = decoder.decode(result.value, { stream: true });
+        for (const ev of parser.push(chunkText)) {
+          if (includeKeepalives || !ev.keepalive) yield ev;
+          if (options.signal?.aborted) return;
+        }
+      }
+
+      const tail = decoder.decode();
+      if (tail) {
+        for (const ev of parser.push(tail)) {
+          if (includeKeepalives || !ev.keepalive) yield ev;
+        }
+      }
+      for (const ev of parser.finish()) {
+        if (includeKeepalives || !ev.keepalive) yield ev;
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (onOuterAbort && options.signal) {
+        options.signal.removeEventListener("abort", onOuterAbort);
+      }
+      if (controller && !controller.signal.aborted) {
+        try { controller.abort(); } catch { /* ignore */ }
+      }
+      if (reader) {
+        const activeReader = reader;
+        void activeReader
+          .cancel()
+          .catch(() => { /* ignore cancel error on close */ })
+          .finally(() => {
+            try { activeReader.releaseLock(); } catch { /* ignore */ }
+          });
+        try { activeReader.releaseLock(); } catch { /* ignore */ }
+      }
+    }
+  }
   streamUrl(path: string = ENDPOINTS.stream): string {
     return this.resolveUrl(path);
   }

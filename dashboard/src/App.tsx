@@ -36,7 +36,7 @@ const screenIcons: Record<(typeof screens)[number]['id'], string> = {
 }
 
 function StreamPanel() {
-  const { events, status, error, source } = useStream(true)
+  const { events, status, error, source, keepaliveCount } = useStream(true)
   const badge = status === 'open' ? 'healthy' : status === 'fallback' ? 'info' : status === 'connecting' ? 'warn' : 'denied'
   const label = status === 'fallback' ? 'mock-fallback' : status
   return (
@@ -45,9 +45,9 @@ function StreamPanel() {
         <strong>GET {STREAM_PATH} (SSE)</strong>
         <span className={`badge ${badge}`}>{label}</span>
       </div>
-      <p className="muted small">Connects to real gateway SSE when configured (event: <code>gateway</code>); retries with backoff on disconnect, then falls back to mock events.</p>
-      <p className="muted small">Source: <strong>{source}</strong></p>
-      {error && <p className="muted small" role="status">Stream: {error}</p>}
+      <p className="muted small">Connects to real gateway SSE via fetch with bearer auth when configured (event: <code>gateway</code>); auth errors surface without falling back to mock events.</p>
+      <p className="muted small">Source: <strong>{source}</strong>{keepaliveCount > 0 ? <> · Keepalives: <strong>{keepaliveCount}</strong></> : null}</p>
+      {error && <p className="muted small" role={status === 'error' ? 'alert' : 'status'}>Stream: {error}</p>}
       {events.length === 0 ? <p className="muted small">No events yet.</p> : (
         <ul className="stream-list" aria-live="polite">
           {events.map((e, i) => <li key={String(e.type) + String(e.id) + String(e.ts) + i}><span className="muted mono">{e.ts}</span> <span className="badge info">{e.type}</span> {e.summary}{e.task_id ? <span className="muted"> · task {e.task_id}</span> : null} <span className="muted">({e.id})</span></li>)}
