@@ -116,13 +116,15 @@ Scenario coverage is self-contained in `test_attack_suite.py` and `METHODOLOGY.m
 ## Recorded defaults and managed matrix
 
 - Unconfigured local run: **39 passed, 9 xfailed** (live-gateway cases explicitly xfailed; not enforce-mode proof).
-- Recorded managed live-gateway matrix (2026-12-23), from the committed artifacts:
+- Recorded managed live-gateway matrix (2026-12-23), from committed artifacts:
   - `baseline`: **47 passed, 0 xfailed**
   - `dryrun`: **45 passed, 2 xfailed** (dry-run policy denials are audit-only and explicitly xfailed)
   - `enforce`: **47 passed, 0 xfailed**
-- With the current 48-test collection, expected next managed matrix totals are:
+- With the current 48-test collection, expected next managed matrix totals:
   - `baseline`: **48 passed, 0 xfailed**
   - `dryrun`: **46 passed, 2 xfailed**
   - `enforce`: **48 passed, 0 xfailed**
-    These are expected counts, not yet verified by a regenerated matrix run.
-- Recorded artifacts: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. The committed artifacts retain the 2026-12-23 results above. These are local loopback enforcement evidence, not an independent security audit or enforce-mode sign-off for production.
+
+  These are expected counts, not yet verified by a regenerated matrix run.
+
+- Recorded artifacts: `bench/artifacts/bench-matrix-report.md` and `bench/artifacts/bench-matrix-summary.json`. These are local loopback evidence, not an independent security audit or production sign-off.
