@@ -280,7 +280,8 @@ class ResponseHandlingTests(ScriptedTestCase):
         for raw, expected in [(b"upstream down", "upstream down"), (b"", None)]:
             with self.subTest(raw=raw):
                 with self.assertRaises(ScopeGateHTTPError) as cm:
-                    self.run_scripted(lambda c: c.health(), http_error(502, raw))
+                    # A GET retries a 502 once, so the same failure is scripted twice.
+                    self.run_scripted(lambda c: c.health(), http_error(502, raw), http_error(502, raw))
                 self.assertEqual(cm.exception.status, 502)
                 self.assertEqual(cm.exception.body, expected)
 
@@ -288,7 +289,8 @@ class ResponseHandlingTests(ScriptedTestCase):
         for name, call in [("request", lambda c: c.health()), ("stream", lambda c: c.stream())]:
             with self.subTest(name):
                 with self.assertRaises(ScopeGateError) as cm:
-                    self.run_scripted(call, urllib.error.URLError("refused"))
+                    # A GET retries a network failure once; stream() does not retry.
+                    self.run_scripted(call, urllib.error.URLError("refused"), urllib.error.URLError("refused"))
                 self.assertNotIsInstance(cm.exception, ScopeGateHTTPError)
 
 
@@ -404,8 +406,11 @@ class AuditVerifyTests(ScriptedTestCase):
             "fail_closed": True,
             "error": "audit chain verification failed (fail-closed)",
         }
+        # audit.verify() is a GET, so the 503 is retried once before the report is read.
         result, _, _ = self.run_scripted(
-            lambda c: c.audit.verify(), http_error(503, json.dumps(envelope).encode())
+            lambda c: c.audit.verify(),
+            http_error(503, json.dumps(envelope).encode()),
+            http_error(503, json.dumps(envelope).encode()),
         )
         self.assertEqual(result, self.REPORT)
         self.assertEqual(result["first_bad_seq"], 5)
@@ -427,7 +432,10 @@ class AuditVerifyTests(ScriptedTestCase):
             with self.subTest(name):
                 raw = b"" if body is None else json.dumps(body).encode()
                 with self.assertRaises(ScopeGateHTTPError) as cm:
-                    self.run_scripted(lambda c: c.audit.verify(), http_error(status, raw))
+                    # The retryable statuses are attempted twice; the others once.
+                    self.run_scripted(
+                        lambda c: c.audit.verify(), http_error(status, raw), http_error(status, raw)
+                    )
                 self.assertEqual((cm.exception.status, cm.exception.body), (status, body))
 
 
