@@ -278,7 +278,7 @@ impl Parser {
                 if is_seq_item(&line.text) {
                     self.parse_seq(indent)
                 } else {
-                    self.parse_map(indent)
+                    self.parse_map(indent, Vec::new())
                 }
             }
             Some(line) => Err(YamlCompileError::yaml(
@@ -292,8 +292,11 @@ impl Parser {
         }
     }
 
-    fn parse_map(&mut self, indent: usize) -> Result<Yaml, YamlCompileError> {
-        let mut pairs: Vec<(String, Yaml)> = Vec::new();
+    fn parse_map(
+        &mut self,
+        indent: usize,
+        mut pairs: Vec<(String, Yaml)>,
+    ) -> Result<Yaml, YamlCompileError> {
         while let Some(line) = self.current() {
             if line.indent < indent {
                 break;
@@ -394,17 +397,12 @@ impl Parser {
                     } else {
                         parse_inline_value(&value, number)?
                     };
-                    let mut pairs = vec![(key, first_value)];
-                    if let Some(next) = self.current() {
-                        if next.indent > indent {
-                            let child_indent = next.indent;
-                            match self.parse_map(child_indent)? {
-                                Yaml::Map(more) => pairs.extend(more),
-                                _ => unreachable!("parse_map always returns a mapping"),
-                            }
-                        }
-                    }
-                    items.push(Yaml::Map(pairs));
+                    let pairs = vec![(key, first_value)];
+                    let item = match self.current() {
+                        Some(next) if next.indent > indent => self.parse_map(next.indent, pairs)?,
+                        _ => Yaml::Map(pairs),
+                    };
+                    items.push(item);
                 }
                 Err(_) => items.push(Yaml::Scalar(parse_scalar(&rest, number)?)),
             }
@@ -1055,6 +1053,18 @@ mod tests {
         )
         .expect_err("roles must fail closed");
         assert!(err.to_string().contains("roles"), "{err}");
+    }
+
+    #[test]
+    fn repeated_inline_subject_id_is_rejected_at_the_duplicate_line() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: 1\nsubjects:\n  - id: alice\n    id: mallory\ntools:\n  allow:\n    - read_file\n",
+        )
+        .expect_err("a continuation cannot replace an inline subject id");
+        assert!(matches!(
+            err,
+            YamlCompileError::Yaml { line: 4, message } if message == "duplicate key `id`"
+        ));
     }
 
     #[test]
