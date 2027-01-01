@@ -54,6 +54,10 @@ async function readErrorDetail(res: Response): Promise<string> {
   return ''
 }
 
+function isEventStreamContentType(header: string | null): boolean {
+  return (header ?? '').split(';')[0].trim().toLowerCase() === 'text/event-stream'
+}
+
 function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError')
 }
@@ -152,6 +156,17 @@ export function useStream(enabled = true) {
           try { await res.body?.cancel() } catch { /* ignore */ }
           if (cancelled) return
           scheduleReconnect(detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`)
+          return
+        }
+
+        const contentType = res.headers.get('content-type')
+        if (!isEventStreamContentType(contentType)) {
+          const mime = (contentType ?? '').split(';')[0].trim() || 'missing'
+          if (res.body && typeof res.body.cancel === 'function') {
+            void res.body.cancel().catch(() => { /* ignore */ })
+          }
+          if (cancelled) return
+          scheduleReconnect(`unexpected content-type: ${mime}`)
           return
         }
 

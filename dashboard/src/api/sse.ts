@@ -49,12 +49,17 @@ class SseFrameParser {
   }
 
   finish(onFrame: (frame: ParsedSseFrame) => void): void {
-    if (this.pendingCR || this.buffer.length > 0) {
+    if (this.pendingCR) {
       this.pendingCR = false
       this.processLine(this.buffer, onFrame)
       this.buffer = ''
     }
-    this.dispatch(onFrame)
+    // Discard any unterminated trailing line or buffered fields without a blank-line delimiter.
+    this.buffer = ''
+    this.eventName = ''
+    this.dataLines = []
+    this.commentLines = []
+    this.eventId = undefined
   }
 
   private processLine(line: string, onFrame: (frame: ParsedSseFrame) => void): void {
@@ -142,7 +147,12 @@ export async function readSseStream(
       parser.finish(onFrame)
     }
   } finally {
-    try { await reader.cancel() } catch { /* ignore cancel error on cleanup */ }
+    void reader
+      .cancel()
+      .catch(() => { /* ignore cancel error on cleanup */ })
+      .finally(() => {
+        try { reader.releaseLock() } catch { /* ignore */ }
+      })
     try { reader.releaseLock() } catch { /* ignore */ }
   }
 }

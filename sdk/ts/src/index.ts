@@ -169,13 +169,18 @@ class SseParser {
 
   finish(): SseEvent[] {
     const events: SseEvent[] = [];
-    if (this.pendingCR || this.buffer.length > 0) {
+    if (this.pendingCR) {
       this.pendingCR = false;
       this.processLine(this.buffer, events);
       this.buffer = "";
     }
-    const trailing = this.dispatch();
-    if (trailing) events.push(trailing);
+    // Discard any unterminated trailing line or buffered fields without a blank-line delimiter.
+    this.buffer = "";
+    this.eventName = "";
+    this.dataLines = [];
+    this.commentLines = [];
+    this.eventId = undefined;
+    this.eventRetry = undefined;
     return events;
   }
 
@@ -252,6 +257,10 @@ export function parseSseText(text: string, includeKeepalives = true): SseEvent[]
   const parser = new SseParser();
   const events = [...parser.push(text), ...parser.finish()];
   return includeKeepalives ? events : events.filter((e) => !e.keepalive);
+}
+
+function isEventStreamContentType(header: string | null): boolean {
+  return (header ?? "").split(";")[0].trim().toLowerCase() === "text/event-stream";
 }
 
 function isAbortError(err: unknown): boolean {
@@ -669,6 +678,15 @@ export class ScopeGateClient {
         throw new ScopeGateError(`HTTP ${resp.status} ${resp.statusText}`, { status: resp.status, body: data, url });
       }
 
+      const contentType = resp.headers.get("content-type");
+      if (!isEventStreamContentType(contentType)) {
+        const mime = (contentType ?? "").split(";")[0].trim() || "missing";
+        if (resp.body && typeof resp.body.cancel === "function") {
+          void resp.body.cancel().catch(() => { /* ignore cancel error */ });
+        }
+        throw new ScopeGateError(`Expected text/event-stream response, got "${mime}"`, { status: resp.status, url });
+      }
+
       if (!resp.body || typeof resp.body.getReader !== "function") {
         const text = await resp.text();
         for (const ev of parseSseText(text, includeKeepalives)) {
@@ -712,12 +730,18 @@ export class ScopeGateClient {
       if (onOuterAbort && options.signal) {
         options.signal.removeEventListener("abort", onOuterAbort);
       }
-      if (reader) {
-        try { await reader.cancel(); } catch { /* ignore cancel error on close */ }
-        try { reader.releaseLock(); } catch { /* ignore */ }
-      }
       if (controller && !controller.signal.aborted) {
         try { controller.abort(); } catch { /* ignore */ }
+      }
+      if (reader) {
+        const activeReader = reader;
+        void activeReader
+          .cancel()
+          .catch(() => { /* ignore cancel error on close */ })
+          .finally(() => {
+            try { activeReader.releaseLock(); } catch { /* ignore */ }
+          });
+        try { activeReader.releaseLock(); } catch { /* ignore */ }
       }
     }
   }

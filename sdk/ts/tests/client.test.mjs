@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ScopeGateClient, ScopeGateError } from '../dist/index.js';
+import { ScopeGateClient, ScopeGateError, parseSseText } from '../dist/index.js';
 
 function fakeResponse(status, bodyObj) {
   const text = bodyObj === undefined ? '' : JSON.stringify(bodyObj);
@@ -164,4 +164,79 @@ test('stream() preserves HTTP 401 status and body without retrying', async () =>
     },
   );
   assert.equal(calls.length, 1);
+});
+
+test('parseSseText discards unterminated events at EOF and keeps delimited ones', () => {
+  assert.deepEqual(parseSseText('data: truncated\n'), []);
+  assert.deepEqual(parseSseText('data: truncated'), []);
+  assert.deepEqual(parseSseText('data: truncated\r'), []);
+  const complete = parseSseText('data: complete\n\n');
+  assert.equal(complete.length, 1);
+  assert.equal(complete[0].data, 'complete');
+  const trailingCR = parseSseText('data: complete\r\n\r');
+  assert.equal(trailingCR.length, 1);
+  assert.equal(trailingCR[0].data, 'complete');
+});
+
+test('stream() rejects HTTP 200 responses whose content-type is not text/event-stream', async () => {
+  let canceled = false;
+  const { calls, fetchImpl } = recordingFetch(() => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: (n) => (n.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null) },
+    body: {
+      cancel: async () => { canceled = true; },
+      getReader: () => { throw new Error('should not read non-SSE body'); },
+    },
+  }));
+  const c = new ScopeGateClient({ baseUrl: BASE, token: 'secret-token', fetchImpl });
+  await assert.rejects(
+    async () => {
+      for await (const _ev of c.stream()) {
+        void _ev;
+      }
+    },
+    (e) => e instanceof ScopeGateError && e.status === 200 && /text\/event-stream/.test(e.message),
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(canceled, true);
+});
+
+test('stream() iterator.return() aborts transport signal without hanging on a cloned response', async () => {
+  let capturedSignal;
+  let retainedClone;
+  let streamController;
+  const { fetchImpl } = recordingFetch((_n, _url, init) => {
+    capturedSignal = init.signal;
+    const body = new ReadableStream({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(new TextEncoder().encode('event: gateway\ndata: {"kind":"first"}\n\n'));
+      },
+    });
+    const resp = new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    retainedClone = resp.clone();
+    return resp;
+  });
+
+  const c = new ScopeGateClient({ baseUrl: BASE, token: 'secret-token', fetchImpl });
+  const it = c.stream();
+  const first = await it.next();
+  assert.equal(first.done, false);
+  assert.equal(first.value.event, 'gateway');
+
+  const returnResult = await Promise.race([
+    it.return(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('iterator.return() hung')), 1000)),
+  ]);
+  assert.equal(returnResult.done, true);
+  assert.equal(capturedSignal.aborted, true);
+
+  // Clean up retained clone to avoid leaving an open stream in the test runner.
+  try { streamController?.close(); } catch { /* ignore */ }
+  await retainedClone.body?.cancel().catch(() => {});
 });
