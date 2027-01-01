@@ -755,12 +755,12 @@ impl Store for InMemoryStore {
         for event in events {
             let event = AuditAppendPlan::for_tail(event.clone(), prev_hash.clone())
                 .materialize(next_seq, prev_hash)?;
-            st.next_seq = event.seq.saturating_add(1);
-            st.audit.push(event.clone());
+            next_seq = event.seq.saturating_add(1);
+            prev_hash = event.hash.clone();
             persisted.push(event);
-            prev_hash = st.audit.last().and_then(|e| e.hash.clone());
-            next_seq = st.next_seq;
         }
+        st.audit.extend(persisted.iter().cloned());
+        st.next_seq = next_seq;
         Ok(persisted)
     }
 
@@ -1189,6 +1189,30 @@ mod tests {
         assert!(store.append_audit_events(&empty).await.unwrap().is_empty());
         let rep = store.verify_audit_chain().await.unwrap();
         assert_eq!(rep.checked_events, 6);
+    }
+
+    #[tokio::test]
+    async fn audit_batch_append_rejects_entire_invalid_batch() {
+        let store = InMemoryStore::default();
+        let valid = AuditEvent {
+            ts: "t1".into(),
+            decision: "allow".into(),
+            ..Default::default()
+        };
+
+        let err = store
+            .append_audit_events(&[valid.clone(), AuditEvent::default()])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Invalid(_)));
+        assert!(store
+            .query_audit(AuditQuery::default())
+            .await
+            .unwrap()
+            .is_empty());
+
+        let persisted = store.append_audit_event(valid).await.unwrap();
+        assert_eq!(persisted.seq, 1);
     }
 
     #[tokio::test]
