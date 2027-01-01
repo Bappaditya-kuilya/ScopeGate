@@ -158,6 +158,10 @@ class BrokenBodyResponse(FakeResponse):
     def read(self):
         raise self.error
 
+    def close(self):
+        # urllib's HTTPError closes the file object it is given.
+        return None
+
 
 class SequenceOpener:
     """An opener that answers with a scripted list of outcomes, in order."""
@@ -249,6 +253,34 @@ class RetryTests(unittest.TestCase):
             with patcher:
                 self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
             self.assertEqual(len(opener.requests), 2, repr(error))
+
+    def test_get_retries_when_reading_the_error_body_fails(self):
+        for error in (
+            ConnectionResetError("reset"),
+            TimeoutError("timed out"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ):
+            failed = urllib.error.HTTPError(
+                f"{BASE}/healthz", 503, "busy", hdrs=None, fp=BrokenBodyResponse(error)
+            )
+            opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
+            self.assertEqual(len(opener.requests), 2, repr(error))
+
+    def test_post_makes_one_attempt_when_reading_the_error_body_fails(self):
+        failed = urllib.error.HTTPError(
+            f"{BASE}/v1/tasks", 503, "busy", hdrs=None, fp=BrokenBodyResponse(ConnectionResetError("reset"))
+        )
+        opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateError) as cm:
+                client.request("POST", "/v1/tasks", json_body={"a": 1})
+        self.assertEqual(len(opener.requests), 1)
+        self.assertNotIsInstance(cm.exception, ScopeGateHTTPError)
 
     def test_a_network_error_twice_stays_a_scope_gate_error(self):
         opener = SequenceOpener(urllib.error.URLError("reset"), urllib.error.URLError("reset"))
