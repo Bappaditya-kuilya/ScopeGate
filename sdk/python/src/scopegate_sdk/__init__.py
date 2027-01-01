@@ -17,8 +17,10 @@ running gateway. See README.md and SECURITY.md.
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -289,31 +291,63 @@ class ScopeGateClient:
         context = None
         if url.startswith("https://") and not self.verify_tls:
             context = ssl._create_unverified_context()
-        try:
-            with self._open(req, timeout=self.timeout_s, context=context) as resp:
-                raw = resp.read()
-                ctype = resp.headers.get("Content-Type", "")
-                if not expect_json or "text/plain" in ctype or "text/" in ctype and "json" not in ctype:
-                    try:
-                        return raw.decode("utf-8")
-                    except Exception:
-                        return raw
-                if not raw:
-                    return None
-                try:
-                    return json.loads(raw.decode("utf-8"))
-                except Exception:
-                    return raw.decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            raw = e.read()
-            body: Any
+        def attempt() -> Any:
             try:
-                body = json.loads(raw.decode("utf-8")) if raw else None
-            except Exception:
-                body = raw.decode("utf-8", errors="replace") if raw else None
-            raise ScopeGateHTTPError(e.code, e.reason, body=body, url=url) from None
-        except urllib.error.URLError as e:
-            raise ScopeGateError(f"Request failed for {url}: {e}") from e
+                with self._open(req, timeout=self.timeout_s, context=context) as resp:
+                    raw = resp.read()
+                    ctype = resp.headers.get("Content-Type", "")
+                    if not expect_json or "text/plain" in ctype or "text/" in ctype and "json" not in ctype:
+                        try:
+                            return raw.decode("utf-8")
+                        except Exception:
+                            return raw
+                    if not raw:
+                        return None
+                    try:
+                        return json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        return raw.decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as e:
+                try:
+                    raw = e.read()
+                except (OSError, http.client.HTTPException) as read_error:
+                    # Reading the error body can fail on its own, but the status is already
+                    # known: keep it, so a validation status is not retried, a 5xx still is,
+                    # and a write is still attempted once.
+                    raise ScopeGateHTTPError(e.code, e.reason, body=None, url=url) from read_error
+                body: Any
+                try:
+                    body = json.loads(raw.decode("utf-8")) if raw else None
+                except Exception:
+                    body = raw.decode("utf-8", errors="replace") if raw else None
+                raise ScopeGateHTTPError(e.code, e.reason, body=body, url=url) from None
+            except urllib.error.URLError as e:
+                raise ScopeGateError(f"Request failed for {url}: {e}") from e
+            except (OSError, http.client.HTTPException) as e:
+                # Opening the response is not the only thing that can fail: a read can raise a
+                # reset, a timeout or a truncated body on its own, and a safe read should retry
+                # those as well.
+                raise ScopeGateError(f"Request failed for {url}: {e}") from e
+
+        # Retry only safe reads, exactly as the TypeScript SDK does: a mutating request
+        # must never be replayed after an ambiguous failure, because the first attempt
+        # may already have committed on the server.
+        retryable = method.upper() in ("GET", "HEAD")
+
+        def retryable_failure(exc: BaseException) -> bool:
+            if not retryable:
+                return False
+            if isinstance(exc, ScopeGateHTTPError):
+                return exc.status in (502, 503, 504)
+            return isinstance(exc, ScopeGateError)  # a network error or a timeout
+
+        try:
+            return attempt()
+        except ScopeGateError as e:
+            if not retryable_failure(e):
+                raise
+            time.sleep(0.15)
+            return attempt()
 
     # Ops / convenience
     def health(self) -> Any:

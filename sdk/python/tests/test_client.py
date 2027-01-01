@@ -1,5 +1,6 @@
 """Behavior tests for the Python SDK client (mocked transport, no live gateway)."""
 
+import http.client
 import io
 import json
 import ssl
@@ -279,7 +280,8 @@ class ResponseHandlingTests(ScriptedTestCase):
         for raw, expected in [(b"upstream down", "upstream down"), (b"", None)]:
             with self.subTest(raw=raw):
                 with self.assertRaises(ScopeGateHTTPError) as cm:
-                    self.run_scripted(lambda c: c.health(), http_error(502, raw))
+                    # A GET retries a 502 once, so the same failure is scripted twice.
+                    self.run_scripted(lambda c: c.health(), http_error(502, raw), http_error(502, raw))
                 self.assertEqual(cm.exception.status, 502)
                 self.assertEqual(cm.exception.body, expected)
 
@@ -287,7 +289,8 @@ class ResponseHandlingTests(ScriptedTestCase):
         for name, call in [("request", lambda c: c.health()), ("stream", lambda c: c.stream())]:
             with self.subTest(name):
                 with self.assertRaises(ScopeGateError) as cm:
-                    self.run_scripted(call, urllib.error.URLError("refused"))
+                    # A GET retries a network failure once; stream() does not retry.
+                    self.run_scripted(call, urllib.error.URLError("refused"), urllib.error.URLError("refused"))
                 self.assertNotIsInstance(cm.exception, ScopeGateHTTPError)
 
 
@@ -403,8 +406,11 @@ class AuditVerifyTests(ScriptedTestCase):
             "fail_closed": True,
             "error": "audit chain verification failed (fail-closed)",
         }
+        # audit.verify() is a GET, so the 503 is retried once before the report is read.
         result, _, _ = self.run_scripted(
-            lambda c: c.audit.verify(), http_error(503, json.dumps(envelope).encode())
+            lambda c: c.audit.verify(),
+            http_error(503, json.dumps(envelope).encode()),
+            http_error(503, json.dumps(envelope).encode()),
         )
         self.assertEqual(result, self.REPORT)
         self.assertEqual(result["first_bad_seq"], 5)
@@ -426,7 +432,10 @@ class AuditVerifyTests(ScriptedTestCase):
             with self.subTest(name):
                 raw = b"" if body is None else json.dumps(body).encode()
                 with self.assertRaises(ScopeGateHTTPError) as cm:
-                    self.run_scripted(lambda c: c.audit.verify(), http_error(status, raw))
+                    # The retryable statuses are attempted twice; the others once.
+                    self.run_scripted(
+                        lambda c: c.audit.verify(), http_error(status, raw), http_error(status, raw)
+                    )
                 self.assertEqual((cm.exception.status, cm.exception.body), (status, body))
 
 
@@ -464,6 +473,167 @@ class StreamAndTlsTests(ScriptedTestCase):
                     ]
                     # With no explicit HTTPS handler, urllib installs its own verifying default.
                     self.assertEqual([c.verify_mode for c in contexts], [] if verify else [ssl.CERT_NONE])
+
+class BrokenBodyResponse(FakeResponse):
+    """A response whose body read fails the way a dropped connection does."""
+
+    def __init__(self, error):
+        super().__init__({"ok": True})
+        self.error = error
+
+    def read(self):
+        raise self.error
+
+    def close(self):
+        # urllib's HTTPError closes the file object it is given.
+        return None
+
+
+class SequenceOpener:
+    """An opener that answers with a scripted list of outcomes, in order."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _http_error(path: str, status: int, reason: str = "busy") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(f"{BASE}{path}", status, reason, hdrs=None, fp=io.BytesIO(b'{"error":"busy"}'))
+
+
+class RetryTests(unittest.TestCase):
+    """One retry, safe reads only, exactly as the TypeScript SDK does."""
+
+    def _client(self, opener):
+        patcher, _ = patched_opener(opener)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        return patcher, client
+
+    def test_get_retries_once_on_a_network_error(self):
+        opener = SequenceOpener(urllib.error.URLError("connection reset"), FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            self.assertEqual(client.request("GET", "/healthz"), {"ok": True})
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_get_retries_once_on_a_gateway_5xx(self):
+        for status in (502, 503, 504):
+            opener = SequenceOpener(_http_error("/healthz", status), FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True})
+            self.assertEqual(len(opener.requests), 2, status)
+
+    def test_head_retries_once_too(self):
+        opener = SequenceOpener(urllib.error.URLError("reset"), FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            client.request("HEAD", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_post_is_never_replayed_and_keeps_its_status(self):
+        opener = SequenceOpener(_http_error("/v1/tasks", 503))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
+                client.request("POST", "/v1/tasks", json_body={"a": 1})
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(cm.exception.body, {"error": "busy"})
+
+    def test_a_client_error_is_not_retried(self):
+        for status in (400, 401, 404, 500):
+            opener = SequenceOpener(_http_error("/healthz", status))
+            patcher, client = self._client(opener)
+            with patcher:
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    client.request("GET", "/healthz")
+            self.assertEqual(len(opener.requests), 1, status)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_the_second_failure_is_what_the_caller_sees(self):
+        opener = SequenceOpener(_http_error("/healthz", 503), _http_error("/healthz", 502, "still busy"))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
+                client.request("GET", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+        self.assertEqual(cm.exception.status, 502)
+
+    def test_a_transport_failure_while_reading_is_retried(self):
+        for error in (
+            ConnectionResetError("reset"),
+            TimeoutError("timed out"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ):
+            opener = SequenceOpener(BrokenBodyResponse(error), FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
+            self.assertEqual(len(opener.requests), 2, repr(error))
+
+    def test_get_retries_when_reading_the_error_body_fails(self):
+        for error in (
+            ConnectionResetError("reset"),
+            TimeoutError("timed out"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ):
+            failed = urllib.error.HTTPError(
+                f"{BASE}/healthz", 503, "busy", hdrs=None, fp=BrokenBodyResponse(error)
+            )
+            opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                self.assertEqual(client.request("GET", "/healthz"), {"ok": True}, repr(error))
+            self.assertEqual(len(opener.requests), 2, repr(error))
+
+    def test_post_makes_one_attempt_when_reading_the_error_body_fails(self):
+        failed = urllib.error.HTTPError(
+            f"{BASE}/v1/tasks", 503, "busy", hdrs=None, fp=BrokenBodyResponse(ConnectionResetError("reset"))
+        )
+        opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateHTTPError) as cm:
+                client.request("POST", "/v1/tasks", json_body={"a": 1})
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertIsNone(cm.exception.body)
+
+    def test_a_failed_error_body_read_keeps_a_status_that_is_not_retried(self):
+        for status in (400, 401, 404, 500):
+            failed = urllib.error.HTTPError(
+                f"{BASE}/healthz",
+                status,
+                "nope",
+                hdrs=None,
+                fp=BrokenBodyResponse(ConnectionResetError("reset")),
+            )
+            opener = SequenceOpener(failed, FakeResponse({"ok": True}))
+            patcher, client = self._client(opener)
+            with patcher:
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    client.request("GET", "/healthz")
+            self.assertEqual(len(opener.requests), 1, status)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_a_network_error_twice_stays_a_scope_gate_error(self):
+        opener = SequenceOpener(urllib.error.URLError("reset"), urllib.error.URLError("reset"))
+        patcher, client = self._client(opener)
+        with patcher:
+            with self.assertRaises(ScopeGateError):
+                client.request("GET", "/healthz")
+        self.assertEqual(len(opener.requests), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
