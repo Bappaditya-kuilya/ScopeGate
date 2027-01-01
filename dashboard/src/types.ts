@@ -2,7 +2,8 @@
 export type DecisionKind = 'permit' | 'forbid' | 'allow' | 'deny' | 'blocked' | 'warn' | 'require-approval'
 export type Severity = 'info' | 'warn' | 'fail'
 export type Risk = 'low' | 'medium' | 'high'
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'escalated' | 'timeout' | 'expired'
+export type ApprovalDecision = 'approved' | 'denied' | 'timed_out'
+export type ApprovalStatus = 'pending' | ApprovalDecision | 'unknown'
 export type TaskStatus = 'active' | 'done' | 'running' | 'pending' | 'blocked' | 'revoked' | 'expired'
 
 // Admin API-aligned shapes (actual gateway /v1/* where available; some fields optional for compatibility)
