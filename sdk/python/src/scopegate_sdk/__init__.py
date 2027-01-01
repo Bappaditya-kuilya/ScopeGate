@@ -439,6 +439,16 @@ class ScopeGateClient:
         return None
 
 
+# The tool-call context the gateway accepts inside the MCP params, as the TypeScript SDK sends it.
+_CALL_CONTEXT_KEYS = ("task_id", "trace_id", "approval_id", "metadata")
+
+
+def _error_message(error: Any) -> str:
+    if isinstance(error, Mapping):
+        return str(error.get("message") or error.get("code") or error)
+    return str(error)
+
+
 class _HttpTools(ToolsAPI):
     def __init__(self, client: ScopeGateClient) -> None:
         self._client = client
@@ -446,16 +456,57 @@ class _HttpTools(ToolsAPI):
     def call(self, tool: str, arguments: Optional[Dict[str, Any]] = None, **kwargs: Any) -> ToolCallResult:
         # Current gateway MCP dispatch supports limited methods/tools (e.g. initialize/tools.list/gateway.health).
         # We attempt tools/call and normalize the envelope; unsupported tools may return fail-closed MCP errors.
-        req_id = kwargs.get("id", 1)
-        resp = self._client.mcp("tools/call", {"name": tool, "arguments": arguments or {}}, req_id=req_id)
+        unknown = sorted(set(kwargs) - set(_CALL_CONTEXT_KEYS) - {"id"})
+        if unknown:
+            raise ScopeGateError(f"tools.call does not accept {', '.join(unknown)}")
+        params: Dict[str, Any] = {"name": tool, "arguments": arguments or {}}
+        for key in _CALL_CONTEXT_KEYS:
+            if kwargs.get(key) is not None:
+                params[key] = kwargs[key]
+        resp = self._client.mcp("tools/call", params, req_id=kwargs.get("id", 1))
         raw = resp if isinstance(resp, Mapping) else {"value": resp}
-        if isinstance(raw, Mapping) and "error" in raw:
-            err = raw.get("error")
-            msg = err.get("message") if isinstance(err, Mapping) else str(err)
-            return ToolCallResult(ok=False, error=msg, decision="error", output=None, raw=dict(raw))
-        result = raw.get("result") if isinstance(raw, Mapping) else None
-        ok = bool(raw.get("ok", True)) if isinstance(raw, Mapping) else True
-        return ToolCallResult(ok=ok, output=result, error=None, raw=dict(raw) if isinstance(raw, Mapping) else None)
+        # The gateway answers `{ok, payload_json, fail_closed}`; the JSON-RPC object with the
+        # result or the error is the string inside `payload_json`.
+        inner: Optional[Mapping[str, Any]] = None
+        payload = raw.get("payload_json")
+        if isinstance(payload, str):
+            try:
+                decoded = json.loads(payload)
+            except ValueError:
+                decoded = None
+            if isinstance(decoded, Mapping):
+                inner = decoded
+        error = (inner or {}).get("error", raw.get("error"))
+        if error is not None:
+            return ToolCallResult(
+                ok=False,
+                error=_error_message(error),
+                decision="error",
+                output=None,
+                task_id=params.get("task_id"),
+                trace_id=params.get("trace_id"),
+                approval_id=params.get("approval_id"),
+                raw=dict(raw),
+            )
+        output = inner.get("result") if inner is not None and "result" in inner else raw.get("result")
+        # The gateway sets the envelope `ok` from the absence of a JSON-RPC error, so a tool
+        # that reports its own failure arrives as ok=true with `isError` set on the result.
+        tool_failed = isinstance(output, Mapping) and bool(output.get("isError", False))
+        ok = (
+            bool(raw.get("ok", True))
+            and not bool(raw.get("fail_closed", False))
+            and not tool_failed
+        )
+        return ToolCallResult(
+            ok=ok,
+            output=output,
+            error=None,
+            decision="error" if tool_failed else None,
+            task_id=params.get("task_id"),
+            trace_id=params.get("trace_id"),
+            approval_id=params.get("approval_id"),
+            raw=dict(raw),
+        )
 
 
 class _HttpApprovals(ApprovalsAPI):

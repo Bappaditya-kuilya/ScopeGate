@@ -635,5 +635,105 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(len(opener.requests), 2)
 
 
+class ToolCallTests(unittest.TestCase):
+    """`tools.call` reads the gateway envelope and forwards the call context."""
+
+    def _call(self, envelope, tool="echo", arguments=None, **kwargs):
+        fake = FakeOpener(response=FakeResponse(envelope))
+        patcher, _ = patched_opener(fake)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        with patcher:
+            result = client.tools.call(tool, arguments, **kwargs)
+        body = json.loads(fake.requests[0].data.decode())
+        params = json.loads(body["payload_json"])["params"]
+        return result, params
+
+    def test_success_reads_the_result_out_of_payload_json(self):
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"text": "hi"}]}}),
+            "fail_closed": False,
+        }
+        result, params = self._call(envelope, "echo", {"q": "x"})
+        self.assertTrue(result.ok)
+        self.assertEqual(result.output, {"content": [{"text": "hi"}]})
+        self.assertIsNone(result.error)
+        self.assertEqual(params["name"], "echo")
+        self.assertEqual(params["arguments"], {"q": "x"})
+
+    def test_a_denial_inside_payload_json_becomes_the_error(self):
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "denied by policy"}}
+            ),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "denied by policy")
+        self.assertEqual(result.decision, "error")
+        self.assertIsNone(result.output)
+
+    def test_a_fail_closed_envelope_is_not_ok(self):
+        envelope = {
+            "ok": False,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": "upstream unavailable"}}),
+            "fail_closed": True,
+        }
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "upstream unavailable")
+
+    def test_an_empty_fail_closed_envelope_is_not_ok_either(self):
+        envelope = {"ok": False, "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1}), "fail_closed": True}
+        result, _ = self._call(envelope)
+        self.assertFalse(result.ok)
+
+    def test_a_tool_result_that_reports_is_error_is_not_ok(self):
+        tool_result = {"isError": True, "content": [{"type": "text", "text": "disk full"}]}
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": tool_result}),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope, "write", {})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.decision, "error")
+        self.assertEqual(result.output, tool_result)
+        self.assertIsNone(result.error)
+
+    def test_a_tool_result_without_is_error_stays_ok(self):
+        tool_result = {"content": [{"type": "text", "text": "done"}]}
+        envelope = {
+            "ok": True,
+            "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": tool_result}),
+            "fail_closed": False,
+        }
+        result, _ = self._call(envelope, "write", {})
+        self.assertTrue(result.ok)
+        self.assertIsNone(result.decision)
+
+    def test_the_call_context_is_forwarded(self):
+        envelope = {"ok": True, "payload_json": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), "fail_closed": False}
+        result, params = self._call(
+            envelope, "echo", {}, task_id="task-1", trace_id="trace-1", approval_id="appr-1", metadata={"k": "v"}
+        )
+        self.assertEqual(params["task_id"], "task-1")
+        self.assertEqual(params["trace_id"], "trace-1")
+        self.assertEqual(params["approval_id"], "appr-1")
+        self.assertEqual(params["metadata"], {"k": "v"})
+        self.assertEqual(result.task_id, "task-1")
+
+    def test_an_unsupported_keyword_raises_instead_of_being_dropped(self):
+        fake = FakeOpener(response=FakeResponse({"ok": True, "payload_json": "{}"}))
+        patcher, _ = patched_opener(fake)
+        client = ScopeGateClient(base_url=BASE, token="t")
+        with patcher:
+            with self.assertRaises(ScopeGateError):
+                client.tools.call("echo", {}, timeout_hint=5)
+        self.assertEqual(fake.requests, [])
+
+
 if __name__ == "__main__":
     unittest.main()
