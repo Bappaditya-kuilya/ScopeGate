@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ScopeGateClient, ScopeGateError } from '../.test-dist/index.js';
+import { ScopeGateClient, ScopeGateError } from '../dist/index.js';
 
 function fakeResponse(status, bodyObj) {
   const text = bodyObj === undefined ? '' : JSON.stringify(bodyObj);
