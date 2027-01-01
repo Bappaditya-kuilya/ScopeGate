@@ -3524,11 +3524,22 @@ mod biscuit_tests {
     fn internal_failures_are_not_reported_as_revoked() {
         let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
         let verifier = BiscuitTokenEngine::verifier(signer.root_public_key());
-        let token = TaskToken::new(RevocationId::new("internal-rev"), vec![Scope::new("tools/call")], Budget::limited(2), None);
+        let token = TaskToken::new(
+            RevocationId::new("internal-rev"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(2),
+            None,
+        );
         assert_eq!(verifier.issue(&token), Err(TokenError::MissingSigningKey));
-        assert_eq!(verifier.verify("not-a-token", &VerificationContext::new(10, &[])), Err(TokenError::MalformedToken));
+        assert_eq!(
+            verifier.verify("not-a-token", &VerificationContext::new(10, &[])),
+            Err(TokenError::MalformedToken)
+        );
         let encoded = signer.issue(&token).expect("issue token");
-        assert_eq!(verifier.verify(&encoded, &VerificationContext::new(10, &["internal-rev"])), Err(TokenError::Revoked));
+        assert_eq!(
+            verifier.verify(&encoded, &VerificationContext::new(10, &["internal-rev"])),
+            Err(TokenError::Revoked)
+        );
     }
 
     #[test]
