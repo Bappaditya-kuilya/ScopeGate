@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { isApiConfigured } from '../api/config'
 import { Icon } from '../icons'
 import type { IconProps } from '../icons'
 import { api } from '../api/mockApi'
@@ -66,13 +67,17 @@ export default function Timeline() {
     triggerRef.current = null
   }
 
+  const configured = isApiConfigured()
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
+
   return (
     <section className="screen" onKeyDown={e => { if (e.key === 'Escape' && selected) closeDetail() }}>
       <h1 className="h1">Timeline</h1>
       <p className="subtitle">Chronological decisions/reasons derived from admin audit/task data when available (ts/task_id/tool/decision/digests)</p>
       <div className="panel filters" role="search" aria-label="Timeline filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
         <label>Search <input className="glass-input" placeholder="action/reason/id/tool" value={query} onChange={e => setQuery(e.target.value)} /></label>
         <label>Decision <select value={decision} onChange={e => setDecision(e.target.value as DecisionFilter)}>
           <option value="all">all</option><option value="permit">permit</option><option value="require-approval">require-approval</option><option value="forbid">forbid</option><option value="warn">warn</option>

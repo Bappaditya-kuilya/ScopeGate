@@ -1,174 +1,69 @@
 # ScopeGate Python SDK (preview)
 
-Thin, synchronous HTTP client for the ScopeGate gateway preview APIs. It uses only the Python standard library (`urllib`) and has no runtime dependencies. **Not production-hardened; contracts and behavior may change.**
+Stdlib HTTP client (`urllib`, no runtime deps) for current ScopeGate gateway preview APIs. **Not production-hardened; contracts/behavior may change.**
 
-- Requires Python 3.9 or later.
-- Not published to PyPI; install it from a repository checkout.
-- Tests use a mocked transport. There are no live-gateway integration tests.
+## Coverage (aligned to current gateway surfaces)
 
-## Install
+- Ops: `GET /healthz`, `GET /readyz`, `GET /metrics`
+- Tasks: `GET/POST /v1/tasks`, `GET /v1/tasks/{id}`, `POST /v1/tasks/{id}/revoke`
+- Audit: `POST /v1/audit` (query), `GET /v1/audit/verify`
+- Approvals: `GET /v1/approvals`, `GET /v1/approvals/{id}`, `POST /v1/approvals`, `POST /v1/approvals/{id}/resolve` (with fallback behavior)
+- Policies: `GET/POST /v1/policies`
+- Stream: `GET /v1/stream` via `client.stream(...)` (SSE response handle)
+- MCP: `POST /mcp` via `client.mcp(method, params, req_id, upstream=None)` (HTTP wrapper `{payload_json:"<json-rpc>", ...}`) and `client.tools.call(name, arguments)` helper; responses are MCP wrapper envelopes (`ok/payload_json/fail_closed`) subject to gateway policy/fail-closed behavior.
 
-From the repository root:
-
-```bash
-python -m pip install ./sdk/python
-```
-
-## Agent and admin listeners
-
-By default the gateway serves two listeners, and neither serves the full API. Use one client per listener:
-
-| Listener | Default address | Routes | Authentication |
-|---|---|---|---|
-| Agent | `http://127.0.0.1:8080` | `/mcp`, `/healthz`, `/readyz` | Signed Biscuit token inside the JSON-RPC `params` (see [MCP](#mcp)); without one the caller is `anonymous` |
-| Admin | `http://127.0.0.1:8081` | `/v1/*`, `/metrics`, `/healthz`, `/readyz` | Admin bearer token on `/v1/*` and `/metrics`; health routes are public |
-
-`ScopeGateClient(token=...)` sends `Authorization: Bearer <token>` on every request, so it is meant for the **admin** token. Do not set it on an agent client: the gateway does not read MCP credentials from that header, and with the default `require_token_scope_for_action = true` it denies a `tools/call` that carries the header without a token in `params`.
-
-On the admin listener, a missing or wrong token returns `401`, and a gateway with no admin credential configured returns `503`. A route requested on the wrong listener returns `404`.
-
-## Coverage
-
-| Area | Methods | Gateway route | Listener |
-|---|---|---|---|
-| Health | `health()`, `ready()` | `GET /healthz`, `GET /readyz` | both |
-| Metrics | `metrics()` (returns text) | `GET /metrics` | admin |
-| Tasks | `create_task()`, `list_tasks()`, `get_task()`, `revoke_task()` | `/v1/tasks`, `/v1/tasks/{id}`, `/v1/tasks/{id}/revoke` | admin |
-| Audit | `audit.query()`, `audit.verify()` | `POST /v1/audit`, `GET /v1/audit/verify` | admin |
-| Approvals | `approvals.list()`, `.get()`, `.create()`, `.resolve()` | `/v1/approvals`, `/v1/approvals/{id}`, `/v1/approvals/{id}/resolve` | admin |
-| Policies | `list_policies()` (the active policy only), `upsert_policy()` | `GET/POST /v1/policies` | admin |
-| Events | `stream()` | `GET /v1/stream` (SSE) | admin |
-| MCP | `mcp()`, `tools.call()` | `POST /mcp` | agent |
-
-For other routes, `client.request(method, path, json_body=..., params=...)` sends a request to the configured origin.
+Responses are returned as parsed JSON/text as provided by the gateway (many endpoints use an `ApiResponse` envelope with `status/body/fail_closed/error`). Errors raise `ScopeGateHTTPError` (status/body/url) or `ScopeGateError`.
 
 ## Usage
 
-### Admin API
-
-Start a local gateway with [`docs/QUICKSTART.md`](../../docs/QUICKSTART.md), then set `SCOPEGATE_ADMIN_TOKEN` to the same admin token in the shell that runs this example. The task uses the `agent` / `tool.invoke` / `tool` rule from the local demo configuration; other configurations may deny it.
-
 ```python
-import os
-
 from scopegate_sdk import ScopeGateClient, ScopeGateHTTPError
 
-admin = ScopeGateClient(
-    base_url="http://127.0.0.1:8081",
-    token=os.environ["SCOPEGATE_ADMIN_TOKEN"],
-    timeout_s=10,
-)
+client = ScopeGateClient(base_url="http://localhost:8080", timeout_s=10)
 
-print(admin.ready())
+print(client.health())
+print(client.ready())
 
+# Tasks (payload shape follows gateway contract; may evolve)
+task = client.create_task({
+    "task_id": "task-demo-1",
+    "principal": "demo-user",
+    "action": "tool.call",
+    "resource": "mcp:gateway.health",
+    "persist": True,
+})
+print(client.list_tasks())
+print(client.get_task("task-demo-1"))
+
+# Audit
+print(client.audit.query({"task_id": "task-demo-1", "limit": 20}))
+print(client.audit.verify())
+
+# Approvals / policies (availability depends on store/runtime wiring)
+print(client.approvals.list())
+print(client.list_policies())
+
+# MCP (limited methods/tools in current preview, e.g. initialize/tools/list/gateway.health)
+print(client.mcp("initialize", {"clientInfo": {"name": "sdk", "version": "preview"}}, req_id=1))
 try:
-    # "token" is required here. It is a task token description, not a Biscuit.
-    # Task IDs are single-use: creating the same ID again returns 409.
-    print(admin.create_task({
-        "task_id": "task-demo-1",
-        "principal": "agent",
-        "action": "tool.invoke",
-        "resource": "tool",
-        "token": {"revocation_id": "rev-demo-1", "scopes": ["tool.invoke"]},
-    }))
+    print(client.tools.call("gateway.health"))
 except ScopeGateHTTPError as e:
-    print("task not created:", e.status, e.body)
+    print("MCP/tool call not accepted:", e.status, e.body)
 
-print(admin.list_tasks())
-print(admin.audit.query(task_id="task-demo-1", limit=20))
-print(admin.audit.verify())
-print(admin.approvals.list())
-
-try:
-    print(admin.list_policies())
-except ScopeGateHTTPError as e:
-    print("no active policy:", e.status)  # 404 on a fresh store
+# SSE stream (long-lived; caller should iterate and close)
+# resp = client.stream(timeout_s=None)
+# try:
+#     for line in resp:
+#         print(line.decode("utf-8", "replace").rstrip())
+# finally:
+#     resp.close()
 ```
 
-### MCP
+## Preview limitations
 
-```python
-import json
-
-from scopegate_sdk import ScopeGateClient, ScopeGateHTTPError
-
-agent = ScopeGateClient(base_url="http://127.0.0.1:8080", timeout_s=10)
-
-# The gateway returns {"ok", "payload_json", "fail_closed"};
-# the JSON-RPC response is a string in payload_json.
-envelope = agent.mcp("tools/list")
-print(json.loads(envelope["payload_json"])["result"]["tools"])
-
-try:
-    result = agent.tools.call("gateway.health")
-    print(json.loads(result.raw["payload_json"])["result"])
-except ScopeGateHTTPError as e:
-    print("denied or failed:", e.status, e.body)
-```
-
-Every `tools/call`, including `gateway.health`, needs an explicit policy grant, so a `403` is expected unless the gateway configuration permits it.
-
-To call a tool as an authenticated principal, issue a Biscuit token offline with `scopegatectl token issue` and pass it in `params` through `mcp()`. The gateway must be configured with the matching `biscuit_root_public_key`, and policy must permit the token's principal, which is `token:<revocation id>`:
-
-```python
-agent.mcp("tools/call", {"name": "my.tool", "arguments": {}, "token": biscuit_token})
-```
-
-### Event stream
-
-`stream()` returns the open `urllib` response. Iterate over its lines and close it yourself:
-
-```python
-with admin.stream(timeout_s=30) as events:
-    for line in events:
-        print(line.decode("utf-8", "replace").rstrip())
-```
-
-`timeout_s=None` uses the client's `timeout_s`; it does not disable the timeout. The gateway sends a keepalive every 15 seconds, so use a timeout longer than that.
-
-## Responses and errors
-
-- JSON responses are returned as parsed by the client, without unwrapping. Admin and health routes use a `status` / `body` / `fail_closed` / `error` envelope. `approvals.get()`, `approvals.resolve()` and `tools.call()` return dataclasses that keep the original response in `raw`.
-- HTTP error statuses, including policy denials, raise `ScopeGateHTTPError` with `status`, `body` and `url`. For example, `ready()` raises on `503`.
-- Connection failures, redirects and rejected URLs raise `ScopeGateError`, the base class of `ScopeGateHTTPError`.
-- Redirects are never followed, and absolute URLs outside the origin of `base_url` are rejected, so the bearer token is not sent to another origin.
-
-## Limitations
-
-- `tools.call()` does not parse `payload_json`: `ToolCallResult.output` stays `None` for gateway envelopes. Read `result.raw["payload_json"]` as shown above.
-- `tools.call()` sends only the tool name and arguments. Keyword arguments other than `id` are ignored; use `mcp()` to send `token`, `task_id`, `approval_id` or `args_hash`.
-- `approvals.resolve()` does not send `args_hash`, and the gateway does not record the `reason` passed to it. `approvals.create()` needs an `args_hash` in its payload.
-- `approvals.list()` takes no filters. `audit.query()` does not send `trace_id` or `cursor`.
-- There are no wrappers for `/v1/tasks/{id}/attenuate` or `/v1/audit/anchor`, and no token issuance or attenuation; use `scopegatectl` for tokens.
-- No async client, retries or backoff, or parsed event stream.
-- `verify_tls=False` disables certificate verification; use it only for local testing. The gateway has no native TLS, so terminate TLS at a reverse proxy.
-- The gateway is a pre-beta preview without security sign-off. See [`SECURITY.md`](../../SECURITY.md).
-
-## Development
-
-The `dev` extra installs `pytest`. The tests are offline: they need no gateway, credentials or network access.
-
-Linux and macOS, from the repository root:
-
-```bash
-cd sdk/python
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e ".[dev]"
-python -m pytest
-```
-
-Windows PowerShell, from the repository root:
-
-```powershell
-cd sdk\python
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest
-```
-
-CI runs the same tests with `unittest`, which needs no installation. From the repository root:
-
-```bash
-python3 -m unittest discover -s sdk/python/tests -v
-```
+- Gateway policy/audit/secret enforcement is preview-strength and not security-signed-off: Cedar policy, signed tokens, optional keyed audit, and stdio upstream dispatch are implemented, but native TLS, hardened release signing, and independent audit are not.
+- MCP tool execution/proxy support depends on the deployed gateway policy; denied/fail-closed responses are expected in many cases.
+- No token attenuation/auth flows in the SDK, structured stream consumer, integration tests, or publish workflow.
+- `request()` retries once, as the TypeScript SDK does: `GET`/`HEAD` only, on a network error, a timeout or
+  `502`/`503`/`504`. `POST` and other mutating calls are never replayed.
+- Verify against the running gateway build.

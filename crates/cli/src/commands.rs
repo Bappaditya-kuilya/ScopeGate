@@ -13,6 +13,7 @@ use serde_json::Value;
 use sha2::Digest;
 
 use crate::client::Client;
+use crate::model::VerifyReport;
 
 fn root_dir() -> std::path::PathBuf {
     std::env::var("HOME")
@@ -325,6 +326,16 @@ pub fn resolve(client: &Client, id: &str, decision: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Error for an audit reply whose chain did not verify, with the gateway's reason.
+fn unverified_chain_error(verification: Option<VerifyReport>) -> String {
+    let base = "audit chain verification failed (fail-closed)";
+    match verification.and_then(|v| v.message) {
+        Some(reason) if !reason.trim().is_empty() && reason != base => format!("{base}: {reason}"),
+        _ => base.to_string(),
+    }
+}
+
+/// Print recent events, then fail unless the gateway verified the audit chain.
 pub fn audit(client: &Client, limit: u32) -> Result<(), String> {
     let view = client.audit(limit)?;
     println!(
@@ -342,6 +353,9 @@ pub fn audit(client: &Client, limit: u32) -> Result<(), String> {
             e.decision,
             e.reason.unwrap_or_default()
         );
+    }
+    if !view.chain_verified {
+        return Err(unverified_chain_error(view.verification));
     }
     Ok(())
 }
@@ -507,6 +521,12 @@ pub fn demo(url: &str, token_env: &str) -> Result<(), String> {
                 audit.events.len(),
                 audit.chain_verified
             );
+            if !audit.chain_verified {
+                return Err(format!(
+                    "demo failed: {}",
+                    unverified_chain_error(audit.verification)
+                ));
+            }
         }
         Err(e) => {
             println!("  [4/4] /v1/audit -> {e} (admin token may be required)");
