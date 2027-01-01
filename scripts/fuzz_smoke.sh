@@ -39,6 +39,7 @@ run_bin fuzz_token
 run_bin fuzz_policy
 run_bin fuzz_yaml
 run_bin fuzz_config
+run_bin fuzz_resp
 
 if [[ "$FAIL" -ne 0 ]]; then
   echo "[fuzz_smoke] FAILURES DETECTED" >&2
