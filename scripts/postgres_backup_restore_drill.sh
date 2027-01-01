@@ -191,7 +191,7 @@ scalar_query() { # <db> <sql> — single-token result, whitespace stripped
 # ---- cleanup (scratch DBs always; container only if we started it) ----------
 cleanup() {
   if [[ -n "${DUMP_FILE:-}" ]]; then
-    rm -f -- "$DUMP_FILE"
+    rm -f -- "$DUMP_FILE" || log "warning: could not remove dump file $DUMP_FILE."
   fi
   if [[ -n "${EXEC_MODE:-}" ]]; then
     pg_dropdb "$RESTORE_DB" >/dev/null 2>&1 || true
@@ -203,13 +203,19 @@ cleanup() {
     docker stop "$CONTAINER" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT
+trap 'rc=$?; cleanup; exit "$rc"' EXIT
 
 # ---- 1. Ensure Postgres reachable --------------------------------------------
 start_drill_container() {
   local existing=""
   existing="$(docker ps -aq -f "name=^${CONTAINER}$" 2>/dev/null || true)"
   if [[ -n "$existing" ]]; then
+    existing_image="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)"
+    if [[ "$existing_image" != "$IMAGE" ]]; then
+      log "ERROR: existing container $CONTAINER uses image '$existing_image', not '$IMAGE'."
+      log "Remove it yourself (docker rm $CONTAINER) or set SCOPEGATE_PG_CONTAINER_NAME/SCOPEGATE_PG_IMAGE to match; refusing to run the drill against the wrong Postgres version."
+      exit 1
+    fi
     if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]]; then
       docker start "$CONTAINER" >/dev/null 2>&1 || true
       started_by_us=true
