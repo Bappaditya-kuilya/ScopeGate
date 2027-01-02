@@ -89,7 +89,7 @@ export const client = {
     return asArray<ApiApproval>((body as any)?.approvals ?? (body as any)?.items ?? body)
   },
   getApproval: async (id: string) => request<ApiApproval>(`/v1/approvals/${encodeURIComponent(id)}`),
-  resolveApproval: (id: string, action: 'approve' | 'deny' | 'create' | 'timeout', extra: Record<string, unknown> = {}) =>
+  resolveApproval: (id: string, action: 'approve' | 'deny' | 'timeout', extra: Record<string, unknown> = {}) =>
     request<ApiApproval>('/v1/approvals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, action, ...extra }) }),
   getAudit: async () => {
     const body = await request<AuditResponse | ApiAuditLog[]>('/v1/audit')

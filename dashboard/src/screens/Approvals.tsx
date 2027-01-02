@@ -1,19 +1,11 @@
 import { useEffect, useState } from 'react'
 import { isApiConfigured } from '../api/config'
 import { api } from '../api/mockApi'
-import type { Approval, ApprovalStatus } from '../types'
-
-const transitions: Record<ApprovalStatus, ApprovalStatus[]> = {
-  pending: ['approved', 'denied', 'escalated'],
-  approved: ['escalated'],
-  denied: ['pending'],
-  escalated: ['approved', 'denied'],
-  timeout: ['pending'],
-  expired: ['pending'],
-}
+import { availableDecisions } from '../approvals'
+import type { Approval, ApprovalDecision, ApprovalStatus } from '../types'
 
 function statusTone(status: ApprovalStatus) {
-  return status === 'approved' ? 'permit' : status === 'denied' ? 'error' : status === 'pending' ? 'surface-90' : status === 'escalated' ? 'warn' : 'info'
+  return status === 'approved' ? 'permit' : status === 'denied' ? 'error' : status === 'pending' ? 'surface-90' : 'info'
 }
 
 export default function Approvals() {
@@ -35,7 +27,7 @@ export default function Approvals() {
   }
   useEffect(() => { void load() }, [])
 
-  const act = async (id: string, status: ApprovalStatus) => {
+  const act = async (id: string, status: ApprovalDecision) => {
     setBusy(id)
     setMutationError(null)
     try {
@@ -83,11 +75,11 @@ export default function Approvals() {
                   <td><div className="mono">{it.api?.task_id ?? '—'}</div><div>{it.api?.tool ?? it.action}</div><div className="muted small">{it.details}</div></td>
                   <td className="mono muted">{it.api?.args_hash ?? '—'}</td>
                   <td><span className={`badge ${it.risk === 'high' ? 'error' : it.risk === 'medium' ? 'warn' : 'info'}`}>{it.risk}</span></td>
-                  <td><span className={`badge ${statusTone(it.status)}`}>{it.api?.status ?? it.status}</span></td>
+                  <td><span className={`badge ${statusTone(it.status)}`}>{it.status}</span></td>
                   <td className="muted small mono"><div>c: {it.api?.created_at ?? it.requestedAt}</div><div>r: {it.api?.resolved_at ?? '—'}</div><div>by: {it.api?.resolver ?? '—'}</div></td>
                   <td><div className="actions wrap" aria-label={`Actions for ${it.id}`}>
-                    {(transitions[it.status] || []).map(s => <button key={s} className={`btn ${s === 'approved' ? 'approve' : s === 'denied' ? 'deny' : ''}`} onClick={() => void act(it.id, s)} type="button" disabled={busy === it.id} aria-label={`${s} ${it.id}`}>{busy === it.id ? '…' : s}</button>)}
-                    {!transitions[it.status]?.length && <span className="muted small">no actions</span>}
+                    {availableDecisions(it.status).map(s => <button key={s} className={`btn ${s === 'approved' ? 'approve' : s === 'denied' ? 'deny' : ''}`} onClick={() => void act(it.id, s)} type="button" disabled={busy === it.id} aria-label={`${s} ${it.id}`}>{busy === it.id ? '…' : s}</button>)}
+                    {!availableDecisions(it.status).length && <span className="muted small">no actions</span>}
                   </div></td>
                   <td className="muted small">{(it.history || []).map((h, i) => <div key={h.at + h.status + i}>{h.at}: {h.status} — {h.note}</div>)}</td>
                 </tr>

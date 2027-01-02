@@ -1,7 +1,8 @@
+import { approvalActions, normalizeApprovalStatus } from '../approvals'
 import { client, ApiError } from './client'
 import { isApiConfigured } from './config'
 import { mock } from './mockData'
-import type { ApiAuditLog, ApiTask, Approval, ApprovalStatus, AuditEntry, AuditVerificationReport, Benchmark, Policy, TaskNode, TimelineEvent, Upstream } from '../types'
+import type { ApiAuditLog, ApiTask, Approval, ApprovalDecision, AuditEntry, AuditVerificationReport, Benchmark, Policy, TaskNode, TimelineEvent, Upstream } from '../types'
 
 export type Source = 'live' | 'mock'
 export type WithSource<T> = { data: T; source: Source; error?: string }
@@ -36,8 +37,10 @@ const toApproval = (a: any): Approval => ({
   action: a.tool || a.action || 'approval',
   risk: a.risk || 'medium',
   details: a.details || (a.args_hash ? `args_hash ${a.args_hash}` : a.message || ''),
-  status: (a.status as ApprovalStatus) || 'pending',
-  history: Array.isArray(a.history) && a.history.length ? a.history : [{ at: a.created_at || '', status: (a.status as ApprovalStatus) || 'pending', note: 'from gateway' }],
+  status: normalizeApprovalStatus(a.status),
+  history: Array.isArray(a.history) && a.history.length
+    ? a.history.map((entry: Approval['history'][number]) => ({ ...entry, status: normalizeApprovalStatus(entry.status) }))
+    : [{ at: a.created_at || '', status: normalizeApprovalStatus(a.status), note: 'from gateway' }],
   api: a,
 })
 
@@ -138,12 +141,11 @@ export const api = {
       return found
     })
   },
-  async decideApproval(id: string, status: ApprovalStatus, note: string): Promise<WithSource<Approval>> {
+  async decideApproval(id: string, status: ApprovalDecision, note: string): Promise<WithSource<Approval>> {
     if (!isApiConfigured()) return { data: await mock.decideApproval(id, status, note), source: 'mock', error: 'API base URL not configured' }
-    const action = status === 'approved' ? 'approve' : status === 'denied' ? 'deny' : status === 'timeout' ? 'timeout' : status
-    const a = await client.resolveApproval(id, action as any, { principal: 'dashboard' })
+    const a = await client.resolveApproval(id, approvalActions[status], { principal: 'dashboard' })
     const ap = toApproval(a)
-    ap.history = [...(ap.history || []), { at: (a as any)?.resolved_at || new Date().toISOString(), status: (ap.status as ApprovalStatus) || status, note }]
+    ap.history = [...ap.history, { at: a.resolved_at || new Date().toISOString(), status: ap.status, note }]
     return { data: ap, source: 'live' }
   },
   async getAudit(): Promise<WithSource<{ entries: AuditEntry[]; chainVerified?: boolean; verification?: AuditVerificationReport }>> {

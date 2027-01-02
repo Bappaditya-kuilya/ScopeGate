@@ -1,4 +1,4 @@
-import type { Approval, ApprovalStatus, AuditEntry, Benchmark, Policy, StreamEvent, TaskNode, TimelineEvent, Upstream } from '../types'
+import type { Approval, ApprovalDecision, AuditEntry, Benchmark, Policy, StreamEvent, TaskNode, TimelineEvent, Upstream } from '../types'
 
 const now = '2026-11-17T09:15:00Z'
 
@@ -78,8 +78,8 @@ export const mock = {
   getTimeline: () => delay([...timeline]),
   getTaskTree: () => delay(JSON.parse(JSON.stringify(taskTree)) as TaskNode[]),
   getApprovals: () => delay(approvals.map(a => ({ ...a, history: [...a.history], api: a.api ? { ...a.api } : undefined }))),
-  decideApproval: (id: string, status: ApprovalStatus, note: string) => {
-    approvals = approvals.map(a => a.id === id ? { ...a, status, history: [...a.history, { at: '09:15:00', status, note }], api: a.api ? { ...a.api, status, resolved_at: now, resolver: 'dashboard-user' } : a.api } : a)
+  decideApproval: (id: string, status: ApprovalDecision, note: string) => {
+    approvals = approvals.map(a => a.id === id && a.status === 'pending' ? { ...a, status, history: [...a.history, { at: '09:15:00', status, note }], api: a.api ? { ...a.api, status, resolved_at: now, resolver: 'dashboard-user' } : a.api } : a)
     return delay(approvals.find(a => a.id === id)!)
   },
   getAudit: () => delay(audit.map(e => ({ ...e, api: e.api ? { ...e.api } : undefined }))),
