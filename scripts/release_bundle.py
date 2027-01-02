@@ -40,10 +40,16 @@ def sha256_file(path: Path) -> str:
 
 
 def safe_name(name: object) -> str:
-    if not isinstance(name, str) or not name:
+    if not isinstance(name, str) or not name.strip() or "\x00" in name:
         raise BundleError(f"invalid file name: {name!r}")
     path = PurePosixPath(name)
-    if path.is_absolute() or ".." in path.parts or "\\" in name:
+    if (
+        path.is_absolute()
+        or not path.parts
+        or any(part in {"", ".", ".."} for part in name.split("/"))
+        or "\\" in name
+        or ":" in name
+    ):
         raise BundleError(f"unsafe file name: {name!r}")
     return name
 
