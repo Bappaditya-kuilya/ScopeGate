@@ -1,5 +1,4 @@
 """Behavior tests for the Python SDK client (mocked transport, no live gateway)."""
-
 import http.client
 import io
 import json
@@ -9,13 +8,14 @@ import sys
 import unittest
 import urllib.error
 import urllib.request
+from collections import UserDict
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from scopegate_sdk import ScopeGateClient, ScopeGateError, ScopeGateHTTPError  # noqa: E402
 import scopegate_sdk as sdkmod  # noqa: E402
+from scopegate_sdk import ScopeGateClient, ScopeGateError, ScopeGateHTTPError  # noqa: E402
 
 BASE = "http://localhost:8081"
 
@@ -404,6 +404,7 @@ class AuditQueryTests(ScriptedTestCase):
             ("keyword arguments", lambda c: c.audit.query(**filters)),
             ("dict", lambda c: c.audit.query(filters)),
             ("AuditQuery", lambda c: c.audit.query(sdkmod.AuditQuery(**filters))),
+            ("UserDict", lambda c: c.audit.query(UserDict(filters))),
         ]
         for name, call in cases:
             with self.subTest(name):
