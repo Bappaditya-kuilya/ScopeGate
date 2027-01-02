@@ -297,7 +297,7 @@ fn post_client_does_not_follow_redirects() {
                 Ok((mut stream, _)) => {
                     destination_hit_thread.store(true, Ordering::SeqCst);
                     let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\n{}",
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
                     );
                     break;
                 }
@@ -329,7 +329,7 @@ fn post_client_does_not_follow_redirects() {
                     let mut request = [0u8; 2048];
                     let _ = stream.read(&mut request);
                     let response = format!(
-                        "HTTP/1.1 302 Found\\r\\nLocation: {destination}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"
+                        "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     );
                     stream
                         .write_all(response.as_bytes())
