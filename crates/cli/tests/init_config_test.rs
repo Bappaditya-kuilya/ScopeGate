@@ -267,3 +267,56 @@ fn init_cli_generates_distinct_os_random_tokens_matching_config_hash() {
     let _ = fs::remove_dir_all(&dir1);
     let _ = fs::remove_dir_all(&dir2);
 }
+
+#[cfg(unix)]
+#[test]
+fn init_refuses_dangling_symlink_and_cleans_staged_key_when_config_staging_fails() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = unique_dir("unix-edge");
+    fs::create_dir_all(&dir).unwrap();
+
+    // Dangling symlink must be treated as an existing path without --force.
+    let dangling_cfg = dir.join("dangling.toml");
+    symlink(dir.join("nonexistent.toml"), &dangling_cfg).unwrap();
+    let key_path = dir.join("root.key");
+    let err =
+        scopegate_ctl::commands::init(dangling_cfg.to_str().unwrap(), key_path.to_str().unwrap())
+            .expect_err("dangling symlink must be refused without --force");
+    assert!(err.contains("--force"), "unexpected error: {err}");
+    assert!(
+        fs::symlink_metadata(&dangling_cfg).is_ok(),
+        "dangling symlink must remain untouched"
+    );
+    assert!(!key_path.exists(), "key must not be written");
+
+    // Read-only config parent directory exercises cleanup after key temp staging starts.
+    let ro_dir = dir.join("readonly");
+    fs::create_dir_all(&ro_dir).unwrap();
+    let mut perms = fs::metadata(&ro_dir).unwrap().permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(&ro_dir, perms).unwrap();
+
+    let ro_cfg = ro_dir.join("scopegate.toml");
+    let staged_key = dir.join("staged.key");
+    let res = scopegate_ctl::commands::init(ro_cfg.to_str().unwrap(), staged_key.to_str().unwrap());
+    assert!(res.is_err(), "init must fail when config dir is read-only");
+    assert!(
+        !staged_key.exists(),
+        "key must not exist after config staging failure"
+    );
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "staged temp files must be cleaned up, found: {leftovers:?}"
+    );
+
+    let mut restore = fs::metadata(&ro_dir).unwrap().permissions();
+    restore.set_mode(0o755);
+    let _ = fs::set_permissions(&ro_dir, restore);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -113,9 +113,28 @@ fn write_temp_file(path: &Path, contents: &[u8], secret_mode: bool) -> Result<()
     Ok(())
 }
 
+fn path_exists_or_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn place_new_file(tmp: &Path, target: &Path) -> Result<(), String> {
+    fs::hard_link(tmp, target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "refusing to overwrite existing file: {} (re-run with --force to replace)",
+                target.display()
+            )
+        } else {
+            format!("cannot place {}: {e}", target.display())
+        }
+    })?;
+    let _ = fs::remove_file(tmp);
+    Ok(())
+}
+
 fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
     #[cfg(windows)]
-    if target.exists() {
+    if path_exists_or_symlink(target) {
         fs::remove_file(target).map_err(|e| format!("cannot replace {}: {e}", target.display()))?;
     }
     fs::rename(tmp, target).map_err(|e| format!("cannot place {}: {e}", target.display()))
@@ -149,7 +168,7 @@ pub fn init_with_options(config: &str, key_path: &str, force: bool) -> Result<()
     if !force {
         let existing: Vec<String> = [config_path, key_path]
             .into_iter()
-            .filter(|p| p.exists())
+            .filter(|p| path_exists_or_symlink(p))
             .map(|p| p.display().to_string())
             .collect();
         if !existing.is_empty() {
@@ -199,15 +218,39 @@ pub fn init_with_options(config: &str, key_path: &str, force: bool) -> Result<()
         return Err(e);
     }
 
-    let key_existed = key_path.exists();
-    if let Err(e) = replace_file(&key_tmp, key_path) {
+    let prev_key_bytes = if force && key_path.is_file() {
+        fs::read(key_path).ok()
+    } else {
+        None
+    };
+
+    let place_key = if force {
+        replace_file(&key_tmp, key_path)
+    } else {
+        place_new_file(&key_tmp, key_path)
+    };
+    if let Err(e) = place_key {
         let _ = fs::remove_file(&key_tmp);
         let _ = fs::remove_file(&cfg_tmp);
         return Err(e);
     }
-    if let Err(e) = replace_file(&cfg_tmp, config_path) {
+
+    let place_cfg = if force {
+        replace_file(&cfg_tmp, config_path)
+    } else {
+        place_new_file(&cfg_tmp, config_path)
+    };
+    if let Err(e) = place_cfg {
         let _ = fs::remove_file(&cfg_tmp);
-        if !key_existed {
+        if let Some(prev) = prev_key_bytes {
+            if let Ok(rollback_tmp) = create_temp_path(key_path) {
+                if write_temp_file(&rollback_tmp, &prev, true).is_ok() {
+                    let _ = replace_file(&rollback_tmp, key_path);
+                } else {
+                    let _ = fs::remove_file(&rollback_tmp);
+                }
+            }
+        } else {
             let _ = fs::remove_file(key_path);
         }
         return Err(e);
