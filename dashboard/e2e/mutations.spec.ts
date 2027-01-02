@@ -240,3 +240,70 @@ test('read fallback on approvals 503 is visibly labeled as mock fallback', async
     await vite.stop()
   }
 })
+
+test('cancelling task revoke prompt sends no revoke request and leaves state unchanged', async ({ page }) => {
+  const vite = await startVite('/gateway')
+  try {
+    let revokeRequests = 0
+    await page.route('**/gateway/v1/stream', (route) =>
+      route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) }),
+    )
+    await page.route('**/gateway/v1/tasks', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          body: {
+            tasks: [
+              {
+                id: 'task-live-1',
+                parent_id: null,
+                title: 'Live task',
+                status: 'active',
+                token_id: 'tok-1',
+                scopes: ['read'],
+                budget: 100,
+                tokens: 10,
+                expires_at: '2027-12-01T10:00:00Z',
+                revoked: false,
+                revocation_reason: null,
+                children: [],
+              },
+            ],
+          },
+          fail_closed: false,
+        }),
+      }),
+    )
+    await page.route('**/gateway/v1/tasks/*/revoke', async (route) => {
+      if (route.request().method() === 'POST') revokeRequests += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', body: {}, fail_closed: false }),
+      })
+    })
+
+    await page.addInitScript(() => {
+      window.prompt = () => null
+    })
+
+    await page.goto(vite.url)
+    await page.getByRole('button', { name: 'Task Tree', exact: true }).click()
+    const main = page.getByRole('main')
+    await expect(main.getByText('task-live-1').first()).toBeVisible()
+
+    const details = main.getByLabel('Selected task fields')
+    await expect(details.getByRole('row', { name: /^revoked/ })).toContainText('false')
+
+    await main.getByRole('button', { name: 'Revoke task' }).click()
+    await page.waitForTimeout(200)
+
+    expect(revokeRequests).toBe(0)
+    await expect(details.getByRole('row', { name: /^revoked/ })).toContainText('false')
+    await expect(main.getByRole('button', { name: 'Revoke task' })).toBeEnabled()
+  } finally {
+    await vite.stop()
+  }
+})

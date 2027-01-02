@@ -674,7 +674,10 @@ pub async fn handle_v1_tasks(
         revocation_reason: None,
         taint_snapshot_id: None,
     };
-    if let Err(e) = store.upsert_task(task).await {
+    if let Err(e) = store.create_task_if_absent(task).await {
+        if matches!(e, StoreError::Conflict(_)) {
+            return map_store_err(e);
+        }
         if state.config.fail_closed {
             return ApiResponse::unavailable(format!("task persistence failed (fail-closed): {e}"));
         }
@@ -1388,8 +1391,100 @@ pub async fn handle_v1_approvals(
             resolved_at: None,
             resolver: None,
         };
+        let hasher = audit_hasher(&state.config);
+        let create_args_digest = digest_with(
+            hasher.as_ref(),
+            &format!("approval_id={};principal={}", req.id, areq.principal),
+        );
+        let create_audit = AuditEvent {
+            seq: 0,
+            ts: now.to_string(),
+            task_id: Some(expected_task_id.clone()),
+            tool: Some("approval.create".to_string()),
+            decision: "pending".to_string(),
+            reason: req.reason.clone(),
+            args_digest: Some(create_args_digest.clone()),
+            result_digest: Some(digest_with(
+                hasher.as_ref(),
+                &format!(
+                    "status=pending;task_id={};args_hash={}",
+                    expected_task_id, expected_args_hash
+                ),
+            )),
+            prev_hash: None,
+            hash: None,
+            signature: None,
+        };
+        // Under fail_closed, audit the creation before the approval row exists.
+        // If the audit append fails, nothing pending is persisted, so a later
+        // cleanup failure cannot leave an unaudited pending approval behind.
+        if state.config.fail_closed {
+            match store.get_approval(&req.id).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    match store
+                        .append_audit_event_unless_present(
+                            create_audit.clone(),
+                            "approval.create",
+                            &create_args_digest,
+                        )
+                        .await
+                    {
+                        Ok(Some(_)) => {
+                            state
+                                .metrics
+                                .audit_appends
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            state
+                                .metrics
+                                .audit_append_failures
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = state
+                                .approvals
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .resolve_with_meta(
+                                    &req.id,
+                                    ApprovalStatus::TimedOut,
+                                    now,
+                                    broker::ApprovalDecisionMeta {
+                                        resolver: Some("system:audit-failure".to_string()),
+                                        args_hash: None,
+                                        enforce_args_hash_binding: false,
+                                    },
+                                );
+                            return ApiResponse::unavailable(format!(
+                                "audit append failed (fail-closed): {e}"
+                            ));
+                        }
+                    }
+                }
+                Err(e) => return map_store_err(e),
+            }
+        }
         match store.create_approval(rec).await {
             Ok(created) => {
+                // Audit the creation itself so four-eyes approvals are traceable
+                // from the moment they are requested. fail_closed already wrote it.
+                if !state.config.fail_closed {
+                    match store.append_audit_event(create_audit).await {
+                        Ok(_) => {
+                            state
+                                .metrics
+                                .audit_appends
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            state
+                                .metrics
+                                .audit_append_failures
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                }
                 state.emit_event(crate::state::StreamEvent {
                     kind: "approval.pending".into(),
                     message: created.id.clone(),
@@ -1515,6 +1610,10 @@ pub async fn handle_v1_approvals(
                     },
                 );
             let hasher = audit_hasher(&state.config);
+            let resolve_args_digest = digest_with(
+                hasher.as_ref(),
+                &format!("approval_id={};principal={}", r.id, resolver),
+            );
             let audit = AuditEvent {
                 seq: 0,
                 ts: now.to_string(),
@@ -1522,10 +1621,7 @@ pub async fn handle_v1_approvals(
                 tool: Some("approval.resolve".to_string()),
                 decision: format!("{:?}", r.status).to_lowercase(),
                 reason: req.reason.clone(),
-                args_digest: Some(digest_with(
-                    hasher.as_ref(),
-                    &format!("approval_id={};principal={}", r.id, resolver),
-                )),
+                args_digest: Some(resolve_args_digest.clone()),
                 result_digest: Some(digest_with(
                     hasher.as_ref(),
                     &format!("status={:?};task_id={}", r.status, r.task_id),
@@ -1534,13 +1630,18 @@ pub async fn handle_v1_approvals(
                 hash: None,
                 signature: None,
             };
-            match store.append_audit_event(audit).await {
-                Ok(_) => {
+            match store
+                .append_audit_event_unless_present(audit, "approval.resolve", &resolve_args_digest)
+                .await
+            {
+                Ok(Some(_)) => {
                     state
                         .metrics
                         .audit_appends
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                // A concurrent same-decision retry already recorded this resolution.
+                Ok(None) => {}
                 Err(e) => {
                     state
                         .metrics
@@ -1567,10 +1668,93 @@ pub async fn handle_v1_approvals(
         }
         Err(StoreError::Conflict(msg)) if msg.contains("approval not pending") => {
             match store.get_approval(&req.id).await {
-                Ok(Some(existing)) => ApiResponse::conflict(format!(
-                    "approval {} already resolved as {:?}",
-                    existing.id, existing.status
-                )),
+                Ok(Some(existing)) => {
+                    // A previous resolve may have persisted the decision and then failed
+                    // to append its audit event (503). A retry with the same decision and
+                    // resolver completes that missing audit instead of reporting a conflict.
+                    let same_decision = existing.status == store_status;
+                    let same_resolver = existing
+                        .resolver
+                        .as_deref()
+                        .map(|r| r == resolver)
+                        .unwrap_or(false);
+                    if same_decision && same_resolver {
+                        let hasher = audit_hasher(&state.config);
+                        let expected_args = digest_with(
+                            hasher.as_ref(),
+                            &format!("approval_id={};principal={}", existing.id, resolver),
+                        );
+                        let audit = AuditEvent {
+                            seq: 0,
+                            ts: now.to_string(),
+                            task_id: Some(existing.task_id.clone()),
+                            tool: Some("approval.resolve".to_string()),
+                            decision: format!("{:?}", existing.status).to_lowercase(),
+                            reason: req.reason.clone(),
+                            args_digest: Some(expected_args.clone()),
+                            result_digest: Some(digest_with(
+                                hasher.as_ref(),
+                                &format!(
+                                    "status={:?};task_id={}",
+                                    existing.status, existing.task_id
+                                ),
+                            )),
+                            prev_hash: None,
+                            hash: None,
+                            signature: None,
+                        };
+                        // Check and append in one store operation so overlapping
+                        // retries, or a retry overlapping the original append,
+                        // cannot record the same resolution twice.
+                        match store
+                            .append_audit_event_unless_present(
+                                audit,
+                                "approval.resolve",
+                                &expected_args,
+                            )
+                            .await
+                        {
+                            Ok(None) => {
+                                return ApiResponse::conflict(format!(
+                                    "approval {} already resolved as {:?}",
+                                    existing.id, existing.status
+                                ));
+                            }
+                            Ok(Some(_)) => {
+                                state
+                                    .metrics
+                                    .audit_appends
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                state
+                                    .metrics
+                                    .audit_append_failures
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if state.config.fail_closed {
+                                    return ApiResponse::unavailable(format!(
+                                        "audit append failed (fail-closed): {e}"
+                                    ));
+                                }
+                            }
+                        }
+                        state.emit_event(crate::state::StreamEvent {
+                            kind: "approval.resolved".into(),
+                            message: format!("{}:{:?}", existing.id, existing.status),
+                            task_id: None,
+                        });
+                        return ApiResponse::ok(ApprovalView {
+                            id: existing.id,
+                            status: format!("{:?}", existing.status).to_lowercase(),
+                            task_id: Some(existing.task_id),
+                            source: Some("broker+store".into()),
+                        });
+                    }
+                    ApiResponse::conflict(format!(
+                        "approval {} already resolved as {:?}",
+                        existing.id, existing.status
+                    ))
+                }
                 Ok(None) => ApiResponse::conflict(msg),
                 Err(e) => map_store_err(e),
             }
@@ -3332,6 +3516,230 @@ mod tests {
             assert_eq!(resp.status, HttpStatus::BadRequest);
             assert!(resp.fail_closed);
             assert!(resp.error.unwrap_or_default().contains("scope not subset"));
+        });
+    }
+
+    struct BarrierTaskStore {
+        inner: Arc<InMemoryStore>,
+        barrier: Arc<tokio::sync::Barrier>,
+        revoke_before_insert: Option<store::TaskRecord>,
+    }
+
+    #[async_trait::async_trait]
+    impl store::Store for BarrierTaskStore {
+        fn backend(&self) -> store::BackendKind {
+            self.inner.backend()
+        }
+        async fn append_audit_event(
+            &self,
+            event: store::AuditEvent,
+        ) -> store::StoreResult<store::AuditEvent> {
+            self.inner.append_audit_event(event).await
+        }
+        async fn query_audit(
+            &self,
+            query: store::AuditQuery,
+        ) -> store::StoreResult<Vec<store::AuditEvent>> {
+            self.inner.query_audit(query).await
+        }
+        async fn verify_audit_chain(&self) -> store::StoreResult<store::AuditVerificationReport> {
+            self.inner.verify_audit_chain().await
+        }
+        async fn create_approval(
+            &self,
+            approval: store::ApprovalRecord,
+        ) -> store::StoreResult<store::ApprovalRecord> {
+            self.inner.create_approval(approval).await
+        }
+        async fn get_approval(
+            &self,
+            id: &str,
+        ) -> store::StoreResult<Option<store::ApprovalRecord>> {
+            self.inner.get_approval(id).await
+        }
+        async fn list_approvals(
+            &self,
+            query: store::ApprovalQuery,
+        ) -> store::StoreResult<Vec<store::ApprovalRecord>> {
+            self.inner.list_approvals(query).await
+        }
+        async fn resolve_approval(
+            &self,
+            id: &str,
+            status: store::ApprovalStatus,
+            resolver: Option<String>,
+            resolved_at: String,
+        ) -> store::StoreResult<store::ApprovalRecord> {
+            self.inner
+                .resolve_approval(id, status, resolver, resolved_at)
+                .await
+        }
+        async fn upsert_task(
+            &self,
+            task: store::TaskRecord,
+        ) -> store::StoreResult<store::TaskRecord> {
+            self.inner.upsert_task(task).await
+        }
+        async fn create_task_if_absent(
+            &self,
+            task: store::TaskRecord,
+        ) -> store::StoreResult<store::TaskRecord> {
+            if let Some(revoked) = &self.revoke_before_insert {
+                let _ = self.inner.create_task_if_absent(revoked.clone()).await;
+            }
+            self.inner.create_task_if_absent(task).await
+        }
+        async fn get_task(&self, id: &str) -> store::StoreResult<Option<store::TaskRecord>> {
+            let res = self.inner.get_task(id).await;
+            self.barrier.wait().await;
+            res
+        }
+        async fn list_tasks(
+            &self,
+            query: store::TaskQuery,
+        ) -> store::StoreResult<Vec<store::TaskRecord>> {
+            self.inner.list_tasks(query).await
+        }
+        async fn upsert_policy(
+            &self,
+            policy: store::PolicyRecord,
+        ) -> store::StoreResult<store::PolicyRecord> {
+            self.inner.upsert_policy(policy).await
+        }
+        async fn get_active_policy(&self) -> store::StoreResult<Option<store::PolicyRecord>> {
+            self.inner.get_active_policy().await
+        }
+        async fn record_revocation(
+            &self,
+            record: store::RevocationRecord,
+        ) -> store::StoreResult<store::RevocationRecord> {
+            self.inner.record_revocation(record).await
+        }
+        async fn list_revocations(
+            &self,
+            query: store::RevocationQuery,
+        ) -> store::StoreResult<Vec<store::RevocationRecord>> {
+            self.inner.list_revocations(query).await
+        }
+        async fn record_taint_snapshot(
+            &self,
+            snapshot: store::TaintSnapshotRecord,
+        ) -> store::StoreResult<store::TaintSnapshotRecord> {
+            self.inner.record_taint_snapshot(snapshot).await
+        }
+        async fn list_taint_snapshots(
+            &self,
+            query: store::TaintSnapshotQuery,
+        ) -> store::StoreResult<Vec<store::TaintSnapshotRecord>> {
+            self.inner.list_taint_snapshots(query).await
+        }
+        async fn get_tool_pin(
+            &self,
+            upstream_id: &str,
+            tool_name: &str,
+        ) -> store::StoreResult<Option<store::ToolPinRecord>> {
+            self.inner.get_tool_pin(upstream_id, tool_name).await
+        }
+        async fn upsert_tool_pin(
+            &self,
+            record: store::ToolPinRecord,
+        ) -> store::StoreResult<store::ToolPinRecord> {
+            self.inner.upsert_tool_pin(record).await
+        }
+        async fn save_rate_limit_snapshot_cas(
+            &self,
+            snapshot: &store::RateLimitSnapshotRecord,
+            expected_version: u32,
+        ) -> store::StoreResult<store::RateLimitSnapshotRecord> {
+            self.inner
+                .save_rate_limit_snapshot_cas(snapshot, expected_version)
+                .await
+        }
+        async fn load_rate_limit_snapshot(
+            &self,
+        ) -> store::StoreResult<Option<store::RateLimitSnapshotRecord>> {
+            self.inner.load_rate_limit_snapshot().await
+        }
+        async fn health_check(&self) -> store::StoreResult<()> {
+            self.inner.health_check().await
+        }
+    }
+
+    #[test]
+    fn concurrent_duplicate_task_create_allows_only_one_and_preserves_revoked_state() {
+        use store::Store;
+
+        rt().block_on(async {
+            // 1. Two concurrent creates forced past get_task simultaneously: exactly one Ok, one Conflict.
+            let inner = Arc::new(InMemoryStore::default());
+            let barrier_store = Arc::new(BarrierTaskStore {
+                inner: inner.clone(),
+                barrier: Arc::new(tokio::sync::Barrier::new(2)),
+                revoke_before_insert: None,
+            });
+            let mut st = AppState::fail_closed().with_store(barrier_store);
+            st.config = st.config.clone().with_rules(vec![Rule::exact(
+                "agent",
+                "tool.invoke",
+                "tool",
+                PolicyDecision::Permit,
+            )]);
+            let mut req1 = task_req();
+            req1.token.as_mut().unwrap().max_calls = Some(5);
+            let mut req2 = task_req();
+            req2.token.as_mut().unwrap().max_calls = Some(5);
+            let (r1, r2) = tokio::join!(handle_v1_tasks(&st, req1), handle_v1_tasks(&st, req2));
+            let statuses = [r1.status, r2.status];
+            assert_eq!(
+                statuses.iter().filter(|&&s| s == HttpStatus::Ok).count(),
+                1,
+                "expected exactly one Ok, got {statuses:?}"
+            );
+            assert_eq!(
+                statuses
+                    .iter()
+                    .filter(|&&s| s == HttpStatus::Conflict)
+                    .count(),
+                1,
+                "expected exactly one Conflict, got {statuses:?}"
+            );
+
+            // 2. Interleaved revoke between get_task and insert must not be resurrected.
+            let inner2 = Arc::new(InMemoryStore::default());
+            let revoked_row = store::TaskRecord {
+                id: "t1".into(),
+                token_id: "r1".into(),
+                scopes: r#"["tool.invoke"]"#.into(),
+                budget: 1,
+                expires_at: "1000000000".into(),
+                revoked: true,
+                revocation_reason: Some("revoked-mid-flight".into()),
+                ..Default::default()
+            };
+            let racing_store = Arc::new(BarrierTaskStore {
+                inner: inner2.clone(),
+                barrier: Arc::new(tokio::sync::Barrier::new(1)),
+                revoke_before_insert: Some(revoked_row),
+            });
+            let mut st2 = AppState::fail_closed().with_store(racing_store);
+            st2.config = st2.config.clone().with_rules(vec![Rule::exact(
+                "agent",
+                "tool.invoke",
+                "tool",
+                PolicyDecision::Permit,
+            )]);
+            let resp = handle_v1_tasks(&st2, task_req()).await;
+            assert_eq!(resp.status, HttpStatus::Conflict);
+            let stored = inner2.get_task("t1").await.unwrap().unwrap();
+            assert!(
+                stored.revoked,
+                "concurrent create must not resurrect a revoked task"
+            );
+            assert_eq!(
+                stored.revocation_reason.as_deref(),
+                Some("revoked-mid-flight")
+            );
+            assert_eq!(stored.scopes, r#"["tool.invoke"]"#);
         });
     }
 }
