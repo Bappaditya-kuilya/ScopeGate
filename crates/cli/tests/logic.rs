@@ -1,7 +1,9 @@
 //! Small, network-free tests for the client's pure logic.
 //! These are written before the implementation (RED).
 
-use scopegate_ctl::client::{encode, join_url, metrics_from_text, resolve_action_to_decision, Client};
+use scopegate_ctl::client::{
+    encode, join_url, metrics_from_text, resolve_action_to_decision, Client,
+};
 use scopegate_ctl::model::Envelope;
 
 #[test]
@@ -281,9 +283,11 @@ fn post_client_does_not_follow_redirects() {
     );
     let destination_hit = Arc::new(AtomicBool::new(false));
     let destination_hit_thread = Arc::clone(&destination_hit);
+    let request_finished = Arc::new(AtomicBool::new(false));
+    let request_finished_thread = Arc::clone(&request_finished);
     let destination_thread = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !request_finished_thread.load(Ordering::SeqCst) && Instant::now() < deadline {
             match destination_listener.accept() {
                 Ok((mut stream, _)) => {
                     destination_hit_thread.store(true, Ordering::SeqCst);
@@ -324,6 +328,7 @@ fn post_client_does_not_follow_redirects() {
         "/v1/approvals/example/resolve",
         &serde_json::json!({ "decision": "approve" }),
     );
+    request_finished.store(true, Ordering::SeqCst);
 
     redirect_thread.join().expect("redirect server thread");
     destination_thread.join().expect("destination server thread");
