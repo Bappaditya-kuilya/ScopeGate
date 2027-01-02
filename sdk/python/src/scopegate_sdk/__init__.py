@@ -519,11 +519,10 @@ class _HttpApprovals(ApprovalsAPI):
         return self._client.request("GET", self._client.endpoint("approvals"), params=params)
 
     def get(self, approval_id: str) -> ApprovalRequest:
-        clean_id = approval_id.strip() if isinstance(approval_id, str) else ""
-        if not clean_id:
+        if not isinstance(approval_id, str) or not approval_id.strip():
             raise ScopeGateError("approval_id must be non-empty")
         resp = self._client.request(
-            "GET", f"{self._client.endpoint('approvals')}/{urllib.parse.quote(clean_id, safe='')}"
+            "GET", f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id, safe='')}"
         )
         raw = resp if isinstance(resp, Mapping) else {"value": resp}
         body = raw.get("body") if isinstance(raw, Mapping) else None
@@ -541,17 +540,16 @@ class _HttpApprovals(ApprovalsAPI):
         return self._client.create_approval(payload)
 
     def resolve(self, approval_id: str, decision: str, reason: Optional[str] = None) -> ApprovalRequest:
-        clean_id = approval_id.strip() if isinstance(approval_id, str) else ""
-        if not clean_id:
+        if not isinstance(approval_id, str) or not approval_id.strip():
             raise ScopeGateError("approval_id must be non-empty")
-        payload: Dict[str, Any] = {"id": clean_id, "action": decision, "decision": decision}
+        payload: Dict[str, Any] = {"id": approval_id, "action": decision, "decision": decision}
         if reason:
             payload["reason"] = reason
         # Prefer path-based resolve endpoint; fall back to legacy/body-based POST /v1/approvals.
         try:
             resp = self._client.request(
                 "POST",
-                f"{self._client.endpoint('approvals')}/{urllib.parse.quote(clean_id, safe='')}/resolve",
+                f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id, safe='')}/resolve",
                 json_body={k: v for k, v in {"action": decision, "decision": decision, "reason": reason}.items() if v is not None},
             )
         except ScopeGateHTTPError as e:
