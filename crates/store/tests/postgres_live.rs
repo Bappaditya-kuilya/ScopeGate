@@ -761,3 +761,54 @@ async fn pg_live_audit_tamper_fails_verify() {
     let err = store.verify_audit_chain().await.unwrap_err();
     assert!(matches!(err, StoreError::Integrity(_)), "{err:?}");
 }
+
+#[ignore = "requires SCOPEGATE_PG_URL"]
+#[tokio::test]
+async fn pg_live_create_task_if_absent_rejects_duplicate_and_preserves_revoked() {
+    let (store, _url, _pg_guard) = match connected_store().await {
+        Some(s) => s,
+        None => {
+            eprintln!("SKIP pg_live_create_task_if_absent: {PG_URL_ENV} is not set");
+            return;
+        }
+    };
+
+    store
+        .create_task_if_absent(TaskRecord {
+            id: "t-atomic".into(),
+            token_id: "tok-atomic".into(),
+            scopes: r#"["tool.invoke"]"#.into(),
+            budget: 3,
+            expires_at: "z".into(),
+            revoked: true,
+            revocation_reason: Some("revoked-pg".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("postgres create_task_if_absent initial");
+
+    let conflict = store
+        .create_task_if_absent(TaskRecord {
+            id: "t-atomic".into(),
+            token_id: "tok-other".into(),
+            scopes: r#"["tool.admin"]"#.into(),
+            budget: 99,
+            expires_at: "later".into(),
+            revoked: false,
+            revocation_reason: None,
+            ..Default::default()
+        })
+        .await
+        .expect_err("duplicate create_task_if_absent must conflict");
+    assert!(matches!(conflict, StoreError::Conflict(_)));
+
+    let kept = store
+        .get_task("t-atomic")
+        .await
+        .expect("postgres get t-atomic")
+        .expect("t-atomic exists");
+    assert!(kept.revoked);
+    assert_eq!(kept.revocation_reason.as_deref(), Some("revoked-pg"));
+    assert_eq!(kept.scopes, r#"["tool.invoke"]"#);
+    assert_eq!(kept.token_id, "tok-atomic");
+}
