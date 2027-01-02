@@ -3490,7 +3490,8 @@ mod biscuit_tests {
             BiscuitTokenEngine::verify_with_any_root_key(
                 &encoded_a,
                 &ctx,
-                [signer_b.root_public_key()]),
+                [signer_b.root_public_key()]
+        ),
             Err(TokenError::InvalidSignature)
         ));
         assert_eq!(
@@ -3515,7 +3516,8 @@ mod biscuit_tests {
                 &encoded_a,
                 &empty,
                 10,
-                [signer_b.root_public_key()]),
+                [signer_b.root_public_key()]
+        ),
             Err(TokenError::InvalidSignature)
         );
     }
