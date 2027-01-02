@@ -47,12 +47,15 @@ enum Command {
     },
     /// Show the active policy
     Policies,
-    /// Initialize config: generate root key, write scopegate.toml, create admin token
+    /// Initialize config: generate root key, write scopegate.toml, create admin token (refuses to overwrite existing files unless --force is set)
     Init {
         #[arg(long, default_value = "scopegate.toml")]
         config: String,
         #[arg(long, default_value = ".scopegate/root.key")]
         key: String,
+        /// Overwrite existing config and root key files (rotates root key and admin token)
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
     /// Doctor: validate config and fail nonzero on unsafe settings
     Doctor {
@@ -161,7 +164,7 @@ fn run() -> Result<(), String> {
             AuditAction::Verify => commands::audit_verify(&client),
         },
         Command::Policies => commands::policy(&client),
-        Command::Init { config, key } => commands::init(&config, &key),
+        Command::Init { config, key, force } => commands::init_with_options(&config, &key, force),
         Command::Doctor { config } => commands::doctor(&config),
         Command::Demo { url, token_env } => commands::demo(&url, &token_env),
         Command::Token { action } => match action {

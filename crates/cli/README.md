@@ -28,7 +28,7 @@ Start a local gateway first, for example `./scripts/run_sqlite_demo.sh`.
 | `audit list [--limit N]` | show recent audit events; exits 1 if the audit chain is not verified |
 | `audit verify` | verify the store-backed hash chain |
 | `policies` | show the active policy |
-| `init [--config PATH] [--key PATH]` | generate a root key, write `scopegate.toml`, and print a one-time admin token |
+| `init [--config PATH] [--key PATH] [--force]` | generate a root key, write `scopegate.toml`, and print a one-time OS-random admin token; refuses to overwrite existing files unless `--force` is passed |
 | `token issue --agent NAME --scope SCOPE --ttl-secs N [--max-calls N] [--key PATH]` | issue a signed Biscuit task token (offline) |
 | `token attenuate --parent TOKEN --scope SCOPE --ttl-secs N [--max-calls N] [--key PATH]` | narrow an existing token's scope, budget, and expiry (offline) |
 | `token inspect --token TOKEN [--key PATH]` | decode and verify a token's claims offline |
