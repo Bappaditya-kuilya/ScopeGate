@@ -105,8 +105,9 @@ pub struct GatewaySection {
     /// gateway default. Applied to both agent and admin routers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_secs: Option<u64>,
-    /// Maximum request body size in bytes. Defaults to 1 MiB; requests with a
-    /// `content-length` above this are rejected with 413 before the body is read.
+    /// Maximum request body size in bytes. Defaults to 1 MiB; larger bodies are
+    /// rejected with 413: before reading when `content-length` exceeds this,
+    /// otherwise (e.g. chunked) as soon as the bytes read exceed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<usize>,
     /// Maximum concurrent in-flight requests across both listeners. Defaults to
