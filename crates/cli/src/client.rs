@@ -190,7 +190,7 @@ impl Client {
 
 /// Keep the raw Prometheus body; only reject non-success HTTP statuses.
 pub fn metrics_from_text(status: u16, body: String) -> Result<Metrics, String> {
-    if status >= 400 {
+    if !(200..300).contains(&status) {
         return Err(format!("metrics unavailable (HTTP {status})"));
     }
     Ok(Metrics {
