@@ -175,7 +175,12 @@ class ReleaseBundleTests(unittest.TestCase):
             self.assertIn("missing", result.stderr)
 
     def test_safe_name_rejects_dot_whitespace_and_drive_prefixes(self) -> None:
-        import release_bundle
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("release_bundle", SCRIPT)
+        assert spec and spec.loader
+        release_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release_bundle)
 
         for bad in ("", "   ", ".", "./foo", "C:foo", "foo\x00bar", "../x", "/abs"):
             with self.assertRaises(release_bundle.BundleError, msg=bad):
