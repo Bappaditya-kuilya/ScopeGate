@@ -56,7 +56,12 @@ export default function TaskTree() {
 
   const revokeSelected = async () => {
     if (!selected) return
-    const reason = typeof prompt === 'function' ? (prompt('Revocation reason (optional)', 'manual revoke') ?? undefined) : undefined
+    let reason: string | undefined
+    if (typeof prompt === 'function') {
+      const input = prompt('Revocation reason (optional)', 'manual revoke')
+      if (input === null) return
+      reason = input || undefined
+    }
     setBusy(`revoke:${selected.id}`)
     setMutationError(null)
     try {
