@@ -833,6 +833,13 @@ class ToolCallTests(unittest.TestCase):
         self.assertEqual(fake.requests[0].full_url, f"{BASE}/v1/approvals/a%2Fb")
         self.assertEqual(fake.requests[1].full_url, f"{BASE}/v1/approvals/a%2Fb/resolve")
 
+    def test_endpoint_rejects_none_and_blank_params(self):
+        client = ScopeGateClient(base_url=BASE)
+        for bad in (None, "", "   "):
+            with self.assertRaisesRegex(ScopeGateError, "Endpoint parameter 'id' must be non-empty"):
+                client.endpoint("task", id=bad)
+        self.assertEqual(client.endpoint("task", id=" a/b "), "/v1/tasks/%20a%2Fb%20")
+
 
 if __name__ == "__main__":
     unittest.main()

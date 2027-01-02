@@ -223,7 +223,11 @@ class ScopeGateClient:
         path = ENDPOINTS.get(name)
         if not path:
             raise ScopeGateError(f"Unknown endpoint: {name}")
-        quoted = {k: urllib.parse.quote(str(v), safe="") for k, v in params.items()}
+        quoted: Dict[str, str] = {}
+        for k, v in params.items():
+            if v is None or (isinstance(v, str) and not v.strip()):
+                raise ScopeGateError(f"Endpoint parameter '{k}' must be non-empty")
+            quoted[k] = urllib.parse.quote(str(v), safe="")
         try:
             return path.format(**quoted)
         except KeyError as e:
