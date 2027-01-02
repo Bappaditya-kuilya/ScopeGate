@@ -791,6 +791,28 @@ class ToolCallTests(unittest.TestCase):
                 client.tools.call("echo", {}, timeout_hint=5)
         self.assertEqual(fake.requests, [])
 
+    def test_approvals_encode_slash_and_reject_empty_id(self):
+        client = ScopeGateClient(base_url=BASE)
+        fake_err = FakeOpener(response=FakeResponse({}))
+        patcher_err, _ = patched_opener(fake_err)
+        with patcher_err:
+            for call in (
+                lambda: client.approvals.get("   "),
+                lambda: client.approvals.resolve("", "approve"),
+                lambda: client.approvals.resolve("   ", "approve"),
+            ):
+                with self.assertRaisesRegex(ScopeGateError, "approval_id must be non-empty"):
+                    call()
+        self.assertEqual(fake_err.requests, [])
+
+        fake = FakeOpener(response=FakeResponse({"body": {"id": "a/b", "status": "pending"}}))
+        patcher, _ = patched_opener(fake)
+        with patcher:
+            client.approvals.get("a/b")
+            client.approvals.resolve("a/b", "approve")
+        self.assertEqual(fake.requests[0].full_url, f"{BASE}/v1/approvals/a%2Fb")
+        self.assertEqual(fake.requests[1].full_url, f"{BASE}/v1/approvals/a%2Fb/resolve")
+
 
 if __name__ == "__main__":
     unittest.main()
