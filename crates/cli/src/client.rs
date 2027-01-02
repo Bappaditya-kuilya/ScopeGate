@@ -52,6 +52,8 @@ impl Client {
         let config = ureq::Agent::config_builder()
             // Read 4xx/5xx bodies so we can surface the gateway's fail-closed error.
             .http_status_as_error(false)
+            // Never replay admin mutations to a redirect destination.
+            .max_redirects(0)
             // Short timeout: the TUI makes seven sequential calls per refresh.
             .timeout_global(Some(Duration::from_secs(2)))
             .build();
