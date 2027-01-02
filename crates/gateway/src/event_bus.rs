@@ -19,6 +19,8 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 
 pub const CHANNEL: &str = "scopegate.events";
 const BACKOFF: Duration = Duration::from_secs(1);
+const MAX_RESP_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RESP_BULK_BYTES: usize = 32 * 1024;
 
 #[derive(Debug)]
 pub struct RedisEventBus {
@@ -129,7 +131,9 @@ impl RedisEventBus {
                     "redis closed subscription connection",
                 ));
             }
-            parser.feed(&buf[..n]);
+            parser
+                .feed(&buf[..n])
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             while let Some(frame) = parser
                 .next_frame()
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
@@ -262,8 +266,22 @@ pub struct RespParser {
 }
 
 impl RespParser {
-    pub fn feed(&mut self, bytes: &[u8]) {
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let new_len = self
+            .buf
+            .len()
+            .checked_add(bytes.len())
+            .ok_or_else(|| "RESP buffer length overflow".to_string())?;
+
+        if new_len > MAX_RESP_BUFFER_BYTES {
+            return Err(format!(
+                "RESP buffer exceeds {} byte limit",
+                MAX_RESP_BUFFER_BYTES
+            ));
+        }
+
         self.buf.extend_from_slice(bytes);
+        Ok(())
     }
 
     pub fn next_frame(&mut self) -> Result<Option<Vec<Option<Vec<u8>>>>, String> {
@@ -325,46 +343,73 @@ fn try_parse_element(buf: &[u8], pos: usize) -> RespParseResult<RespElement> {
     if pos >= buf.len() {
         return Ok(None);
     }
+
     match buf[pos] {
         b'$' => {
             let Some(line_end) = find_crlf(buf, pos + 1) else {
                 return Ok(None);
             };
+
             let len_str = std::str::from_utf8(&buf[pos + 1..line_end])
                 .map_err(|_| "RESP bulk length is not UTF-8".to_string())?;
+
             let len: i64 = len_str
                 .trim()
                 .parse()
                 .map_err(|_| format!("invalid RESP bulk length: {len_str:?}"))?;
+
             if len == -1 {
                 return Ok(Some((None, line_end + 2 - pos)));
             }
+
             if len < -1 {
                 return Err(format!("invalid RESP bulk length: {len}"));
             }
+
             let len = len as usize;
+
+            if len > MAX_RESP_BULK_BYTES {
+                return Err(format!(
+                    "RESP bulk length {len} exceeds {} byte limit",
+                    MAX_RESP_BULK_BYTES
+                ));
+            }
+
             let data_start = line_end + 2;
-            if buf.len() < data_start + len + 2 {
+
+            let frame_end = data_start
+                .checked_add(len)
+                .and_then(|end| end.checked_add(2))
+                .ok_or_else(|| "RESP bulk frame length overflow".to_string())?;
+
+            if buf.len() < frame_end {
                 return Ok(None);
             }
+
+            if &buf[frame_end - 2..frame_end] != b"\r\n" {
+                return Err("RESP bulk string missing trailing CRLF".to_string());
+            }
+
             Ok(Some((
                 Some(buf[data_start..data_start + len].to_vec()),
-                data_start + len + 2 - pos,
+                frame_end - pos,
             )))
         }
+
         b'+' | b'-' | b':' => {
             let Some(line_end) = find_crlf(buf, pos + 1) else {
                 return Ok(None);
             };
+
             Ok(Some((
                 Some(buf[pos + 1..line_end].to_vec()),
                 line_end + 2 - pos,
             )))
         }
+
         other => Err(format!("unsupported RESP element prefix byte {other:#04x}")),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,7 +485,7 @@ mod tests {
     #[test]
     fn parser_message_frame() {
         let mut p = RespParser::default();
-        p.feed(MESSAGE_FRAME);
+        p.feed(MESSAGE_FRAME).expect("feed succeeds");
         let frame = p.next_frame().expect("frame parses").expect("complete");
         assert_eq!(
             frame,
@@ -458,7 +503,7 @@ mod tests {
         let mut p = RespParser::default();
         let mut frame = None;
         for (i, byte) in MESSAGE_FRAME.iter().enumerate() {
-            p.feed(&[*byte]);
+            p.feed(&[*byte]).expect("feed succeeds");
             frame = p.next_frame().expect("no parse error mid-frame");
             if i + 1 < MESSAGE_FRAME.len() {
                 assert!(frame.is_none(), "completed early at byte {i}");
@@ -473,7 +518,8 @@ mod tests {
     #[test]
     fn parser_subscribe_confirmation_with_integer() {
         let mut p = RespParser::default();
-        p.feed(b"*3\r\n$9\r\nsubscribe\r\n$16\r\nscopegate.events\r\n:1\r\n");
+        p.feed(b"*3\r\n$9\r\nsubscribe\r\n$16\r\nscopegate.events\r\n:1\r\n")
+            .expect("feed succeeds");
         let frame = p.next_frame().unwrap().expect("complete");
         assert_eq!(frame[0], Some(b"subscribe".to_vec()));
         assert_eq!(frame[2], Some(b"1".to_vec()));
@@ -482,14 +528,22 @@ mod tests {
     #[test]
     fn parser_two_frames_in_one_feed_and_simple_string() {
         let mut p = RespParser::default();
-        p.feed(b"+PONG\r\n");
-        // Bare simple strings are not frames (top level must be an array).
+
+        p.feed(b"+PONG\r\n").expect("feed succeeds");
+
+        // Bare simple strings are not frames.
         assert!(p.next_frame().is_err());
+
         let mut p = RespParser::default();
-        p.feed(MESSAGE_FRAME);
-        p.feed(b"*3\r\n$7\r\nmessage\r\n$16\r\nscopegate.events\r\n$3\r\nbye\r\n");
+
+        p.feed(MESSAGE_FRAME).expect("feed succeeds");
+
+        p.feed(b"*3\r\n$7\r\nmessage\r\n$16\r\nscopegate.events\r\n$3\r\nbye\r\n")
+            .expect("feed succeeds");
+
         let first = p.next_frame().unwrap().expect("first");
         let second = p.next_frame().unwrap().expect("second");
+
         assert_eq!(first[2], Some(b"hello".to_vec()));
         assert_eq!(second[2], Some(b"bye".to_vec()));
     }
@@ -497,13 +551,58 @@ mod tests {
     #[test]
     fn parser_incomplete_is_none_malformed_is_err() {
         let mut p = RespParser::default();
-        p.feed(b"*3\r\n$7\r\nmess");
+
+        p.feed(b"*3\r\n$7\r\nmess").expect("feed succeeds");
+
         assert!(p.next_frame().unwrap().is_none());
+
         let mut p = RespParser::default();
-        p.feed(b"*2\r\n$abc\r\nxx\r\n");
+
+        p.feed(b"*2\r\n$abc\r\nxx\r\n").expect("feed succeeds");
+
+        assert!(p.next_frame().is_err());
+    }
+    #[test]
+    fn parser_rejects_oversized_buffer() {
+        let mut p = RespParser::default();
+        let data = vec![b'x'; MAX_RESP_BUFFER_BYTES + 1];
+
+        assert!(p.feed(&data).is_err());
+        assert!(p.buf.len() <= MAX_RESP_BUFFER_BYTES);
+    }
+
+    #[test]
+    fn parser_rejects_oversized_bulk_length() {
+        let mut p = RespParser::default();
+
+        p.feed(b"*1\r\n$32769\r\n").expect("feed succeeds");
+
         assert!(p.next_frame().is_err());
     }
 
+    #[test]
+    fn parser_rejects_invalid_negative_bulk_length() {
+        let mut p = RespParser::default();
+
+        p.feed(b"*1\r\n$-2\r\n").expect("feed succeeds");
+
+        assert!(p.next_frame().is_err());
+    }
+
+    #[test]
+    fn parser_accepts_bulk_at_limit() {
+        let mut p = RespParser::default();
+
+        let mut data = format!("*1\r\n${}\r\n", MAX_RESP_BULK_BYTES).into_bytes();
+        data.extend(vec![b'a'; MAX_RESP_BULK_BYTES]);
+        data.extend_from_slice(b"\r\n");
+
+        p.feed(&data).expect("feed succeeds");
+
+        let frame = p.next_frame().expect("parse succeeds").expect("complete");
+
+        assert_eq!(frame[0].as_ref().map(Vec::len), Some(MAX_RESP_BULK_BYTES));
+    }
     /// Env-gated live test: two buses on one Redis; A publishes, B (and only
     /// B) receives. Skips green when `SCOPEGATE_REDIS_URL` is unset.
     #[tokio::test]
