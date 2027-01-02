@@ -321,15 +321,32 @@ fn post_client_does_not_follow_redirects() {
                     stream
                         .set_read_timeout(Some(Duration::from_secs(1)))
                         .expect("set request read timeout");
+
                     let mut request = [0u8; 2048];
-                    let _ = stream.read(&mut request);
+                    let request_len = stream
+                        .read(&mut request)
+                        .expect("read admin POST request");
+
+                    let request_line = String::from_utf8_lossy(&request[..request_len])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+
+                    assert!(
+                        request_line.starts_with("POST "),
+                        "expected an admin POST, received {request_line:?}"
+                    );
+
                     let response = format!(
                         "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     );
+
                     stream
                         .write_all(response.as_bytes())
                         .expect("send redirect response");
-                    break;
+
+                    return true;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
@@ -337,6 +354,7 @@ fn post_client_does_not_follow_redirects() {
                 Err(_) => break,
             }
         }
+        false
     });
 
     // Run the real CLI in a child process and remove inherited proxy settings,
@@ -359,7 +377,11 @@ fn post_client_does_not_follow_redirects() {
         .output()
         .expect("run scopegatectl");
 
-    redirect_thread.join().expect("redirect server thread");
+    let redirect_response_sent = redirect_thread.join().expect("redirect server thread");
+    assert!(
+        redirect_response_sent,
+        "redirect server did not receive the admin POST and send the 302 response"
+    );
     destination_thread.join().expect("destination server thread");
 
     assert!(
