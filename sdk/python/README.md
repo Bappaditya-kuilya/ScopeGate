@@ -7,6 +7,7 @@ Stdlib HTTP client (`urllib`, no runtime deps) for current ScopeGate gateway pre
 - Ops: `GET /healthz`, `GET /readyz`, `GET /metrics`
 - Tasks: `GET/POST /v1/tasks`, `GET /v1/tasks/{id}`, `POST /v1/tasks/{id}/revoke`
 - Audit: `POST /v1/audit` (query), `GET /v1/audit/verify`
+  - `audit.query()` takes `task_id`, `decision`, `limit`, `offset` and `verify`, as keyword arguments, a dict or an `AuditQuery`; any other filter, such as `trace_id` or `cursor`, raises `ScopeGateError` before a request is sent.
 - Approvals: `GET /v1/approvals`, `GET /v1/approvals/{id}`, `POST /v1/approvals`, `POST /v1/approvals/{id}/resolve` (with fallback behavior)
 - Policies: `GET/POST /v1/policies`
 - Stream: `GET /v1/stream` via `client.stream(...)` (SSE response handle)
