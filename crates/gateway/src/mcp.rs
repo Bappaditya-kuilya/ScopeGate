@@ -1579,9 +1579,16 @@ pub async fn handle_mcp_request_async_with_context(
     if let Some(tok) = &provided_token {
         let token_key = tok.revocation_id.0.clone();
         let units = budget_hint.as_ref().map(|b| b.used.min(1)).unwrap_or(0);
-        if let Err(reason) =
-            apply_rate_tracker(state, &token_key, &action, &method, now, units, tok.budget.max_calls)
-                .await
+        if let Err(reason) = apply_rate_tracker(
+            state,
+            &token_key,
+            &action,
+            &method,
+            now,
+            units,
+            tok.budget.max_calls,
+        )
+        .await
         {
             let audit_reason = if reason.contains("token budget exhausted") {
                 "token_budget_exhausted".to_string()
@@ -5438,7 +5445,11 @@ permit(principal, action, resource);
             .as_secs();
         let token = TaskToken::new(
             RevocationId::new("exempt-budget-token"),
-            vec![Scope::new("tools/call")],
+            vec![
+                Scope::new("initialize"),
+                Scope::new("tools/list"),
+                Scope::new("tools/call"),
+            ],
             Budget::limited(1),
             Some(Expiry(now + 3600)),
         );

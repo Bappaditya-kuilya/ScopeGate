@@ -760,18 +760,17 @@ mod tests {
         tracker.consume("t", "a", 0, 0);
         let denied = tracker.reserve_token_max_calls("t", "b", 1, 0, 1);
         assert_eq!(denied.decision, PolicyDecision::RequireApproval);
-        assert!(
-            denied
-                .reasons
-                .iter()
-                .any(|r| r.contains("token budget exhausted"))
-        );
+        assert!(denied
+            .reasons
+            .iter()
+            .any(|r| r.contains("token budget exhausted")));
         assert_eq!(tracker.token_total_calls("t"), 1);
         let ok = tracker.reserve_token_max_calls("u", "a", 1, 0, 2);
         assert!(ok.is_allowed());
         assert_eq!(tracker.token_total_calls("u"), 1);
     }
 
+    #[test]
     fn enforce_api_allows_then_blocks_without_extra_consumption() {
         let mut tracker = InMemoryRateLimitTracker::new(Limits {
             per_token_call_limit: Some(1),
