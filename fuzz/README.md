@@ -29,9 +29,9 @@ In CI, the `fence` job in `.github/workflows/scaffold-checks.yml` runs `bash scr
 
 ## Running the coverage-guided campaign
 
-The five targets also support `cargo-fuzz` through the optional `campaign` feature. This mode requires nightly Rust and a C++ compiler; the stable smoke build does not enable `libfuzzer-sys`.
+The six targets also support `cargo-fuzz` through the optional `campaign` feature. This mode requires nightly Rust and a C++ compiler; the stable smoke build does not enable `libfuzzer-sys`.
 
-The **Fuzz campaign** workflow (`.github/workflows/fuzz-campaign.yml`) runs nightly at 04:23 UTC. It builds with nightly Rust, installs `cargo-fuzz` 0.13.2, and runs each target for six minutes (30 minutes total), with a 60-minute job limit. Corpus directories are cached per ref and seeded from `fuzz/seed_corpus/` plus the bundled YAML and TOML examples. Corpus and crash artifacts are uploaded after every run. A nonzero fuzzer exit or a crash artifact fails the job.
+The **Fuzz campaign** workflow (`.github/workflows/fuzz-campaign.yml`) runs nightly at 04:23 UTC. It builds with nightly Rust, installs `cargo-fuzz` 0.13.2, and runs each of the six targets for six minutes (36 minutes total), with a 60-minute job limit. Corpus directories are cached per ref and seeded from `fuzz/seed_corpus/` plus the bundled YAML and TOML examples. Corpus and crash artifacts are uploaded after every run. A nonzero fuzzer exit or a crash artifact fails the job.
 
 To run the same bounded campaign locally, select nightly and install the pinned runner:
 
@@ -49,7 +49,7 @@ The runner accepts target names as arguments. `FUZZ_DURATION_SECONDS` defaults t
 
 ### Manual dispatch and crash-seed replay
 
-Use **Actions → Fuzz campaign → Run workflow** to dispatch manually. Choose `all` for a normal campaign or one target for a focused run. `duration_minutes` accepts 1–6 so the five-target campaign remains within the job bound.
+Use **Actions → Fuzz campaign → Run workflow** to dispatch manually. Choose `all` for a normal campaign or one target for a focused run. `duration_minutes` accepts 1–6 so the six-target campaign remains within the job bound.
 
 For the negative acceptance test, select exactly one target and provide a non-empty known crashing input as base64 in `crash_seed_base64`. The workflow replays only that input, intentionally exits nonzero, and uploads the supplied input as `injected-seed` together with any libFuzzer crash artifact. A seed that does not crash also fails with a clear error and preserves the input for diagnosis. Do not commit or publicly post sensitive crash inputs; triage potential vulnerabilities privately as described in [`SECURITY.md`](../SECURITY.md).
 

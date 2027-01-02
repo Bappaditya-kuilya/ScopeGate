@@ -8,7 +8,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "fuzz_campaign.sh"
-TARGETS = ("fuzz_jsonrpc", "fuzz_token", "fuzz_policy", "fuzz_yaml", "fuzz_config")
+TARGETS = (
+    "fuzz_jsonrpc",
+    "fuzz_token",
+    "fuzz_policy",
+    "fuzz_yaml",
+    "fuzz_config",
+    "fuzz_resp",
+)
 
 
 FAKE_CARGO = r"""#!/usr/bin/env python3
@@ -17,7 +24,14 @@ import pathlib
 import sys
 
 args = sys.argv[1:]
-targets = {"fuzz_jsonrpc", "fuzz_token", "fuzz_policy", "fuzz_yaml", "fuzz_config"}
+targets = {
+    "fuzz_jsonrpc",
+    "fuzz_token",
+    "fuzz_policy",
+    "fuzz_yaml",
+    "fuzz_config",
+    "fuzz_resp",
+}
 if len(args) < 2 or args[0] != "fuzz":
     raise SystemExit(2)
 if args[1] == "build":

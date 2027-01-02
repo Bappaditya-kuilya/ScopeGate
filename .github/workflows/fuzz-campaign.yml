@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Target to run, or all five targets
+        description: Target to run, or all six targets
         required: true
         type: choice
         default: all
@@ -17,6 +17,7 @@ on:
           - fuzz_policy
           - fuzz_yaml
           - fuzz_config
+          - fuzz_resp
       duration_minutes:
         description: Minutes per target (1-6; all targets fit the job bound)
         required: true

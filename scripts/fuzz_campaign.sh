@@ -24,7 +24,7 @@ DURATION_SECONDS="${FUZZ_DURATION_SECONDS:-360}"
 CARGO_BIN="${CARGO_BIN:-cargo}"
 MAX_LEN="${FUZZ_MAX_LEN:-4096}"
 
-ALL_TARGETS=(fuzz_jsonrpc fuzz_token fuzz_policy fuzz_yaml fuzz_config)
+ALL_TARGETS=(fuzz_jsonrpc fuzz_token fuzz_policy fuzz_yaml fuzz_config fuzz_resp)
 TARGETS=("${ALL_TARGETS[@]}")
 if [[ "$#" -gt 0 ]]; then
   TARGETS=("$@")

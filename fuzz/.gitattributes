@@ -1,0 +1,2 @@
+# RESP seed corpora contain intentional CRLF bytes.
+*.resp binary
