@@ -13,19 +13,19 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hosted demo, live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
 
 Pick one primary lane per PR (split unrelated work into separate PRs):
 
-| Lane | Scope | First checks |
-|---|---|---|
-| Gateway runtime | `crates/gateway`, `crates/core`, `crates/broker`, `crates/store`, `crates/mcp-pool`, `crates/mcp-front` | Rust gate + relevant integration tests |
-| Clients & UI | `crates/cli`, `sdk/python`, `sdk/ts`, `dashboard/` | Rust gate for CLI; `npm ci && npm run build` for dashboard; SDK behavior against a local gateway |
-| Bench, fuzz & CI | `bench/`, `fuzz/`, `scripts/`, `.github/workflows/` | Attack bench, managed matrix, fuzz smoke, load smoke as applicable |
-| Docs & security policy | `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/`, `docker/` comments | `cargo test -p scopegate-ctl --test docs_hygiene --test security_policy --test release_metadata` plus a claims check against tests |
+| Lane                   | Scope                                                                                                   | First checks                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Gateway runtime        | `crates/gateway`, `crates/core`, `crates/broker`, `crates/store`, `crates/mcp-pool`, `crates/mcp-front` | Rust gate + relevant integration tests                                                                                             |
+| Clients & UI           | `crates/cli`, `sdk/python`, `sdk/ts`, `dashboard/`                                                      | Rust gate for CLI; `npm ci && npm run build` for dashboard; SDK behavior against a local gateway                                   |
+| Bench, fuzz & CI       | `bench/`, `fuzz/`, `scripts/`, `.github/workflows/`                                                     | Attack bench, managed matrix, fuzz smoke, load smoke as applicable                                                                 |
+| Docs & security policy | `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/`, `docker/` comments                              | `cargo test -p scopegate-ctl --test docs_hygiene --test security_policy --test release_metadata` plus a claims check against tests |
 
 Cross-lane changes are fine when necessary (for example a config change that requires a docs update), but call out every affected lane in the PR. CODEOWNERS lists the default reviewer.
 
@@ -64,13 +64,17 @@ If nothing answers at that host:port and Docker is available, the script starts 
 ```bash
 python3 -m pip install -r bench/requirements.txt
 python3 -m unittest discover -s scripts/tests -v   # release bundle assembler/verifier tests
-python3 -m pytest bench -q                 # unconfigured baseline: 38 passed, 9 xfailed
+python3 -m pytest bench -q                 # unconfigured baseline: 39 passed, 9 xfailed
 ./bench/ci_artifacts.sh matrix            # managed live-gateway matrix, fresh ports/data
 bash scripts/fuzz_smoke.sh                # builds and runs 5 parser fuzz smoke targets
 bash scripts/run_load_test.sh             # 30 s loopback load smoke baseline; target_met=false
 ```
 
-Expected latest clean managed matrix (2026-12-23): baseline `47 passed, 0 xfailed`; dryrun `45 passed, 2 xfailed` (dryrun audit-only policy denials cannot be hard-denied, explicitly xfailed); enforce `47 passed, 0 xfailed`. These are local loopback evidence, not independent security review or production capacity proof. See [`bench/README.md`](bench/README.md), [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md), and [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md). When testing admin bearer behavior, configure `SCOPEGATE_ADMIN_TOKEN`; managed bench scripts set it for live admin probes.
+Expected latest clean managed matrix (2026-12-23): baseline `47 passed, 0 xfailed`; dryrun `45 passed, 2 xfailed` (dryrun audit-only policy denials cannot be hard-denied, explicitly xfailed); enforce `47 passed, 0 xfailed`. These are the recorded local loopback results, not independent security review or production capacity proof.
+
+With the current 48-test collection, the expected next managed matrix totals are baseline/enforce `48 passed, 0 xfailed` and dryrun `46 passed, 2 xfailed`. These are expected counts, not yet verified by a regenerated matrix run.
+
+See [`bench/README.md`](bench/README.md), [`bench/METHODOLOGY.md`](bench/METHODOLOGY.md), and [`bench/LOAD_TEST.md`](bench/LOAD_TEST.md). When testing admin bearer behavior, configure `SCOPEGATE_ADMIN_TOKEN`; managed bench scripts set it for live admin probes.
 
 ### Dashboard
 
@@ -201,6 +205,7 @@ Examples: `fix/42-tool-list-filter`, `docs/57-readme-stale-claim`, `feat/88-sdk-
 ### Commit conventions
 
 Use conventional commit messages (e.g. `feat(gateway): ...`, `fix(core): ...`, `docs(readme): ...`).
+
 - Keep commits small and focused.
 - Do not add AI/tool co-author trailers.
 - Do not mention outside inspiration sources in files, commits, or PR descriptions.
@@ -218,6 +223,7 @@ Use conventional commit messages (e.g. `feat(gateway): ...`, `fix(core): ...`, `
 ### Security-sensitive change restrictions
 
 Changes involving authentication, authorization, Biscuit tokens, Cedar policy, credentials, approvals, audit, or MCP dispatch:
+
 - Must be discussed in the issue before implementation.
 - Must be coordinated through a private GitHub security advisory per `SECURITY.md`.
 - Require explicit human maintainer or mentor review before merge.
@@ -257,6 +263,7 @@ New contributors can start here:
 - [Good first issues (WOCS Level 1)](https://github.com/Bappaditya-kuilya/ScopeGate/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Awocs+label%3A%22level+1%22) - Beginner-friendly, small changes
 
 Starter areas:
+
 - **Docs / Quickstart:** Fix setup docs, add troubleshooting section
 - **CLI:** Add small worked examples for token commands
 - **Store:** Document migrations steps

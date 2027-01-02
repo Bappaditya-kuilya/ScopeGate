@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isApiConfigured } from '../api/config'
 import { api } from '../api/mockApi'
 import type { TaskNode } from '../types'
 
@@ -24,8 +25,10 @@ export default function TaskTree() {
   const [selected, setSelected] = useState<TaskNode | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [mutationError, setMutationError] = useState<string | null>(null)
   const [source, setSource] = useState<'live' | 'mock'>('mock')
   const [busy, setBusy] = useState<string | null>(null)
+  const configured = isApiConfigured()
 
   const load = async () => {
     setLoading(true)
@@ -55,15 +58,23 @@ export default function TaskTree() {
     if (!selected) return
     const reason = typeof prompt === 'function' ? (prompt('Revocation reason (optional)', 'manual revoke') ?? undefined) : undefined
     setBusy(`revoke:${selected.id}`)
-    const res = await api.revokeTask(selected.id, reason ? { reason } : {})
-    if (res.error) setError(res.error)
-    setBusy(null)
-    await load()
-    if (res.data?.id) {
-      const sel = res.data
-      setSelected(sel)
+    setMutationError(null)
+    try {
+      const res = await api.revokeTask(selected.id, reason ? { reason } : {})
+      if (res.error) setError(res.error)
+      await load()
+      if (res.data?.id) {
+        setSelected(res.data)
+      }
+    } catch (e) {
+      setMutationError(e instanceof Error ? e.message : 'failed to revoke task')
+    } finally {
+      setBusy(null)
     }
   }
+
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
 
   return (
     <section className="screen">
@@ -71,9 +82,19 @@ export default function TaskTree() {
       <p className="body-md muted">Hierarchical tasks from /v1/tasks when available. Supports GET /v1/tasks/:id and POST /v1/tasks/:id/revoke when gateway provides them.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
-        {error && <span className="muted"><span className="badge warn">gateway error</span> {error}</span>}
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
+        {error && !(configured && source === 'mock') && <span className="muted"><span className="badge warn">gateway error</span> {error}</span>}
       </div>
+      {mutationError && (
+        <div className="panel" role="alert">
+          <span className="badge denied">error</span> <span className="muted">Task revocation failed: {mutationError}</span>
+        </div>
+      )}
+      {configured && source === 'mock' && (
+        <div className="panel" role="status">
+          <span className="badge warn">mock fallback</span> <span className="muted">Live API unavailable; showing mock fallback tasks{error ? ` (${error})` : ''}.</span>
+        </div>
+      )}
       <div className="split">
         <div className="panel" aria-label="Task hierarchy">
           {loading ? <p className="muted">Loading tasks…</p> : tree.length === 0 ? <p className="muted">No tasks.</p> : <ul className="tree">{tree.map(n => <Node key={n.id} node={n} selected={selected?.id} onSelect={setSelected} />)}</ul>}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isApiConfigured } from '../api/config'
 import { api } from '../api/mockApi'
 import type { Approval, ApprovalStatus } from '../types'
 
@@ -20,7 +21,9 @@ export default function Approvals() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [mutationError, setMutationError] = useState<string | null>(null)
   const [source, setSource] = useState<'live' | 'mock'>('mock')
+  const configured = isApiConfigured()
 
   const load = async (keepError?: string | null) => {
     setLoading(true)
@@ -34,22 +37,40 @@ export default function Approvals() {
 
   const act = async (id: string, status: ApprovalStatus) => {
     setBusy(id)
-    const res = await api.decideApproval(id, status, `resolve -> ${status} via dashboard`)
-    await load(res.error || null)
-    setBusy(null)
+    setMutationError(null)
+    try {
+      const res = await api.decideApproval(id, status, `resolve -> ${status} via dashboard`)
+      await load(res.error || null)
+    } catch (e) {
+      setMutationError(e instanceof Error ? e.message : 'failed to resolve approval')
+    } finally {
+      setBusy(null)
+    }
   }
 
   const pending = items.filter(i => i.status === 'pending').length
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
   return (
     <section className="screen">
       <h1 className="headline-lg">Approvals</h1>
-      <p className="body-md">Queue with list/get/create/resolve flows when available. Dashboard resolve uses POST /v1/approvals (id/action) for compatibility with current gateway behavior; UI degrades gracefully on unavailable/fail-closed responses.</p>
+      <p className="body-md">Queue with list/get/create/resolve flows when available. Dashboard resolve uses POST /v1/approvals (id/action) for compatibility with current gateway behavior; when a live API is configured, resolve failures surface as errors without mutating local mock state.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className="badge info">{source}</span>
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
         <span className="badge warn" aria-label={`${pending} pending approvals`}>{pending} pending</span>
-        {error && <span className="muted"><span className="badge denied">error</span> {error}</span>}
+        {error && !mutationError && source === 'live' && <span className="muted"><span className="badge denied">error</span> {error}</span>}
       </div>
+      {mutationError && (
+        <div className="panel" role="alert">
+          <span className="badge denied">error</span> <span className="muted">Approval update failed: {mutationError}</span>
+        </div>
+      )}
+      {configured && source === 'mock' && (
+        <div className="panel" role="status">
+          <span className="badge warn">mock fallback</span> <span className="muted">Live API unavailable; showing mock fallback approvals{error ? ` (${error})` : ''}.</span>
+        </div>
+      )}
       <div className="panel">
         {loading ? <p className="muted">Loading approvals…</p> : items.length === 0 ? <p className="muted">No approvals.</p> : (
           <table aria-label="Approvals queue">

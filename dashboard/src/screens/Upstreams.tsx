@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isApiConfigured } from '../api/config'
 import { api } from '../api/mockApi'
 import type { Upstream } from '../types'
 
@@ -18,13 +19,17 @@ export default function Upstreams() {
   }
   useEffect(() => { void load() }, [])
 
+  const configured = isApiConfigured()
+  const sourceLabel = source === 'live' ? 'live' : configured ? 'mock fallback' : 'mock'
+  const sourceTone = source === 'live' ? 'healthy' : configured ? 'warn' : 'info'
+
   return (
     <section className="screen">
       <h1 className="h1">Upstreams</h1>
       <p className="subtitle">Forward-compatible upstream view (id/name/transport/target/secret_ref/enabled). Current gateway does not expose a <code>/v1/upstreams</code> endpoint; this screen uses mock/fallback data unless a future build adds that route.</p>
       <div className="panel filters">
         <button className="btn" type="button" onClick={() => void load()} disabled={loading}>Refresh</button>
-        <span className={`badge ${source === 'live' ? 'healthy' : 'info'}`}>{source}</span>
+        <span className={`badge ${sourceTone}`}>{sourceLabel}</span>
         {error && <span className="muted"><span className="badge warn">gateway</span> {error}</span>}
       </div>
       <div className="panel">
