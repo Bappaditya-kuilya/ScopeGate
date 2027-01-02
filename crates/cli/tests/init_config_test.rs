@@ -317,7 +317,11 @@ fn init_cleans_staged_files_when_config_placement_fails() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    assert_eq!(remaining, [subdir.clone()], "no staged files may remain");
+    assert_eq!(
+        remaining.as_slice(),
+        std::slice::from_ref(&subdir),
+        "no staged files may remain"
+    );
     assert!(fs::read_dir(&subdir).unwrap().next().is_none());
 
     let _ = fs::remove_dir_all(&dir);
