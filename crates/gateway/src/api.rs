@@ -1711,6 +1711,11 @@ pub async fn handle_v1_approvals(
                                         }
                                     }
                                 }
+                                state.emit_event(crate::state::StreamEvent {
+                                    kind: "approval.resolved".into(),
+                                    message: format!("{}:{:?}", existing.id, existing.status),
+                                    task_id: None,
+                                });
                                 return ApiResponse::ok(ApprovalView {
                                     id: existing.id,
                                     status: format!("{:?}", existing.status).to_lowercase(),
