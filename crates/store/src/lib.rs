@@ -418,6 +418,30 @@ pub trait Store: Send + Sync {
     }
 
     async fn query_audit(&self, query: AuditQuery) -> StoreResult<Vec<AuditEvent>>;
+
+    /// Append event only when no stored event already has the same tool and
+    /// args_digest. Returns Ok(None) when a matching event is already present.
+    ///
+    /// The check and the append happen under the same lock/transaction that
+    /// serializes audit-tail allocation, so concurrent callers cannot both observe
+    /// absence and both append. The default implementation is check-then-append;
+    /// backends with concurrent writers override it.
+    async fn append_audit_event_unless_present(
+        &self,
+        event: AuditEvent,
+        tool: &str,
+        args_digest: &str,
+    ) -> StoreResult<Option<AuditEvent>> {
+        let existing = self.query_audit(AuditQuery::default()).await?;
+        let present = existing.iter().any(|e| {
+            e.tool.as_deref() == Some(tool) && e.args_digest.as_deref() == Some(args_digest)
+        });
+        if present {
+            return Ok(None);
+        }
+        self.append_audit_event(event).await.map(Some)
+    }
+
     /// Verify audit hash-chain integrity.
     ///
     /// Fail-closed contract: if `fail_closed_on_audit_error` is enabled and the
@@ -761,6 +785,29 @@ impl Store for InMemoryStore {
         st.next_seq = seq.saturating_add(1);
         st.audit.push(event.clone());
         Ok(event)
+    }
+
+    /// Check and append under one mutex acquisition.
+    async fn append_audit_event_unless_present(
+        &self,
+        event: AuditEvent,
+        tool: &str,
+        args_digest: &str,
+    ) -> StoreResult<Option<AuditEvent>> {
+        let mut st = self.lock()?;
+        let present = st.audit.iter().any(|e| {
+            e.tool.as_deref() == Some(tool) && e.args_digest.as_deref() == Some(args_digest)
+        });
+        if present {
+            return Ok(None);
+        }
+        let prev_hash = st.audit.last().and_then(|e| e.hash.clone());
+        let seq = st.next_seq;
+        let event =
+            AuditAppendPlan::for_tail(event, prev_hash.clone()).materialize(seq, prev_hash)?;
+        st.next_seq = seq.saturating_add(1);
+        st.audit.push(event.clone());
+        Ok(Some(event))
     }
 
     /// Batch override: single mutex, consecutive seqs, all-or-nothing in memory.
