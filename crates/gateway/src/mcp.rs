@@ -989,17 +989,29 @@ async fn apply_rate_tracker(
     state: &AppState,
     token_key: &str,
     action: &str,
+    method: &str,
     now: u64,
     units: u64,
+    token_max_calls: Option<u32>,
 ) -> Result<(), String> {
+    if is_exempt_method(method) {
+        return Ok(());
+    }
     state.configure_rate_limit_state();
+    if token_max_calls.is_some() {
+        state.ensure_token_budget_tracker();
+    }
     let (decision, mutated) = {
         let mut rt = state.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         let Some(tracker) = rt.as_mut() else {
             return Ok(());
         };
         let before = tracker.mutation_count();
-        let decision = tracker.consume(token_key, action, now, units);
+        let decision = if let Some(max_calls) = token_max_calls {
+            tracker.reserve_token_max_calls(token_key, action, now, units, max_calls)
+        } else {
+            tracker.enforce(token_key, action, now, units)
+        };
         let mutated = tracker.mutation_count() != before;
         (decision, mutated)
     };
@@ -1566,61 +1578,28 @@ pub async fn handle_mcp_request_async_with_context(
     }
     if let Some(tok) = &provided_token {
         let token_key = tok.revocation_id.0.clone();
-        // Ensure rate tracker is initialized before budget check.
-        state.configure_rate_limit_state();
-        // Enforce per-token max_calls budget (sg_budget) at dispatch.
-        // Token budget is a hard cap: once reached, the token is exhausted.
-        if let Some(max_calls) = tok.budget.max_calls {
-            state.ensure_token_budget_tracker();
-            let already = {
-                let guard = state.rate_tracker.lock();
-                match guard {
-                    Ok(rt) => rt
-                        .as_ref()
-                        .map(|t| t.token_total_calls(&token_key))
-                        .unwrap_or(0),
-                    Err(_) => 0,
-                }
-            };
-            if already >= max_calls {
-                emit(
-                    state,
-                    "mcp.denied",
-                    "Token budget exhausted (fail-closed)",
-                    task_id.clone(),
-                );
-                if append_mcp_audit(
-                    state,
-                    task_id.clone(),
-                    &method,
-                    "deny",
-                    Some("token_budget_exhausted".into()),
-                    Some(digest(&parsed.to_string())),
-                    None,
-                )
-                .await
-                .is_err()
-                    && state.config.fail_closed
-                {
-                    return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
-                }
-                return jsonrpc_error(id, -32003, "Token budget exhausted (fail-closed)");
-            }
-        }
         let units = budget_hint.as_ref().map(|b| b.used.min(1)).unwrap_or(0);
-        if let Err(reason) = apply_rate_tracker(state, &token_key, &action, now, units).await {
-            emit(
-                state,
-                "mcp.denied",
-                "Rate/budget tracker denied (fail-closed)",
-                task_id.clone(),
-            );
+        if let Err(reason) =
+            apply_rate_tracker(state, &token_key, &action, &method, now, units, tok.budget.max_calls)
+                .await
+        {
+            let audit_reason = if reason.contains("token budget exhausted") {
+                "token_budget_exhausted".to_string()
+            } else {
+                reason.clone()
+            };
+            let deny_message = if audit_reason == "token_budget_exhausted" {
+                "Token budget exhausted (fail-closed)"
+            } else {
+                "Rate/budget tracker denied (fail-closed)"
+            };
+            emit(state, "mcp.denied", deny_message, task_id.clone());
             if append_mcp_audit(
                 state,
                 task_id.clone(),
                 &method,
                 "deny",
-                Some(reason),
+                Some(audit_reason),
                 Some(digest(&parsed.to_string())),
                 None,
             )
@@ -1630,7 +1609,7 @@ pub async fn handle_mcp_request_async_with_context(
             {
                 return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
             }
-            return jsonrpc_error(id, -32003, "Rate/budget tracker denied (fail-closed)");
+            return jsonrpc_error(id, -32003, deny_message);
         }
     }
 
@@ -5441,6 +5420,131 @@ permit(principal, action, resource);
         // Everything else (tool calls) is deny-all unless explicitly granted.
         assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "demo.echo").await);
         assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
+    }
+
+    #[tokio::test]
+    async fn token_max_calls_skips_exempt_methods_then_enforces_tools_call() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = false;
+
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("exempt-budget-token"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(1),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+
+        let with_token = |id: i64, method: &str, params: Value| McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":method,"params":params
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let init = with_token(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion":"2024-11-05",
+                "capabilities":{},
+                "clientInfo":{"name":"test","version":"0"},
+                "token":encoded
+            }),
+        );
+        assert!(
+            handle_mcp_request_async(&state, init).await.ok,
+            "initialize with token must not burn max_calls"
+        );
+
+        let list = with_token(2, "tools/list", json!({"token": encoded}));
+        assert!(
+            handle_mcp_request_async(&state, list).await.ok,
+            "tools/list with token must not burn max_calls"
+        );
+
+        let call = |id: i64| {
+            with_token(
+                id,
+                "tools/call",
+                json!({"name":"gateway.health","token":encoded}),
+            )
+        };
+        assert!(
+            handle_mcp_request_async(&state, call(3)).await.ok,
+            "first tools/call must succeed"
+        );
+        let denied = handle_mcp_request_async(&state, call(4)).await;
+        assert!(!denied.ok, "second tools/call must be budget-denied");
+        let v: Value = serde_json::from_str(&denied.payload_json).unwrap();
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("budget exhausted"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn token_max_calls_enforces_cap_under_concurrent_tools_call() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = false;
+
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("concurrent-budget-token"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(5),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+        let state = std::sync::Arc::new(state);
+
+        let mut set = tokio::task::JoinSet::new();
+        for id in 0..32i64 {
+            let state = state.clone();
+            let encoded = encoded.clone();
+            set.spawn(async move {
+                let req = McpRequest {
+                    method: String::new(),
+                    payload_json: json!({
+                        "jsonrpc":"2.0","id":id,"method":"tools/call",
+                        "params":{"name":"gateway.health","token":encoded}
+                    })
+                    .to_string(),
+                    upstream: None,
+                };
+                handle_mcp_request_async(&state, req).await.ok
+            });
+        }
+        let mut successes = 0u32;
+        while let Some(joined) = set.join_next().await {
+            if joined.expect("join task") {
+                successes += 1;
+            }
+        }
+        assert_eq!(
+            successes, 5,
+            "exactly max_calls=5 concurrent dispatches may succeed"
+        );
     }
 
     #[tokio::test]

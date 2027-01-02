@@ -471,6 +471,37 @@ impl InMemoryRateLimitTracker {
         }
     }
 
+    /// Atomically enforce a signed-token `max_calls` cap against `total_calls`.
+    /// Caller must hold any outer lock for the duration when concurrent requests
+    /// share this tracker; other configured limits are applied via `enforce` only
+    /// when the token cap has remaining capacity, and denied attempts do not consume.
+    pub fn reserve_token_max_calls(
+        &mut self,
+        token_id: impl Into<String>,
+        tool: impl Into<String>,
+        now: u64,
+        budget_units: u64,
+        max_calls: u32,
+    ) -> LimitDecision {
+        let token_id = token_id.into();
+        let tool = tool.into();
+        let already = self.token_total_calls(&token_id);
+        if already >= max_calls {
+            return LimitDecision {
+                decision: PolicyDecision::RequireApproval,
+                reasons: vec!["token budget exhausted".into()],
+                rate_limit: None,
+                budget: None,
+                call_count: Some(CallCountHint {
+                    count: already,
+                    limit: Some(max_calls),
+                    exceeded: true,
+                }),
+            };
+        }
+        self.enforce(token_id, tool, now, budget_units)
+    }
+
     /// Check limits/budget for an isolated per-task bucket `(token, task)`.
     /// This enables per-token/tool/task enforcement as feasible without changing
     /// existing token-scoped behavior.
@@ -724,6 +755,23 @@ mod tests {
     }
 
     #[test]
+    fn reserve_token_max_calls_denies_at_cap_without_consuming() {
+        let mut tracker = InMemoryRateLimitTracker::default();
+        tracker.consume("t", "a", 0, 0);
+        let denied = tracker.reserve_token_max_calls("t", "b", 1, 0, 1);
+        assert_eq!(denied.decision, PolicyDecision::RequireApproval);
+        assert!(
+            denied
+                .reasons
+                .iter()
+                .any(|r| r.contains("token budget exhausted"))
+        );
+        assert_eq!(tracker.token_total_calls("t"), 1);
+        let ok = tracker.reserve_token_max_calls("u", "a", 1, 0, 2);
+        assert!(ok.is_allowed());
+        assert_eq!(tracker.token_total_calls("u"), 1);
+    }
+
     fn enforce_api_allows_then_blocks_without_extra_consumption() {
         let mut tracker = InMemoryRateLimitTracker::new(Limits {
             per_token_call_limit: Some(1),
