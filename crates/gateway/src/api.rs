@@ -1390,6 +1390,74 @@ pub async fn handle_v1_approvals(
         };
         match store.create_approval(rec).await {
             Ok(created) => {
+                // Audit the creation itself so four-eyes approvals are traceable
+                // from the moment they are requested.
+                let hasher = audit_hasher(&state.config);
+                let audit = AuditEvent {
+                    seq: 0,
+                    ts: now.to_string(),
+                    task_id: Some(created.task_id.clone()),
+                    tool: Some("approval.create".to_string()),
+                    decision: "pending".to_string(),
+                    reason: req.reason.clone(),
+                    args_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!("approval_id={};principal={}", created.id, areq.principal),
+                    )),
+                    result_digest: Some(digest_with(
+                        hasher.as_ref(),
+                        &format!(
+                            "status=pending;task_id={};args_hash={}",
+                            created.task_id, created.args_hash
+                        ),
+                    )),
+                    prev_hash: None,
+                    hash: None,
+                    signature: None,
+                };
+                match store.append_audit_event(audit).await {
+                    Ok(_) => {
+                        state
+                            .metrics
+                            .audit_appends
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        state
+                            .metrics
+                            .audit_append_failures
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if state.config.fail_closed {
+                            // Never leave an unaudited pending approval behind: expire it
+                            // so it cannot be resolved or consumed later.
+                            let _ = store
+                                .resolve_approval(
+                                    &created.id,
+                                    store::ApprovalStatus::Expired,
+                                    Some("system:audit-failure".to_string()),
+                                    now.to_string(),
+                                )
+                                .await;
+                            let _ = state
+                                .approvals
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .resolve_with_meta(
+                                    &created.id,
+                                    ApprovalStatus::TimedOut,
+                                    now,
+                                    broker::ApprovalDecisionMeta {
+                                        resolver: Some("system:audit-failure".to_string()),
+                                        args_hash: None,
+                                        enforce_args_hash_binding: false,
+                                    },
+                                );
+                            return ApiResponse::unavailable(format!(
+                                "audit append failed (fail-closed): {e}"
+                            ));
+                        }
+                    }
+                }
                 state.emit_event(crate::state::StreamEvent {
                     kind: "approval.pending".into(),
                     message: created.id.clone(),
@@ -1567,10 +1635,97 @@ pub async fn handle_v1_approvals(
         }
         Err(StoreError::Conflict(msg)) if msg.contains("approval not pending") => {
             match store.get_approval(&req.id).await {
-                Ok(Some(existing)) => ApiResponse::conflict(format!(
-                    "approval {} already resolved as {:?}",
-                    existing.id, existing.status
-                )),
+                Ok(Some(existing)) => {
+                    // A previous resolve may have persisted the decision and then failed
+                    // to append its audit event (503). A retry with the same decision and
+                    // resolver completes that missing audit instead of reporting a conflict.
+                    let same_decision = existing.status == store_status;
+                    let same_resolver = existing
+                        .resolver
+                        .as_deref()
+                        .map(|r| r == resolver)
+                        .unwrap_or(false);
+                    if same_decision && same_resolver {
+                        let events = store
+                            .query_audit(store::AuditQuery {
+                                task_id: Some(existing.task_id.clone()),
+                                ..Default::default()
+                            })
+                            .await;
+                        match events {
+                            Ok(events) => {
+                                let hasher = audit_hasher(&state.config);
+                                let expected_args = digest_with(
+                                    hasher.as_ref(),
+                                    &format!("approval_id={};principal={}", existing.id, resolver),
+                                );
+                                let audited = events.iter().any(|e| {
+                                    e.tool.as_deref() == Some("approval.resolve")
+                                        && e.args_digest.as_deref() == Some(expected_args.as_str())
+                                });
+                                // Already audited: this is a plain duplicate resolve, which
+                                // keeps conflicting as before.
+                                if audited {
+                                    return ApiResponse::conflict(format!(
+                                        "approval {} already resolved as {:?}",
+                                        existing.id, existing.status
+                                    ));
+                                }
+                                {
+                                    let audit = AuditEvent {
+                                        seq: 0,
+                                        ts: now.to_string(),
+                                        task_id: Some(existing.task_id.clone()),
+                                        tool: Some("approval.resolve".to_string()),
+                                        decision: format!("{:?}", existing.status).to_lowercase(),
+                                        reason: req.reason.clone(),
+                                        args_digest: Some(expected_args),
+                                        result_digest: Some(digest_with(
+                                            hasher.as_ref(),
+                                            &format!(
+                                                "status={:?};task_id={}",
+                                                existing.status, existing.task_id
+                                            ),
+                                        )),
+                                        prev_hash: None,
+                                        hash: None,
+                                        signature: None,
+                                    };
+                                    match store.append_audit_event(audit).await {
+                                        Ok(_) => {
+                                            state
+                                                .metrics
+                                                .audit_appends
+                                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                        Err(e) => {
+                                            state
+                                                .metrics
+                                                .audit_append_failures
+                                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            if state.config.fail_closed {
+                                                return ApiResponse::unavailable(format!(
+                                                    "audit append failed (fail-closed): {e}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                return ApiResponse::ok(ApprovalView {
+                                    id: existing.id,
+                                    status: format!("{:?}", existing.status).to_lowercase(),
+                                    task_id: Some(existing.task_id),
+                                    source: Some("broker+store".into()),
+                                });
+                            }
+                            Err(e) => return map_store_err(e),
+                        }
+                    }
+                    ApiResponse::conflict(format!(
+                        "approval {} already resolved as {:?}",
+                        existing.id, existing.status
+                    ))
+                }
                 Ok(None) => ApiResponse::conflict(msg),
                 Err(e) => map_store_err(e),
             }

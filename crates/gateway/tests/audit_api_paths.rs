@@ -331,36 +331,188 @@ async fn approval_resolve_fails_closed_when_audit_append_fails() {
         .contains("audit append failed (fail-closed)"));
 }
 
+fn create_req(id: &str) -> ApprovalDecisionRequest {
+    ApprovalDecisionRequest {
+        id: id.into(),
+        action: Some("create".into()),
+        principal: Some("u".into()),
+        tool: Some("act".into()),
+        resource: Some("task-a".into()),
+        now: Some(1),
+        args_hash: Some("h".into()),
+        ..Default::default()
+    }
+}
+
+fn resolve_req(action: &str, resolver: &str) -> ApprovalPathResolveRequest {
+    ApprovalPathResolveRequest {
+        action: Some(action.into()),
+        authenticated_identity: Some(resolver.into()),
+        now: Some(2),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
-async fn approval_create_emits_no_create_audit_event() {
-    // Documents current behavior: a successful approval create persists the approval
-    // and emits a stream event, but appends no audit event of an approval-create kind.
+async fn approval_create_appends_create_audit_event_and_chain_verifies() {
+    // Successful approval creation is audited with an approval.create event.
     let st = state_with_store();
-    let created = handle_v1_approvals(
-        &st,
-        ApprovalDecisionRequest {
-            id: "a1".into(),
-            action: Some("create".into()),
-            principal: Some("u".into()),
-            tool: Some("act".into()),
-            resource: Some("task-a".into()),
-            now: Some(1),
-            args_hash: Some("h".into()),
-            ..Default::default()
-        },
-    )
-    .await;
+    let created = handle_v1_approvals(&st, create_req("a1")).await;
     assert_eq!(created.status, HttpStatus::Ok);
 
     let store = st.store.as_ref().unwrap();
     let events = store.query_audit(AuditQuery::default()).await.unwrap();
-    assert!(
-        !events.iter().any(|e| matches!(
-            e.tool.as_deref(),
-            Some("approval.create" | "approval.create_approval")
-        )),
-        "approval create currently emits no audit event of an approval-create kind: {events:?}"
+    let created_events: Vec<_> = events
+        .iter()
+        .filter(|e| e.tool.as_deref() == Some("approval.create"))
+        .collect();
+    assert_eq!(
+        created_events.len(),
+        1,
+        "expected one approval.create audit: {events:?}"
     );
+    assert_eq!(created_events[0].decision, "pending");
+    assert_eq!(created_events[0].task_id.as_deref(), Some("task-a"));
+
+    let approval = store
+        .get_approval("a1")
+        .await
+        .unwrap()
+        .expect("approval stored");
+    assert_eq!(approval.status, store::ApprovalStatus::Pending);
+
+    let verify = handle_v1_audit_verify(&st).await;
+    assert_eq!(verify.status, HttpStatus::Ok);
+    assert!(verify.body.unwrap().ok);
+}
+
+#[tokio::test]
+async fn approval_create_fails_closed_without_leaving_pending_approval() {
+    let inner = Arc::new(InMemoryStore::default());
+    let st = AppState::fail_closed().with_store(Arc::new(FailAudit {
+        inner: inner.clone(),
+    }));
+    let resp = handle_v1_approvals(&st, create_req("a1")).await;
+    assert_eq!(resp.status, HttpStatus::ServiceUnavailable);
+    assert!(resp.fail_closed);
+
+    let approval = inner
+        .get_approval("a1")
+        .await
+        .unwrap()
+        .expect("approval persisted");
+    assert_ne!(
+        approval.status,
+        store::ApprovalStatus::Pending,
+        "fail-closed create must not leave an unaudited pending approval"
+    );
+    assert_eq!(approval.status, store::ApprovalStatus::Expired);
+    let events = inner.query_audit(AuditQuery::default()).await.unwrap();
+    assert!(events.is_empty());
+
+    // The expired approval cannot be approved afterwards.
+    let healthy = AppState::fail_closed().with_store(inner.clone());
+    let resolved =
+        handle_v1_approval_resolve(&healthy, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(resolved.status, HttpStatus::Conflict);
+    let approval = inner.get_approval("a1").await.unwrap().unwrap();
+    assert_eq!(approval.status, store::ApprovalStatus::Expired);
+}
+
+#[tokio::test]
+async fn approval_resolve_retry_after_audit_failure_is_idempotent_for_same_decision() {
+    let inner = Arc::new(InMemoryStore::default());
+    inner
+        .create_approval(store::ApprovalRecord {
+            id: "a1".into(),
+            task_id: "task-a".into(),
+            tool: "act".into(),
+            args_hash: "h".into(),
+            status: store::ApprovalStatus::Pending,
+            created_at: "1".into(),
+            resolved_at: None,
+            resolver: None,
+        })
+        .await
+        .unwrap();
+
+    let failing = AppState::fail_closed().with_store(Arc::new(FailAudit {
+        inner: inner.clone(),
+    }));
+    let first = handle_v1_approval_resolve(&failing, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(first.status, HttpStatus::ServiceUnavailable);
+    let approval = inner.get_approval("a1").await.unwrap().unwrap();
+    assert_eq!(approval.status, store::ApprovalStatus::Approved);
+    assert_eq!(approval.resolver.as_deref(), Some("admin"));
+
+    // Audit store recovers. A different decision still conflicts and writes nothing.
+    let healthy = AppState::fail_closed().with_store(inner.clone());
+    let different = handle_v1_approval_resolve(&healthy, "a1", resolve_req("deny", "admin")).await;
+    assert_eq!(different.status, HttpStatus::Conflict);
+    let other_resolver =
+        handle_v1_approval_resolve(&healthy, "a1", resolve_req("approve", "other-admin")).await;
+    assert_eq!(other_resolver.status, HttpStatus::Conflict);
+    let events = inner.query_audit(AuditQuery::default()).await.unwrap();
+    assert!(!events
+        .iter()
+        .any(|e| e.tool.as_deref() == Some("approval.resolve")));
+
+    // Same decision and resolver completes the missing audit and returns Ok.
+    let retry = handle_v1_approval_resolve(&healthy, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(retry.status, HttpStatus::Ok);
+    assert_eq!(retry.body.as_ref().unwrap().status, "approved");
+    let events = inner.query_audit(AuditQuery::default()).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.tool.as_deref() == Some("approval.resolve") && e.decision == "approved")
+            .count(),
+        1
+    );
+
+    // Once the resolve is audited, a further identical retry conflicts as a duplicate.
+    let again = handle_v1_approval_resolve(&healthy, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(again.status, HttpStatus::Conflict);
+    let events = inner.query_audit(AuditQuery::default()).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.tool.as_deref() == Some("approval.resolve"))
+            .count(),
+        1
+    );
+    let approval = inner.get_approval("a1").await.unwrap().unwrap();
+    assert_eq!(approval.status, store::ApprovalStatus::Approved);
+    let verify = handle_v1_audit_verify(&healthy).await;
+    assert_eq!(verify.status, HttpStatus::Ok);
+    assert!(verify.body.unwrap().ok);
+}
+
+#[tokio::test]
+async fn approval_resolve_retry_still_fails_closed_when_audit_keeps_failing() {
+    let inner = Arc::new(InMemoryStore::default());
+    inner
+        .create_approval(store::ApprovalRecord {
+            id: "a1".into(),
+            task_id: "task-a".into(),
+            tool: "act".into(),
+            args_hash: "h".into(),
+            status: store::ApprovalStatus::Pending,
+            created_at: "1".into(),
+            resolved_at: None,
+            resolver: None,
+        })
+        .await
+        .unwrap();
+    let failing = AppState::fail_closed().with_store(Arc::new(FailAudit {
+        inner: inner.clone(),
+    }));
+    let first = handle_v1_approval_resolve(&failing, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(first.status, HttpStatus::ServiceUnavailable);
+    let retry = handle_v1_approval_resolve(&failing, "a1", resolve_req("approve", "admin")).await;
+    assert_eq!(retry.status, HttpStatus::ServiceUnavailable);
+    let approval = inner.get_approval("a1").await.unwrap().unwrap();
+    assert_eq!(approval.status, store::ApprovalStatus::Approved);
 }
 
 #[tokio::test]
