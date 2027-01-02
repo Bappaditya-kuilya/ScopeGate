@@ -946,6 +946,7 @@ fn attenuation_error(e: TokenError) -> (HttpStatus, String) {
         | TokenError::BudgetExhausted
         | TokenError::InvalidSignature
         | TokenError::UnknownKey => HttpStatus::Forbidden,
+        TokenError::MissingSigningKey | TokenError::Internal => HttpStatus::InternalServerError,
     };
     (status, msg)
 }
@@ -3299,6 +3300,22 @@ mod tests {
                 .unwrap_or_default()
                 .contains("biscuit_root_public_key"));
         });
+    }
+
+    #[test]
+    fn attenuation_internal_errors_are_not_forbidden() {
+        assert_eq!(
+            attenuation_error(TokenError::Internal).0,
+            HttpStatus::InternalServerError
+        );
+        assert_eq!(
+            attenuation_error(TokenError::MissingSigningKey).0,
+            HttpStatus::InternalServerError
+        );
+        assert_eq!(
+            attenuation_error(TokenError::Revoked).0,
+            HttpStatus::Forbidden
+        );
     }
 
     #[test]

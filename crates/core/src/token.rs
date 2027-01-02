@@ -244,6 +244,11 @@ pub enum TokenError {
     InvalidSignature,
     /// No configured root key verified the token (unknown or rotated-out key).
     UnknownKey,
+    /// The engine has no signing key, so it cannot issue tokens.
+    MissingSigningKey,
+    /// An internal engine failure stopped the operation. This says nothing
+    /// about whether the token itself was revoked.
+    Internal,
 }
 
 impl std::fmt::Display for TokenError {
@@ -264,6 +269,8 @@ impl std::fmt::Display for TokenError {
             Self::MalformedToken => f.write_str("malformed token"),
             Self::InvalidSignature => f.write_str("invalid token signature"),
             Self::UnknownKey => f.write_str("unknown root key"),
+            Self::MissingSigningKey => f.write_str("missing signing key"),
+            Self::Internal => f.write_str("internal token error"),
         }
     }
 }
@@ -636,8 +643,8 @@ impl TokenVerifier for InMemoryTokenEngine {
         _encoded: &str,
         _ctx: &VerificationContext<'_>,
     ) -> VerificationResult<Self::Token> {
-        // No serialized/encoded format for in-memory tokens; fail closed.
-        Err(TokenError::Revoked)
+        // Encoded tokens are not a format this engine can parse. That is not a revocation, so report the token as malformed and still fail closed.
+        Err(TokenError::MalformedToken)
     }
 }
 
@@ -1084,7 +1091,7 @@ pub mod biscuit_adapter {
         /// Create and serialize a Biscuit token representing `token`.
         /// Fails closed if the engine has no signing key.
         pub fn issue(&self, token: &TaskToken) -> Result<String, TokenError> {
-            let keypair = self.keypair.as_ref().ok_or(TokenError::Revoked)?;
+            let keypair = self.keypair.as_ref().ok_or(TokenError::MissingSigningKey)?;
             if !token.revocation_id.is_valid() {
                 return Err(TokenError::EmptyRevocationId);
             }
@@ -1099,9 +1106,9 @@ pub mod biscuit_adapter {
             );
             let builder = biscuit_auth::Biscuit::builder()
                 .code(code)
-                .map_err(|_| TokenError::Revoked)?;
-            let biscuit = builder.build(keypair).map_err(|_| TokenError::Revoked)?;
-            biscuit.to_base64().map_err(|_| TokenError::Revoked)
+                .map_err(map_biscuit_error)?;
+            let biscuit = builder.build(keypair).map_err(map_biscuit_error)?;
+            biscuit.to_base64().map_err(|_| TokenError::Internal)
         }
 
         /// Verify/parse a Biscuit token and extract ScopeGate claims.
@@ -1228,9 +1235,9 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            let block = block.code(code).map_err(|_| TokenError::InvalidBudget)?;
-            let attenuated = biscuit.append(block).map_err(|_| TokenError::Revoked)?;
-            attenuated.to_base64().map_err(|_| TokenError::Revoked)
+            let block = block.code(code).map_err(map_biscuit_error)?;
+            let attenuated = biscuit.append(block).map_err(map_biscuit_error)?;
+            attenuated.to_base64().map_err(|_| TokenError::Internal)
         }
 
         /// Attenuate a Biscuit token while checking parent revocation via a runtime store.
@@ -1254,9 +1261,9 @@ pub mod biscuit_adapter {
                 child.expires_at,
                 true,
             );
-            let block = block.code(code).map_err(|_| TokenError::InvalidBudget)?;
-            let attenuated = biscuit.append(block).map_err(|_| TokenError::Revoked)?;
-            attenuated.to_base64().map_err(|_| TokenError::Revoked)
+            let block = block.code(code).map_err(map_biscuit_error)?;
+            let attenuated = biscuit.append(block).map_err(map_biscuit_error)?;
+            attenuated.to_base64().map_err(|_| TokenError::Internal)
         }
 
         /// Runtime helper (gateway): verify encoded token and enforce a required scope.
@@ -1342,23 +1349,30 @@ pub mod biscuit_adapter {
             I: IntoIterator<Item = biscuit_auth::PublicKey>,
         {
             let mut saw_key = false;
+        let mut last_error = None;
             for root_public_key in root_public_keys {
                 saw_key = true;
                 let engine = Self::verifier(root_public_key);
                 match engine.verify(encoded, ctx) {
                     Ok(token) => return Ok(token),
                     Err(
-                        TokenError::Revoked | TokenError::InvalidSignature | TokenError::UnknownKey,
-                    ) => continue,
+                        e @ (TokenError::InvalidSignature | TokenError::UnknownKey),
+                    ) => {
+                    last_error = Some(e);
+                    continue;
+                }
                     Err(e) => return Err(e),
                 }
             }
-            let _ = saw_key;
-            Err(TokenError::Revoked)
+            Err(if saw_key {
+            last_error.unwrap_or(TokenError::UnknownKey)
+            } else {
+                TokenError::UnknownKey
+            })
         }
 
         /// Key-handling hook: verify an encoded token using any accepted root public key and a revocation store.
-        /// Fails closed if no key verifies.
+        /// Fails closed if no key verifies
         pub fn verify_with_store_any_root_key<I, S>(
             encoded: &str,
             store: &S,
@@ -1370,20 +1384,27 @@ pub mod biscuit_adapter {
             S: super::RevocationStore + ?Sized,
         {
             let mut saw_key = false;
+                let mut last_error = None;
             for root_public_key in root_public_keys {
                 saw_key = true;
                 let engine = Self::verifier(root_public_key);
                 match engine.verify_with_store(encoded, store, now_unix) {
                     Ok(token) => return Ok(token),
                     Err(
-                        TokenError::Revoked | TokenError::InvalidSignature | TokenError::UnknownKey,
-                    ) => continue,
+                        e @ (TokenError::InvalidSignature | TokenError::UnknownKey),
+                    ) => {
+                    last_error = Some(e);
+                    continue;
+                }
                     Err(e) => return Err(e),
                 }
             }
-            let _ = saw_key;
-            Err(TokenError::Revoked)
-        }
+            Err(if saw_key {
+            last_error.unwrap_or(TokenError::UnknownKey)
+        } else {
+            TokenError::UnknownKey
+                        })
+            }
 
         /// Key-handling hook: verify with any accepted root key, enforce scope, and fail closed.
         pub fn verify_with_store_enforcing_scope_any_root_key<I, S>(
@@ -1416,11 +1437,11 @@ pub mod biscuit_adapter {
     }
 
     impl BiscuitKeyRing {
-        pub fn new() -> Self {
-            Self::default()
-        }
-
-        /// Add or replace a root public key under `kid`.
+            pub fn new() -> Self {
+                Self::default()
+            }
+    
+            /// Add or replace a root public key under `kid`.
         pub fn insert(&mut self, kid: impl Into<String>, key: biscuit_auth::PublicKey) {
             let kid = kid.into();
             if let Some(existing) = self.keys.iter_mut().find(|(k, _)| *k == kid) {
@@ -1603,14 +1624,14 @@ pub mod biscuit_adapter {
             BiscuitError::Format(_) => TokenError::MalformedToken,
             // Authorization/execution failures remain fail-closed; expiry and
             // revocation are refined from extracted claims by callers.
-            BiscuitError::FailedLogic(_)
-            | BiscuitError::RunLimit(_)
+            BiscuitError::FailedLogic(_) => TokenError::ScopeDenied { scope: String::new() },
+            BiscuitError::RunLimit(_)
             | BiscuitError::Execution(_)
             | BiscuitError::InternalError
-            | BiscuitError::AppendOnSealed
-            | BiscuitError::AlreadySealed
-            | BiscuitError::Language(_)
-            | BiscuitError::ConversionError(_) => TokenError::Revoked,
+            => TokenError::Internal,
+            BiscuitError::AppendOnSealed | BiscuitError::AlreadySealed => TokenError::MalformedToken,
+                BiscuitError::Language(_)
+            | BiscuitError::ConversionError(_) => TokenError::MalformedToken,
         }
     }
 
@@ -2326,11 +2347,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(child.revocation_id.as_str(), "child");
-        // Placeholder verifier seam: encoded parsing not implemented yet.
+        // The in memory engine cannot parse encoded tokens. That is not a revocation.
         let err = TokenVerifier::verify(&engine, "opaque", &ctx).unwrap_err();
         assert!(matches!(
             err,
-            TokenError::MissingScopes | TokenError::Revoked
+            TokenError::MalformedToken
         ));
     }
 
@@ -2837,7 +2858,7 @@ mod tests {
         let verifier = InMemoryTokenEngine;
         assert_eq!(
             TokenVerifier::verify(&verifier, "opaque", &VerificationContext::new(0, &[])),
-            Err(TokenError::Revoked)
+            Err(TokenError::MalformedToken)
         );
     }
 
@@ -3361,7 +3382,7 @@ mod biscuit_tests {
         let encoded = signer.issue(&sample_token()).expect("issue");
         let verifier = BiscuitTokenEngine::verifier(signer.root_public_key());
         assert!(!verifier.can_sign());
-        assert_eq!(verifier.issue(&sample_token()), Err(TokenError::Revoked));
+        assert_eq!(verifier.issue(&sample_token()), Err(TokenError::MissingSigningKey));
 
         let ctx = VerificationContext::new(10, &[]);
         let verified = verifier
@@ -3470,16 +3491,15 @@ mod biscuit_tests {
                 &encoded_a,
                 &ctx,
                 [signer_b.root_public_key()]
-            ),
-            Err(TokenError::Revoked)
+        ),
+            Err(TokenError::InvalidSignature)
         ));
         assert_eq!(
             BiscuitTokenEngine::verify_with_any_root_key(
                 &encoded_a,
                 &ctx,
-                std::iter::empty::<biscuit_auth::PublicKey>()
-            ),
-            Err(TokenError::Revoked)
+                std::iter::empty::<biscuit_auth::PublicKey>()),
+            Err(TokenError::UnknownKey)
         );
 
         let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3497,7 +3517,29 @@ mod biscuit_tests {
                 &empty,
                 10,
                 [signer_b.root_public_key()]
-            ),
+        ),
+            Err(TokenError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn internal_failures_are_not_reported_as_revoked() {
+        let signer = BiscuitTokenEngine::new(biscuit_auth::PrivateKey::new());
+        let verifier = BiscuitTokenEngine::verifier(signer.root_public_key());
+        let token = TaskToken::new(
+            RevocationId::new("internal-rev"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(2),
+            None,
+        );
+        assert_eq!(verifier.issue(&token), Err(TokenError::MissingSigningKey));
+        assert_eq!(
+            verifier.verify("not-a-token", &VerificationContext::new(10, &[])),
+            Err(TokenError::MalformedToken)
+        );
+        let encoded = signer.issue(&token).expect("issue token");
+        assert_eq!(
+            verifier.verify(&encoded, &VerificationContext::new(10, &["internal-rev"])),
             Err(TokenError::Revoked)
         );
     }
