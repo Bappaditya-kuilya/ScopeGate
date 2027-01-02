@@ -6,12 +6,23 @@ version = "0.5.0-beta.1"
 edition = "2021"
 publish = false
 
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+campaign = ["dep:libfuzzer-sys"]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(fuzzing)"] }
+
 [dependencies]
 # fuzz_config needs the production config parser, which lives in the gateway crate.
 gateway = { path = "../crates/gateway" }
 scopegate-core = { path = "../crates/core", package = "core", features = ["biscuit", "sha2", "cedar"] }
 serde_json = "1"
 biscuit-auth = "7"
+# Optional so the stable smoke build does not need a C++ toolchain or libFuzzer.
+libfuzzer-sys = { version = "0.4", optional = true }
 
 [profile.release]
 opt-level = 3

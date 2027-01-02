@@ -1,11 +1,14 @@
+#![cfg_attr(fuzzing, no_main)]
+
 //! Fuzz target: JSON-RPC ingress parse.
 //! Feeds arbitrary bytes through serde_json deserialization (the gateway's
 //! JSON-RPC entry path) and asserts it never panics.
 //!
 //! Run: cargo run --release -p scopegate-fuzz --bin fuzz_jsonrpc
-//! Or via cargo-fuzz: cargo fuzz run fuzz_jsonrpc
+//! Or via cargo-fuzz (nightly): cargo fuzz run --features campaign fuzz_jsonrpc
 
 use serde_json::Value;
+#[cfg(not(fuzzing))]
 use std::panic;
 
 fn fuzz(data: &[u8]) {
@@ -15,6 +18,12 @@ fn fuzz(data: &[u8]) {
     let _ = serde_json::from_str::<Value>(std::str::from_utf8(data).unwrap_or(""));
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     // Deterministic smoke corpus for CI without cargo-fuzz nightly.
     let corpus: Vec<Vec<u8>> = vec![
