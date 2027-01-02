@@ -140,7 +140,7 @@ cargo build --release -p gateway
 cargo build --release -p scopegate-ctl
 ```
 
-Binaries: `target/release/gateway`, `target/release/scopegate-ctl`.
+Binaries: `target/release/gateway`, `target/release/scopegatectl`.
 
 ### Running tests
 
