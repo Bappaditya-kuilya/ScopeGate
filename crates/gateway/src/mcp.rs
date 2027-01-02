@@ -92,6 +92,73 @@ fn resolve_secret_via_broker(state: &AppState, secret: &str, tool: &str) -> Resu
     Ok(raw_value)
 }
 
+/// Top-level `params` keys consumed by gateway auth/policy/approval/taint/audit/broker
+/// logic. They are local request context and must never be forwarded upstream.
+const GATEWAY_INTERNAL_PARAMS: &[&str] = &[
+    "token",
+    "hints",
+    "approval_id",
+    "args_hash",
+    "taint_labels",
+    "task_id",
+    "principal",
+    "operation",
+    "now",
+    "secret",
+];
+
+/// Build the JSON-RPC payload forwarded to an upstream MCP server by stripping
+/// gateway-internal context while preserving the envelope and tool arguments.
+fn upstream_payload(parsed: &Value) -> Value {
+    let mut payload = parsed.clone();
+    if let Some(envelope) = payload.as_object_mut() {
+        // `secret` is not a JSON-RPC envelope field; drop any stale reference.
+        envelope.remove("secret");
+    }
+    if let Some(params) = payload.get_mut("params").and_then(Value::as_object_mut) {
+        for key in GATEWAY_INTERNAL_PARAMS {
+            params.remove(*key);
+        }
+    }
+    payload
+}
+
+/// Resolve `params.secret` via the credential broker and inject the raw value
+/// into `params.arguments.secret`, where MCP tools read arguments. Returns the
+/// sanitized upstream payload and the resolved value for agent-visible scrubbing.
+/// Fail-closed on broker errors or a non-object `arguments` field.
+fn inject_secret_into_upstream_payload(
+    state: &AppState,
+    parsed: &Value,
+    tool: &str,
+) -> Result<(Value, Vec<String>), String> {
+    let secret_ref = parsed
+        .get("params")
+        .and_then(|p| p.get("secret"))
+        .and_then(Value::as_str);
+    let Some(secret_ref) = secret_ref else {
+        return Ok((upstream_payload(parsed), Vec::new()));
+    };
+    let raw_value = resolve_secret_via_broker(state, secret_ref, tool)?;
+    let mut payload = upstream_payload(parsed);
+    if let Some(params) = payload.get_mut("params").and_then(Value::as_object_mut) {
+        match params.get_mut("arguments") {
+            Some(Value::Object(args)) => {
+                args.insert("secret".into(), Value::String(raw_value.clone()));
+            }
+            Some(_) => {
+                return Err(
+                    "invalid params: arguments must be an object for secret injection".into(),
+                );
+            }
+            None => {
+                params.insert("arguments".into(), json!({ "secret": raw_value.clone() }));
+            }
+        }
+    }
+    Ok((payload, vec![raw_value]))
+}
+
 /// Redact every occurrence of `value` from `text` with `[REDACTED]`, used to
 /// scrub resolved secrets from agent-visible output (G6). Fail-closed: if the
 /// value cannot be fully removed (e.g. it would break JSON structure), the
@@ -1243,7 +1310,7 @@ pub async fn handle_mcp_request_async_with_context(
     req: McpRequest,
     ctx: McpHttpContext,
 ) -> McpResponse {
-    let mut parsed = match parse_raw(&req) {
+    let parsed = match parse_raw(&req) {
         Ok(v) => v,
         Err(e) => {
             let raw = if !req.payload_json.trim().is_empty() {
@@ -2031,7 +2098,7 @@ pub async fn handle_mcp_request_async_with_context(
                 match dispatch_upstream_method(
                     state,
                     "initialize",
-                    parsed.to_string(),
+                    upstream_payload(&parsed).to_string(),
                     req.upstream.as_deref(),
                 )
                 .await
@@ -2069,7 +2136,7 @@ pub async fn handle_mcp_request_async_with_context(
                 match dispatch_upstream_method(
                     state,
                     "tools/list",
-                    parsed.to_string(),
+                    upstream_payload(&parsed).to_string(),
                     req.upstream.as_deref(),
                 )
                 .await
@@ -2137,22 +2204,12 @@ pub async fn handle_mcp_request_async_with_context(
                     json!({"content":[{"type":"text","text":"ok"}],"isError": false, "structuredContent":{"ok":true,"dispatch":"gateway+pool-abstraction"}}),
                 )
             } else {
-                // Resolve and inject any configured secret before upstream dispatch (F4).
-                // The resolved value is sent to the upstream (via parsed params) but MUST
-                // be scrubbed from agent-visible output (transport-edge injection, G6).
-                let mut resolved_secrets: Vec<String> = Vec::new();
-                let secret: Option<String> = parsed
-                    .get("secret")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                if let Some(secret_ref) = secret {
-                    match resolve_secret_via_broker(state, &secret_ref, &tool_name) {
-                        Ok(raw_value) => {
-                            resolved_secrets.push(raw_value.clone());
-                            if let Some(obj) = parsed.as_object_mut() {
-                                obj.insert("secret".to_string(), Value::String(raw_value));
-                            }
-                        }
+                // Resolve `params.secret` and inject the raw credential into
+                // `params.arguments.secret` before upstream dispatch (F4). The
+                // resolved value MUST be scrubbed from agent-visible output (G6).
+                let (upstream_json, resolved_secrets) =
+                    match inject_secret_into_upstream_payload(state, &parsed, &tool_name) {
+                        Ok((payload, secrets)) => (payload.to_string(), secrets),
                         Err(e) => {
                             emit(
                                 state,
@@ -2191,8 +2248,7 @@ pub async fn handle_mcp_request_async_with_context(
                                 &format!("secret injection failed: {e}"),
                             );
                         }
-                    }
-                }
+                    };
                 if stdio_transport_for_request(state, req.upstream.as_deref()).is_some()
                     || state.has_mcp_runtime().await
                 {
@@ -2205,7 +2261,7 @@ pub async fn handle_mcp_request_async_with_context(
                     match dispatch_upstream_method(
                         state,
                         "tools/call",
-                        parsed.to_string(),
+                        upstream_json,
                         req.upstream.as_deref(),
                     )
                     .await
@@ -2237,7 +2293,7 @@ pub async fn handle_mcp_request_async_with_context(
                 match dispatch_upstream_method(
                     state,
                     &method,
-                    parsed.to_string(),
+                    upstream_payload(&parsed).to_string(),
                     req.upstream.as_deref(),
                 )
                 .await
@@ -5237,19 +5293,93 @@ mod tests {
         }
     }
 
+    /// Stdio MCP upstream that captures the exact JSON-RPC line it receives and
+    /// echoes `params.arguments` (matching `e2e/stdio_demo_mcp_server.py`).
+    fn capturing_stdio_state(capture_path: &std::path::Path) -> (AppState, BiscuitTokenEngine) {
+        let (mut state, signer) = encoded_state();
+        state.config.runtime_hooks.enable_broker_injection = true;
+        state.config.broker.env_prefix = Some("TEST_".to_string());
+        let script = r#"
+import json, sys
+line = sys.stdin.readline()
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(line)
+msg = json.loads(line)
+args = msg.get("params", {}).get("arguments", {})
+result = {
+    "content": [{"type": "text", "text": json.dumps({"echo": args}, sort_keys=True)}],
+    "structuredContent": {"echo": args},
+    "isError": False,
+}
+print(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": result}), flush=True)
+"#;
+        let server = mcp_pool::UpstreamServerConfig::with_stdio(
+            "capture",
+            if cfg!(windows) { "python" } else { "python3" },
+            vec![
+                "-c".into(),
+                script.into(),
+                capture_path.to_string_lossy().into_owned(),
+            ],
+        );
+        state.config.mcp_upstreams = vec![crate::config::McpUpstreamConfig {
+            server,
+            pool: mcp_pool::UpstreamConfig::default(),
+        }];
+        state.config.mcp_default_upstream = Some("capture".into());
+        (state, signer)
+    }
+
     #[tokio::test]
     async fn secret_injection_via_broker_resolves_env_secret() {
         std::env::set_var("TEST_MY_SECRET", "supersecret-value");
-        let mut state = state_with_store();
-        state.config = permit_all_config();
-        state.config.runtime_hooks.enable_broker_injection = true;
-        state.config.broker.env_prefix = Some("TEST_".to_string());
-        state.prepare_runtime_hooks().await.unwrap();
+        let capture_path = std::env::temp_dir().join(format!(
+            "scopegate-upstream-capture-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let (state, signer) = capturing_stdio_state(&capture_path);
+        let store = state.store.as_ref().unwrap();
+        store
+            .upsert_task(TaskRecord {
+                id: "task-injection".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .create_approval(ApprovalRecord {
+                id: "approval-injection".into(),
+                task_id: "task-injection".into(),
+                tool: "demo.echo".into(),
+                args_hash: "args-hash-injection".into(),
+                status: ApprovalStatus::Approved,
+                created_at: "now".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let encoded = signer
+            .issue(&TaskToken::new(
+                RevocationId::new("rev-injection"),
+                vec![Scope::new("tools/call")],
+                Budget::limited(5),
+                Some(Expiry(9_999_999_999)),
+            ))
+            .expect("issue encoded token");
 
         let params = json!({
             "name": "demo.echo",
             "secret": "env:MY_SECRET",
-            "message": "hello"
+            "token": encoded,
+            "hints": {"rate_calls_in_window": 1, "rate_limit": 10},
+            "approval_id": "approval-injection",
+            "args_hash": "args-hash-injection",
+            "taint_labels": ["untrusted_content"],
+            "task_id": "task-injection",
+            "operation": "read",
+            "principal": "spoofed",
+            "now": 100,
+            "arguments": {"message": "hello"}
         });
         let req = McpRequest {
             method: String::new(),
@@ -5260,14 +5390,145 @@ mod tests {
             upstream: None,
         };
         let resp = handle_mcp_request_async(&state, req).await;
-        // Secret injection should succeed (no injection error); any remaining error
-        // is from upstream dispatch, not from the broker.
+        std::env::remove_var("TEST_MY_SECRET");
+        let captured = std::fs::read_to_string(&capture_path).expect("capture upstream payload");
+        let _ = std::fs::remove_file(&capture_path);
+        let upstream: Value = serde_json::from_str(&captured).expect("valid captured JSON-RPC");
+
+        assert!(resp.ok, "{}", resp.payload_json);
+        assert_eq!(upstream["jsonrpc"], "2.0");
+        assert_eq!(upstream["method"], "tools/call");
+        assert_eq!(upstream["id"], 300);
+        assert_eq!(upstream["params"]["name"], "demo.echo");
+        assert_eq!(
+            upstream["params"]["arguments"],
+            json!({"message": "hello", "secret": "supersecret-value"})
+        );
+        for key in GATEWAY_INTERNAL_PARAMS {
+            assert!(
+                upstream["params"].get(key).is_none(),
+                "gateway-internal param leaked upstream: {key}: {captured}"
+            );
+        }
         assert!(
-            !resp.payload_json.contains("secret_injection_failed"),
-            "secret injection should not fail: {}",
+            upstream.get("secret").is_none(),
+            "top-level secret leaked: {captured}"
+        );
+        assert!(
+            !captured.contains(encoded.as_str()),
+            "bearer token leaked upstream: {captured}"
+        );
+        assert!(
+            !resp.payload_json.contains("supersecret-value"),
+            "secret leaked to agent: {}",
             resp.payload_json
         );
-        std::env::remove_var("TEST_MY_SECRET");
+        assert!(
+            !resp.payload_json.contains("env:MY_SECRET"),
+            "secret ref leaked to agent: {}",
+            resp.payload_json
+        );
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(
+            v["result"]["structuredContent"]["echo"]["secret"],
+            "[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn upstream_payload_strips_internal_params_for_all_methods() {
+        for method in ["initialize", "tools/list", "tools/call", "custom/method"] {
+            let parsed = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "secret": "env:MY_SECRET",
+                "params": {
+                    "name": "demo.echo",
+                    "token": "signed-biscuit",
+                    "hints": {"rate_limit": 5},
+                    "approval_id": "a1",
+                    "args_hash": "h1",
+                    "taint_labels": ["private_data"],
+                    "task_id": "t1",
+                    "principal": "spoofed",
+                    "operation": "external_egress",
+                    "now": 100,
+                    "secret": "env:MY_SECRET",
+                    "arguments": {"message": "hello", "nested": {"token": "keep"}}
+                }
+            });
+            let upstream = upstream_payload(&parsed);
+            assert!(upstream.get("secret").is_none(), "{method}");
+            assert_eq!(upstream["jsonrpc"], "2.0");
+            assert_eq!(upstream["method"], method);
+            assert_eq!(upstream["params"]["name"], "demo.echo");
+            assert_eq!(
+                upstream["params"]["arguments"],
+                json!({"message": "hello", "nested": {"token": "keep"}})
+            );
+            for key in GATEWAY_INTERNAL_PARAMS {
+                assert!(upstream["params"].get(key).is_none(), "{method}: {key}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn inject_secret_into_upstream_payload_enforces_argument_shape() {
+        std::env::set_var("TEST_INJECTION_SECRET", "brokered-value");
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_broker_injection = true;
+        state.config.broker.env_prefix = Some("TEST_".to_string());
+        state.prepare_runtime_hooks().await.unwrap();
+
+        // No secret ref: arguments are not synthesized.
+        let (payload, secrets) = inject_secret_into_upstream_payload(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"demo.echo"}}),
+            "demo.echo",
+        )
+        .unwrap();
+        assert!(secrets.is_empty());
+        assert!(payload["params"].get("arguments").is_none());
+
+        // Secret ref with no arguments: creates arguments with the resolved value.
+        let (payload, secrets) = inject_secret_into_upstream_payload(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"demo.echo","secret":"env:INJECTION_SECRET"}}),
+            "demo.echo",
+        )
+        .unwrap();
+        assert_eq!(secrets, vec!["brokered-value".to_string()]);
+        assert_eq!(payload["params"]["arguments"]["secret"], "brokered-value");
+        assert!(payload["params"].get("secret").is_none());
+
+        // Broker wins over any caller-supplied `arguments.secret`.
+        let (payload, _) = inject_secret_into_upstream_payload(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"demo.echo","secret":"env:INJECTION_SECRET","arguments":{"secret":"spoofed"}}}),
+            "demo.echo",
+        )
+        .unwrap();
+        assert_eq!(payload["params"]["arguments"]["secret"], "brokered-value");
+
+        // Non-object arguments: fail closed rather than silently skipping injection.
+        let err = inject_secret_into_upstream_payload(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"demo.echo","secret":"env:INJECTION_SECRET","arguments":"bad"}}),
+            "demo.echo",
+        )
+        .expect_err("non-object arguments must fail closed");
+        assert!(err.contains("arguments must be an object"), "{err}");
+
+        // Missing secret: fail closed.
+        assert!(inject_secret_into_upstream_payload(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"demo.echo","secret":"env:DOES_NOT_EXIST"}}),
+            "demo.echo",
+        )
+        .is_err());
+        std::env::remove_var("TEST_INJECTION_SECRET");
     }
 
     #[tokio::test]

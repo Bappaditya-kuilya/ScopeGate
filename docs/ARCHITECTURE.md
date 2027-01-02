@@ -55,7 +55,7 @@ Upstream forwarding is stdio; circuit breaker/retry/timeout/concurrency policies
 
 ## 5. How the credential broker works
 
-- `crates/gateway/src/mcp.rs:76` `resolve_secret_via_broker`; scrubbing at `scrub_secret_value` (mcp.rs:99), `redact_secret_markers` (mcp.rs:153), `scrub_agent_visible_payload` (mcp.rs:208); transport-edge injection call at mcp.rs:2149; output scrubbing at mcp.rs:2219 and mcp.rs:2306.
+- `crates/gateway/src/mcp.rs`: `resolve_secret_via_broker` resolves secret references; `upstream_payload` strips gateway-internal `params` (`token`, `hints`, `approval_id`, `args_hash`, `taint_labels`, `task_id`, `principal`, `operation`, `now`, `secret`) before every upstream dispatch; `inject_secret_into_upstream_payload` resolves `params.secret` (e.g. `env:MY_SECRET`) and injects the raw credential into `params.arguments.secret`, the key where MCP tools read arguments (fail-closed when `arguments` is not an object); `scrub_secret_value`, `redact_secret_markers`, `scrub_agent_visible_payload`, and `scrub_secret_value_json` scrub resolved values from agent-visible output.
 - `crates/gateway/src/state.rs:53-94` `GatewaySecretResolver` — `env:`, `file:`, `vault:` secret schemes.
 - `crates/broker/src/lib.rs:52` `SecretResolver`; resolvers: `StaticSecretResolver` (63), `EnvSecretResolver` (97), `FileSecretResolver` (125), `SchemeResolvingSecretResolver` (156), `HttpVaultSecretResolver` (183).
 - `crates/broker/src/lib.rs:413` `RedactionPolicy`; `:476` `SecretScrubber`.
