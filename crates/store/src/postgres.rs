@@ -676,6 +676,45 @@ impl Store for PostgresStore {
         }
     }
 
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        #[cfg(feature = "postgres-sqlx")]
+        {
+            if task.id.is_empty() {
+                return Err(StoreError::Invalid("task id required".into()));
+            }
+            let pool = self.pool()?;
+            let res = sqlx::query(
+                "INSERT INTO tasks (id, parent_id, token_id, scopes, budget, expires_at, revoked, revocation_reason, taint_snapshot_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&task.id)
+            .bind(&task.parent_id)
+            .bind(&task.token_id)
+            .bind(&task.scopes)
+            .bind(task.budget)
+            .bind(&task.expires_at)
+            .bind(task.revoked)
+            .bind(&task.revocation_reason)
+            .bind(&task.taint_snapshot_id)
+            .execute(pool)
+            .await
+            .map_err(|e| map_durable_error("postgres create_task_if_absent", e))?;
+            if res.rows_affected() == 0 {
+                return Err(StoreError::Conflict(format!(
+                    "task '{}' already exists",
+                    task.id
+                )));
+            }
+            return Ok(task);
+        }
+        #[cfg(not(feature = "postgres-sqlx"))]
+        {
+            let _ = task;
+            Err(self.durable_unavailable("postgres create_task_if_absent"))
+        }
+    }
+
     async fn get_task(&self, id: &str) -> StoreResult<Option<TaskRecord>> {
         #[cfg(feature = "postgres-sqlx")]
         {

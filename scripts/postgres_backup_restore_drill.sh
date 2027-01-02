@@ -22,7 +22,7 @@
 #                               it is used; otherwise a container is started.
 #                               If neither is available, print SKIP, exit 0.
 #   SCOPEGATE_PG_CONTAINER_NAME (default scopegate-pg-drill)
-#   SCOPEGATE_PG_IMAGE          (default postgres:15-alpine)
+#   SCOPEGATE_PG_IMAGE          (default postgres:16-alpine)
 #   SCOPEGATE_PG_HOST_PORT      host port when starting a container (default 54334)
 #
 # Flow:
@@ -54,7 +54,7 @@ cd "$ROOT"
 
 PG_URL_INPUT="${SCOPEGATE_PG_URL:-}"
 CONTAINER="${SCOPEGATE_PG_CONTAINER_NAME:-scopegate-pg-drill}"
-IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:15-alpine}"
+IMAGE="${SCOPEGATE_PG_IMAGE:-postgres:16-alpine}"
 HOST_PORT="${SCOPEGATE_PG_HOST_PORT:-54334}"
 
 SRC_DB="scopegate_drill_src"
@@ -72,6 +72,7 @@ URL_DB="scopegate"
 EXEC_MODE=""          # exec | client | host
 EXEC_CONTAINER=""
 started_by_us=false
+DUMP_FILE=""
 
 log() { echo "[postgres_backup_restore_drill] $*"; }
 fail() { echo "[postgres_backup_restore_drill] ERROR: $*" >&2; exit 1; }
@@ -189,6 +190,9 @@ scalar_query() { # <db> <sql> — single-token result, whitespace stripped
 
 # ---- cleanup (scratch DBs always; container only if we started it) ----------
 cleanup() {
+  if [[ -n "${DUMP_FILE:-}" ]]; then
+    rm -f -- "$DUMP_FILE" || log "warning: could not remove dump file $DUMP_FILE."
+  fi
   if [[ -n "${EXEC_MODE:-}" ]]; then
     pg_dropdb "$RESTORE_DB" >/dev/null 2>&1 || true
     pg_dropdb "$ROLLBACK_DB" >/dev/null 2>&1 || true
@@ -199,13 +203,19 @@ cleanup() {
     docker stop "$CONTAINER" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT
+trap 'rc=$?; cleanup; exit "$rc"' EXIT
 
 # ---- 1. Ensure Postgres reachable --------------------------------------------
 start_drill_container() {
-  local existing=""
+  local existing="" existing_image=""
   existing="$(docker ps -aq -f "name=^${CONTAINER}$" 2>/dev/null || true)"
   if [[ -n "$existing" ]]; then
+    existing_image="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)"
+    if [[ "$existing_image" != "$IMAGE" ]]; then
+      log "ERROR: existing container $CONTAINER uses image '$existing_image', not '$IMAGE'."
+      log "Remove it yourself (docker rm $CONTAINER) or set SCOPEGATE_PG_CONTAINER_NAME/SCOPEGATE_PG_IMAGE to match; refusing to run the drill against the wrong Postgres version."
+      exit 1
+    fi
     if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]]; then
       docker start "$CONTAINER" >/dev/null 2>&1 || true
       started_by_us=true
@@ -401,6 +411,7 @@ log "image: $IMAGE"
 log "container: $CONTAINER (exec_mode=$EXEC_MODE started_by_us=$started_by_us)"
 log "source_db: $SRC_DB restored_db: $RESTORE_DB rollback_db: $ROLLBACK_DB"
 log "dump_file: $DUMP_FILE"
+log "dump_cleanup: removed on exit"
 log "dump_sha256: $DUMP_SHA256"
 log "audit_events: source=$SRC_AUDIT restored=$RST_AUDIT rollback=$RB_AUDIT"
 log "_schema_migrations: source=$SRC_MIG restored=$RST_MIG rollback=$RB_MIG versions=$V_VERSIONS"

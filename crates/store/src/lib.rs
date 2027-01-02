@@ -460,6 +460,20 @@ pub trait Store: Send + Sync {
         resolved_at: String,
     ) -> StoreResult<ApprovalRecord>;
     async fn upsert_task(&self, task: TaskRecord) -> StoreResult<TaskRecord>;
+    /// Atomically insert a task only if no task with the same `id` already exists.
+    /// Returns `StoreError::Conflict` without modifying the existing row on duplicate `id`.
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        if task.id.is_empty() {
+            return Err(StoreError::Invalid("task id required".into()));
+        }
+        if self.get_task(&task.id).await?.is_some() {
+            return Err(StoreError::Conflict(format!(
+                "task '{}' already exists",
+                task.id
+            )));
+        }
+        self.upsert_task(task).await
+    }
     async fn get_task(&self, id: &str) -> StoreResult<Option<TaskRecord>>;
     async fn list_tasks(&self, query: TaskQuery) -> StoreResult<Vec<TaskRecord>>;
     async fn upsert_policy(&self, policy: PolicyRecord) -> StoreResult<PolicyRecord>;
@@ -532,6 +546,9 @@ impl Store for UnimplementedStore {
     }
     async fn upsert_task(&self, _task: TaskRecord) -> StoreResult<TaskRecord> {
         Err(StoreError::NotImplemented("upsert_task"))
+    }
+    async fn create_task_if_absent(&self, _task: TaskRecord) -> StoreResult<TaskRecord> {
+        Err(StoreError::NotImplemented("create_task_if_absent"))
     }
     async fn get_task(&self, _id: &str) -> StoreResult<Option<TaskRecord>> {
         Err(StoreError::NotImplemented("get_task"))
@@ -922,6 +939,23 @@ impl Store for InMemoryStore {
         let mut st = self.lock()?;
         st.tasks.insert(task.id.clone(), task.clone());
         Ok(task)
+    }
+
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        if task.id.is_empty() {
+            return Err(StoreError::Invalid("task id required".into()));
+        }
+        let mut st = self.lock()?;
+        match st.tasks.entry(task.id.clone()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(task.clone());
+                Ok(task)
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err(StoreError::Conflict(format!(
+                "task '{}' already exists",
+                task.id
+            ))),
+        }
     }
 
     async fn get_task(&self, id: &str) -> StoreResult<Option<TaskRecord>> {
@@ -1993,5 +2027,42 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StoreError::Invalid(_)));
+    }
+
+    #[tokio::test]
+    async fn in_memory_create_task_if_absent_rejects_duplicate_and_preserves_existing() {
+        let store = InMemoryStore::default();
+        let initial = TaskRecord {
+            id: "t-dup".into(),
+            token_id: "tok-1".into(),
+            scopes: r#"["tool.invoke"]"#.into(),
+            budget: 5,
+            expires_at: "100".into(),
+            revoked: true,
+            revocation_reason: Some("revoked-early".into()),
+            ..Default::default()
+        };
+        store.create_task_if_absent(initial.clone()).await.unwrap();
+
+        let err = store
+            .create_task_if_absent(TaskRecord {
+                id: "t-dup".into(),
+                token_id: "tok-2".into(),
+                scopes: r#"["tool.admin"]"#.into(),
+                budget: 99,
+                expires_at: "999".into(),
+                revoked: false,
+                revocation_reason: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)));
+
+        let stored = store.get_task("t-dup").await.unwrap().unwrap();
+        assert!(stored.revoked);
+        assert_eq!(stored.revocation_reason.as_deref(), Some("revoked-early"));
+        assert_eq!(stored.scopes, initial.scopes);
+        assert_eq!(stored.token_id, "tok-1");
     }
 }

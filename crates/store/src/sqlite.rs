@@ -730,6 +730,45 @@ impl Store for SqliteStore {
         }
     }
 
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        #[cfg(feature = "sqlite-sqlx")]
+        {
+            if task.id.is_empty() {
+                return Err(StoreError::Invalid("task id required".into()));
+            }
+            let pool = self.pool()?;
+            let res = sqlx::query(
+                "INSERT INTO tasks (id, parent_id, token_id, scopes, budget, expires_at, revoked, revocation_reason, taint_snapshot_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&task.id)
+            .bind(&task.parent_id)
+            .bind(&task.token_id)
+            .bind(&task.scopes)
+            .bind(task.budget)
+            .bind(&task.expires_at)
+            .bind(if task.revoked { 1_i64 } else { 0_i64 })
+            .bind(&task.revocation_reason)
+            .bind(&task.taint_snapshot_id)
+            .execute(pool)
+            .await
+            .map_err(|e| map_durable_error("sqlite create_task_if_absent", e))?;
+            if res.rows_affected() == 0 {
+                return Err(StoreError::Conflict(format!(
+                    "task '{}' already exists",
+                    task.id
+                )));
+            }
+            return Ok(task);
+        }
+        #[cfg(not(feature = "sqlite-sqlx"))]
+        {
+            let _ = task;
+            Err(self.durable_unavailable("sqlite create_task_if_absent"))
+        }
+    }
+
     async fn get_task(&self, id: &str) -> StoreResult<Option<TaskRecord>> {
         #[cfg(feature = "sqlite-sqlx")]
         {
@@ -2584,6 +2623,68 @@ mod tests {
         assert_eq!(loaded.snapshot_json, rec.snapshot_json);
         assert_eq!(loaded.updated_at, rec.updated_at);
         assert_eq!(loaded.version, 1);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path}-shm"));
+        let _ = std::fs::remove_file(format!("{path}-wal"));
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
+    async fn sqlite_create_task_if_absent_rejects_duplicate_and_preserves_existing() {
+        let path = format!(
+            "/tmp/opencode/store-task-if-absent-{}.db",
+            std::process::id()
+        );
+        let url = format!("sqlite://{path}?mode=rwc");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path}-shm"));
+        let _ = std::fs::remove_file(format!("{path}-wal"));
+
+        let mut store = SqliteStore::new(StoreConfig {
+            backend: BackendKind::SqliteWal,
+            database_url: url,
+            fail_closed_on_audit_error: true,
+        })
+        .unwrap();
+        store.connect().await.unwrap();
+        store.migrate().await.unwrap();
+
+        let initial = TaskRecord {
+            id: "t-atomic".into(),
+            token_id: "tok-1".into(),
+            scopes: r#"["tool.invoke"]"#.into(),
+            budget: 5,
+            expires_at: "100".into(),
+            revoked: true,
+            revocation_reason: Some("revoked-in-sqlite".into()),
+            ..Default::default()
+        };
+        store.create_task_if_absent(initial.clone()).await.unwrap();
+
+        let err = store
+            .create_task_if_absent(TaskRecord {
+                id: "t-atomic".into(),
+                token_id: "tok-2".into(),
+                scopes: r#"["tool.admin"]"#.into(),
+                budget: 99,
+                expires_at: "999".into(),
+                revoked: false,
+                revocation_reason: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)));
+
+        let stored = store.get_task("t-atomic").await.unwrap().unwrap();
+        assert!(stored.revoked);
+        assert_eq!(
+            stored.revocation_reason.as_deref(),
+            Some("revoked-in-sqlite")
+        );
+        assert_eq!(stored.scopes, initial.scopes);
+        assert_eq!(stored.token_id, "tok-1");
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{path}-shm"));
