@@ -296,14 +296,20 @@ pub fn status(client: &Client) -> Result<(), String> {
     Ok(())
 }
 
-pub fn tasks(client: &Client) -> Result<(), String> {
-    let tasks = client.tasks()?;
+pub fn tasks(client: &Client, limit: Option<u32>, offset: u32) -> Result<(), String> {
+    let page = client.tasks(limit, offset)?;
+    let shown = page.tasks.len();
     println!("ID\tTOKEN\tBUDGET\tEXPIRES\tREVOKED");
-    for t in tasks {
+    for t in page.tasks {
         println!(
             "{}\t{}\t{}\t{}\t{}",
             t.id, t.token_id, t.budget, t.expires_at, t.revoked
         );
+    }
+    if page.has_more {
+        // stderr, so piped stdout stays a clean table.
+        let next = page.offset as usize + shown;
+        eprintln!("more tasks available: showing {shown}, use --offset {next} for the next page");
     }
     Ok(())
 }

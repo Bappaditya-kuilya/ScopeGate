@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::model::{
     ApprovalListView, ApprovalRecordView, ApprovalView, AuditQueryView, Envelope, Health, Metrics,
-    PolicyView, Ready, TaskListView, TaskRecordView, VerifyReport,
+    PolicyView, Ready, TaskListView, VerifyReport,
 };
 
 /// Join a base URL and a path with exactly one slash.
@@ -130,10 +130,13 @@ impl Client {
         metrics_from_text(status, body)
     }
 
-    pub fn tasks(&self) -> Result<Vec<TaskRecordView>, String> {
-        self.get_envelope::<TaskListView>("/v1/tasks")?
-            .into_result()
-            .map(|v| v.tasks)
+    /// One page of tasks. `limit: None` leaves the page size to the gateway.
+    pub fn tasks(&self, limit: Option<u32>, offset: u32) -> Result<TaskListView, String> {
+        let mut path = format!("/v1/tasks?offset={offset}");
+        if let Some(limit) = limit {
+            path.push_str(&format!("&limit={limit}"));
+        }
+        self.get_envelope::<TaskListView>(&path)?.into_result()
     }
 
     pub fn approvals(&self, status: Option<&str>) -> Result<Vec<ApprovalRecordView>, String> {

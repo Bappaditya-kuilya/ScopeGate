@@ -263,7 +263,58 @@ async fn pg_live_tasks_upsert_get_list() {
         vec!["t1", "t2"]
     );
 }
+#[ignore = "requires SCOPEGATE_PG_URL"]
+#[tokio::test]
+async fn pg_live_list_tasks_paginates() {
+    let (store, _url, _pg_guard) = match connected_store().await {
+        Some(s) => s,
+        None => {
+            eprintln!("SKIP pg_live_list_tasks_paginates: {PG_URL_ENV} is not set");
+            return;
+        }
+    };
 
+    for i in 0..150 {
+        store
+            .upsert_task(TaskRecord {
+                id: format!("t{i:03}"),
+                token_id: "tok".into(),
+                scopes: "[]".into(),
+                budget: 1,
+                expires_at: "x".into(),
+                ..Default::default()
+            })
+            .await
+            .expect("postgres seed task");
+    }
+
+    let page2 = store
+        .list_tasks(TaskQuery {
+            limit: Some(100),
+            offset: Some(100),
+            ..Default::default()
+        })
+        .await
+        .expect("postgres list tasks page 2");
+    assert_eq!(page2.len(), 50);
+    assert_eq!(page2[0].id, "t100");
+
+    let past_end = store
+        .list_tasks(TaskQuery {
+            limit: Some(100),
+            offset: Some(150),
+            ..Default::default()
+        })
+        .await
+        .expect("postgres list tasks past end");
+    assert!(past_end.is_empty());
+
+    let all = store
+        .list_tasks(TaskQuery::default())
+        .await
+        .expect("postgres list all tasks");
+    assert_eq!(all.len(), 150);
+}
 #[ignore = "requires SCOPEGATE_PG_URL"]
 #[tokio::test]
 async fn pg_live_approvals_create_get_list_resolve_and_duplicate_conflict() {

@@ -437,8 +437,11 @@ async fn v1_tasks(
     json_response(resp)
 }
 
-async fn v1_tasks_list(State(state): State<SharedState>) -> Response {
-    let resp = api::handle_v1_tasks_list(&state).await;
+async fn v1_tasks_list(
+    State(state): State<SharedState>,
+    Query(req): Query<api::TaskListQueryRequest>,
+) -> Response {
+    let resp = api::handle_v1_tasks_list(&state, req).await;
     json_response(resp)
 }
 
@@ -889,6 +892,94 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert!(body.is_empty());
+    }
+
+    async fn seed_tasks(state: &SharedState, count: usize) {
+        let store = state.store.as_ref().unwrap();
+        for i in 0..count {
+            store
+                .upsert_task(store::TaskRecord {
+                    id: format!("t{i:03}"),
+                    token_id: "tok".into(),
+                    scopes: "[]".into(),
+                    budget: 1,
+                    expires_at: "x".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn get_json(state: &SharedState, uri: &str) -> (StatusCode, serde_json::Value) {
+        let res = router(state.clone())
+            .oneshot(admin_auth(uri))
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        // Query-parse rejections are plain text, not the JSON envelope.
+        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn v1_tasks_list_returns_second_page() {
+        let state = app_state();
+        seed_tasks(&state, 150).await;
+
+        let (status, body) = get_json(&state, "/v1/tasks?limit=100&offset=100").await;
+
+        assert_eq!(status, StatusCode::OK);
+        let tasks = body["body"]["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 50);
+        assert_eq!(tasks[0]["id"], "t100");
+        assert_eq!(body["body"]["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn v1_tasks_list_default_page_signals_more() {
+        let state = app_state();
+        seed_tasks(&state, 150).await;
+
+        let (status, body) = get_json(&state, "/v1/tasks").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["body"]["tasks"].as_array().unwrap().len(), 100);
+        assert_eq!(body["body"]["has_more"], true);
+    }
+
+    #[tokio::test]
+    async fn v1_tasks_list_exact_page_has_no_more() {
+        let state = app_state();
+        seed_tasks(&state, 100).await;
+
+        let (_, body) = get_json(&state, "/v1/tasks?limit=100").await;
+
+        assert_eq!(body["body"]["tasks"].as_array().unwrap().len(), 100);
+        assert_eq!(body["body"]["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn v1_tasks_list_rejects_zero_and_negative_limits() {
+        let state = app_state();
+        for uri in ["/v1/tasks?limit=0", "/v1/tasks?limit=-1"] {
+            let (status, _) = get_json(&state, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_tasks_list_clamps_oversized_limit() {
+        let state = app_state();
+        seed_tasks(&state, 501).await;
+
+        let (status, body) = get_json(&state, "/v1/tasks?limit=4294967295").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["body"]["tasks"].as_array().unwrap().len(), 500);
+        assert_eq!(body["body"]["limit"], 500);
+        assert_eq!(body["body"]["has_more"], true);
     }
 
     #[tokio::test]

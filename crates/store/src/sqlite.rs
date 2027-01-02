@@ -1938,6 +1938,48 @@ mod tests {
 
     #[cfg(feature = "sqlite-sqlx")]
     #[tokio::test]
+    async fn sqlite_list_tasks_paginates() {
+        let store = setup("tasks_page").await;
+        for i in 0..150 {
+            store
+                .upsert_task(TaskRecord {
+                    id: format!("t{i:03}"),
+                    token_id: "tok".into(),
+                    scopes: "[]".into(),
+                    budget: 1,
+                    expires_at: "x".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+
+        let page2 = store
+            .list_tasks(TaskQuery {
+                limit: Some(100),
+                offset: Some(100),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page2.len(), 50);
+        assert_eq!(page2[0].id, "t100");
+
+        let past_end = store
+            .list_tasks(TaskQuery {
+                limit: Some(100),
+                offset: Some(150),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(past_end.is_empty());
+        let all = store.list_tasks(TaskQuery::default()).await.unwrap();
+        assert_eq!(all.len(), 150);
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
     async fn sqlite_taint_snapshot_for_missing_task_persists_without_link() {
         let store = setup("taint_missing_task").await;
         store

@@ -196,9 +196,39 @@ pub struct TaskRecordView {
     pub audit_verified: Option<bool>,
 }
 
+/// Rows returned by a list endpoint when the client sends no `limit`.
+pub const DEFAULT_PAGE_LIMIT: u32 = 100;
+/// Most rows a list endpoint returns per request; larger limits are clamped.
+///
+/// Enforced here and not in the store: audit sealing/verification and approval
+/// rehydration use the same store queries and must read every row.
+pub const MAX_PAGE_LIMIT: u32 = 500;
+
+/// Resolve a client-supplied `limit`: default when omitted, error on 0, clamp above the max.
+fn resolve_page_limit(limit: Option<u32>) -> Result<u32, &'static str> {
+    match limit {
+        None => Ok(DEFAULT_PAGE_LIMIT),
+        Some(0) => Err("limit must be at least 1"),
+        Some(n) => Ok(n.min(MAX_PAGE_LIMIT)),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListQueryRequest {
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskListResponse {
     pub tasks: Vec<TaskRecord>,
+    /// Limit actually applied, after defaulting and clamping.
+    pub limit: u32,
+    pub offset: u32,
+    /// True when more tasks exist after this page.
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,18 +735,37 @@ pub async fn handle_v1_tasks(
     }
 }
 
-pub async fn handle_v1_tasks_list(state: &AppState) -> ApiResponse<TaskListResponse> {
+pub async fn handle_v1_tasks_list(
+    state: &AppState,
+    req: TaskListQueryRequest,
+) -> ApiResponse<TaskListResponse> {
+    let limit = match resolve_page_limit(req.limit) {
+        Ok(limit) => limit,
+        Err(msg) => return ApiResponse::bad_request(msg),
+    };
+    let offset = req.offset.unwrap_or(0);
     let Some(store) = &state.store else {
         return ApiResponse::unavailable("store unavailable (fail-closed)");
     };
     match store
         .list_tasks(TaskQuery {
-            limit: Some(100),
+            // One extra row tells us whether another page exists.
+            limit: Some(limit + 1),
+            offset: Some(offset),
             ..Default::default()
         })
         .await
     {
-        Ok(tasks) => ApiResponse::ok(TaskListResponse { tasks }),
+        Ok(mut tasks) => {
+            let has_more = tasks.len() > limit as usize;
+            tasks.truncate(limit as usize);
+            ApiResponse::ok(TaskListResponse {
+                tasks,
+                limit,
+                offset,
+                has_more,
+            })
+        }
         Err(e) => map_store_err(e),
     }
 }
@@ -2095,7 +2144,7 @@ mod tests {
             assert_eq!(resp.status, HttpStatus::Ok);
             let body = resp.body.unwrap();
             assert_eq!(body.state, "allowed");
-            let list = handle_v1_tasks_list(&st).await;
+            let list = handle_v1_tasks_list(&st, TaskListQueryRequest::default()).await;
             assert_eq!(list.body.unwrap().tasks.len(), 1);
         });
     }
@@ -3032,7 +3081,7 @@ mod tests {
 
             let got = handle_v1_task_get(&st2, "t1").await;
             assert_eq!(got.status, HttpStatus::Ok);
-            let list = handle_v1_tasks_list(&st2).await;
+            let list = handle_v1_tasks_list(&st2, TaskListQueryRequest::default()).await;
             assert_eq!(list.status, HttpStatus::Ok);
             assert_eq!(list.body.unwrap().tasks.len(), 1);
 
