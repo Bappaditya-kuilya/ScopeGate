@@ -1,9 +1,6 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
-    <img src="assets/brand/banner-light.svg" alt="ScopeGate — Least-privilege MCP gateway for AI agents">
-  </picture>
-</h1>
+# <img src="assets/brand/scopegate.svg" height="56" alt=""> ScopeGate
+
+<sub><b>Rust</b> · MCP Gateway · Cedar Policy · Biscuit Tokens · Fail-Closed · Tamper-Evident Audit · Least-Privilege</sub>
 
 Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.5.0-beta.1` is published as a prerelease tag (binaries, SBOMs, provenance attestations, multi-arch container images). Not production-ready and no security or release sign-off.**
 
