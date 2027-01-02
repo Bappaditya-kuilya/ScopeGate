@@ -3304,12 +3304,18 @@ mod tests {
 
     #[test]
     fn attenuation_internal_errors_are_not_forbidden() {
-        assert_eq!(attenuation_error(TokenError::Internal).0, HttpStatus::InternalServerError);
+        assert_eq!(
+            attenuation_error(TokenError::Internal).0,
+            HttpStatus::InternalServerError
+        );
         assert_eq!(
             attenuation_error(TokenError::MissingSigningKey).0,
             HttpStatus::InternalServerError
         );
-        assert_eq!(attenuation_error(TokenError::Revoked).0, HttpStatus::Forbidden);
+        assert_eq!(
+            attenuation_error(TokenError::Revoked).0,
+            HttpStatus::Forbidden
+        );
     }
 
     #[test]
