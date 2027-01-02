@@ -4,7 +4,7 @@ use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::body::Bytes;
 use axum::extract::Request;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware;
 use axum::middleware::Next;
@@ -143,9 +143,9 @@ async fn timeout_middleware(request: Request, next: Next, request_timeout_secs: 
     }
 }
 
-/// Body-size middleware: rejects requests whose `content-length` exceeds
-/// `max_body_bytes` before the body is read (413). Header-based; clients
-/// without a content-length header are not size-limited here.
+/// Body-size fast path: rejects requests whose `content-length` exceeds
+/// `max_body_bytes` before the body is read (413). Bodies without that header
+/// (e.g. chunked) are capped while being read by the routers' `DefaultBodyLimit`.
 async fn body_limit_middleware(request: Request, next: Next, max_body_bytes: usize) -> Response {
     if let Some(len) = request
         .headers()
@@ -206,7 +206,8 @@ pub fn agent_router(state: SharedState) -> Router {
         .route_layer(middleware::from_fn(move |request: Request, next: Next| {
             let semaphore = semaphore.clone();
             async move { concurrency_middleware(request, next, semaphore).await }
-        }));
+        }))
+        .layer(DefaultBodyLimit::max(max_body_bytes));
     app.with_state(state)
 }
 
@@ -258,7 +259,8 @@ pub fn admin_router(state: SharedState) -> Router {
         .route_layer(middleware::from_fn(move |request: Request, next: Next| {
             let semaphore = semaphore.clone();
             async move { concurrency_middleware(request, next, semaphore).await }
-        }));
+        }))
+        .layer(DefaultBodyLimit::max(max_body_bytes));
     app.with_state(state)
 }
 
@@ -310,7 +312,8 @@ pub fn router(state: SharedState) -> Router {
         .route_layer(middleware::from_fn(move |request: Request, next: Next| {
             let semaphore = semaphore.clone();
             async move { concurrency_middleware(request, next, semaphore).await }
-        }));
+        }))
+        .layer(DefaultBodyLimit::max(max_body_bytes));
     app.with_state(state)
 }
 
@@ -1814,5 +1817,140 @@ token_sha256 = "{}"
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// Small limit for streamed-body tests: far below axum's own 2 MB default,
+    /// so a 413 can only come from `max_body_bytes`.
+    const SMALL_BODY_LIMIT: usize = 1024;
+    const MCP_PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+    fn app_state_with_body_limit(max_body_bytes: usize) -> SharedState {
+        let store = Arc::new(store::InMemoryStore::default()) as Arc<dyn store::Store>;
+        let mut state = AppState::fail_closed().with_store(store);
+        state.config.admin_token_sha256 = Some(TEST_ADMIN_TOKEN_SHA256.to_string());
+        state.config.max_body_bytes = max_body_bytes;
+        Arc::new(state)
+    }
+
+    /// Valid JSON padded with trailing spaces to exactly `len` bytes.
+    fn padded_json(json: &str, len: usize) -> Vec<u8> {
+        let mut body = json.as_bytes().to_vec();
+        assert!(body.len() <= len);
+        body.resize(len, b' ');
+        body
+    }
+
+    /// POST `json` padded to `len` bytes as a multi-chunk stream without Content-Length.
+    async fn post_streamed(app: Router, uri: &str, json: &str, len: usize) -> StatusCode {
+        let chunks: Vec<Result<Bytes, Infallible>> = padded_json(json, len)
+            .chunks(len.div_ceil(4))
+            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+            .collect();
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {TEST_ADMIN_TOKEN}"))
+            .body(Body::from_stream(tokio_stream::iter(chunks)))
+            .unwrap();
+        assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn agent_router_rejects_streamed_body_over_limit() {
+        let app = agent_router(app_state_with_body_limit(SMALL_BODY_LIMIT));
+        let status = post_streamed(app, "/mcp", MCP_PING, SMALL_BODY_LIMIT + 1).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn admin_router_rejects_streamed_body_over_limit() {
+        // /v1/audit reads the body through `Json`, the revoke route through `Bytes`.
+        for uri in ["/v1/audit", "/v1/tasks/task-1/revoke"] {
+            let app = admin_router(app_state_with_body_limit(SMALL_BODY_LIMIT));
+            let status = post_streamed(app, uri, "{}", SMALL_BODY_LIMIT + 1).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn combined_router_rejects_streamed_body_over_limit() {
+        for (uri, json) in [("/mcp", MCP_PING), ("/v1/audit", "{}")] {
+            let app = router(app_state_with_body_limit(SMALL_BODY_LIMIT));
+            let status = post_streamed(app, uri, json, SMALL_BODY_LIMIT + 1).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_body_at_or_under_limit_succeeds_on_all_routers() {
+        for len in [SMALL_BODY_LIMIT - 1, SMALL_BODY_LIMIT] {
+            let state = app_state_with_body_limit(SMALL_BODY_LIMIT);
+            for (app, uri, json) in [
+                (agent_router(state.clone()), "/mcp", MCP_PING),
+                (admin_router(state.clone()), "/v1/audit", "{}"),
+                (router(state.clone()), "/mcp", MCP_PING),
+                (router(state.clone()), "/v1/audit", "{}"),
+            ] {
+                let status = post_streamed(app, uri, json, len).await;
+                assert_eq!(status, StatusCode::OK, "{uri} with {len} bytes");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn default_config_rejects_streamed_body_just_over_one_mib() {
+        let state = app_state();
+        assert_eq!(state.config.max_body_bytes, 1_048_576);
+        let status = post_streamed(agent_router(state), "/mcp", MCP_PING, 1_048_576 + 1).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn configured_limit_above_axum_default_accepts_larger_body() {
+        const MIB: usize = 1024 * 1024;
+        let state = app_state_with_body_limit(4 * MIB);
+        for (app, uri, json) in [
+            (agent_router(state.clone()), "/mcp", MCP_PING),
+            (admin_router(state.clone()), "/v1/audit", "{}"),
+            (router(state.clone()), "/mcp", MCP_PING),
+        ] {
+            let status = post_streamed(app, uri, json, 3 * MIB).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_listener_rejects_chunked_mcp_post_over_limit() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = agent_router(app_state_with_body_limit(SMALL_BODY_LIMIT));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let mut raw = b"POST /mcp HTTP/1.1\r\nHost: localhost\r\n\
+            Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        for chunk in padded_json(MCP_PING, SMALL_BODY_LIMIT + 1).chunks(512) {
+            raw.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            raw.extend_from_slice(chunk);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(&raw).await.unwrap();
+        let mut status_line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            BufReader::new(stream).read_line(&mut status_line),
+        )
+        .await
+        .expect("gateway must answer")
+        .unwrap();
+        server.abort();
+        assert!(status_line.starts_with("HTTP/1.1 413 "), "{status_line:?}");
     }
 }
