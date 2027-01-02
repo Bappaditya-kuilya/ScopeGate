@@ -270,8 +270,8 @@ fn init_cli_generates_distinct_os_random_tokens_matching_config_hash() {
 
 #[cfg(unix)]
 #[test]
-fn init_refuses_dangling_symlink_and_cleans_staged_key_when_config_staging_fails() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+fn init_refuses_dangling_symlink() {
+    use std::os::unix::fs::symlink;
 
     let dir = unique_dir("unix-edge");
     fs::create_dir_all(&dir).unwrap();
@@ -290,33 +290,35 @@ fn init_refuses_dangling_symlink_and_cleans_staged_key_when_config_staging_fails
     );
     assert!(!key_path.exists(), "key must not be written");
 
-    // Read-only config parent directory exercises cleanup after key temp staging starts.
-    let ro_dir = dir.join("readonly");
-    fs::create_dir_all(&ro_dir).unwrap();
-    let mut perms = fs::metadata(&ro_dir).unwrap().permissions();
-    perms.set_mode(0o555);
-    fs::set_permissions(&ro_dir, perms).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
 
-    let ro_cfg = ro_dir.join("scopegate.toml");
-    let staged_key = dir.join("staged.key");
-    let res = scopegate_ctl::commands::init(ro_cfg.to_str().unwrap(), staged_key.to_str().unwrap());
-    assert!(res.is_err(), "init must fail when config dir is read-only");
+#[test]
+fn init_cleans_staged_files_when_config_placement_fails() {
+    let dir = unique_dir("placement-failure");
+    let subdir = dir.join("sub");
+    fs::create_dir_all(&subdir).unwrap();
+    let key = dir.join("root.key");
+    // Both paths start absent. Once the staged key is placed, the config
+    // points at that same file, so no-overwrite config placement must fail.
+    let config = subdir.join("..").join("root.key");
+    let err = scopegate_ctl::commands::init(config.to_str().unwrap(), key.to_str().unwrap())
+        .expect_err("config placement must refuse to overwrite the newly placed key");
     assert!(
-        !staged_key.exists(),
-        "key must not exist after config staging failure"
+        err.starts_with(&format!(
+            "refusing to overwrite existing file: {}",
+            config.display()
+        )),
+        "expected config placement to fail after staging, got: {err}"
     );
-    let leftovers: Vec<_> = fs::read_dir(&dir)
+    assert!(!key.exists(), "the newly placed key must be rolled back");
+    assert!(!config.exists(), "the config must not be created");
+    let remaining: Vec<_> = fs::read_dir(&dir)
         .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .map(|entry| entry.unwrap().path())
         .collect();
-    assert!(
-        leftovers.is_empty(),
-        "staged temp files must be cleaned up, found: {leftovers:?}"
-    );
+    assert_eq!(remaining, [subdir.clone()], "no staged files may remain");
+    assert!(fs::read_dir(&subdir).unwrap().next().is_none());
 
-    let mut restore = fs::metadata(&ro_dir).unwrap().permissions();
-    restore.set_mode(0o755);
-    let _ = fs::set_permissions(&ro_dir, restore);
     let _ = fs::remove_dir_all(&dir);
 }
