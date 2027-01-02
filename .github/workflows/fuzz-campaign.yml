@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
+      # The repository toolchain file selects stable; force nightly for cargo-fuzz.
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +64,7 @@ jobs:
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       - name: Prepare exact corpus cache namespace
-        id: corpus-cache
+        id: corpus-cache-namespace
         env:
           CACHE_REF: ${{ github.ref }}
         run: |
@@ -72,12 +74,13 @@ jobs:
       # Hex-encoding the full ref prevents branch-name prefixes from sharing caches.
       # zizmor: ignore[cache-poisoning] -- cache contents are inputs, not executable code; refs are isolated.
       - name: Restore persistent corpus
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: corpus-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: fuzz/corpus
-          key: ${{ format('{0}-{1}-{2}', steps.corpus-cache.outputs.namespace, github.run_id, github.run_attempt) }}
+          key: ${{ format('{0}-{1}-{2}', steps.corpus-cache-namespace.outputs.namespace, github.run_id, github.run_attempt) }}
           restore-keys: |
-            ${{ format('{0}-', steps.corpus-cache.outputs.namespace) }}
+            ${{ format('{0}-', steps.corpus-cache-namespace.outputs.namespace) }}
 
       - name: Run bounded fuzz campaign
         env:
@@ -102,6 +105,14 @@ jobs:
 
           FUZZ_DURATION_SECONDS="$duration_seconds" \
             bash scripts/fuzz_campaign.sh "${targets[@]}"
+
+      # Save progress after failures too, but never after cancellation or a failed restore.
+      - name: Save persistent corpus
+        if: ${{ !cancelled() && steps.corpus-cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus
+          key: ${{ steps.corpus-cache.outputs.cache-primary-key }}
 
       - name: Upload corpus
         if: always()

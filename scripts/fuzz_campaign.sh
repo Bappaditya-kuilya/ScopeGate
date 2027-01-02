@@ -114,6 +114,16 @@ echo "[fuzz_campaign] building cargo-fuzz targets (nightly Rust required) ..."
 "$CARGO_BIN" "${build_args[@]}"
 
 FAIL=0
+FAIL_STATUS=1
+
+record_failure() {
+  local status="$1"
+  if [[ "$FAIL" -eq 0 && "$status" -ne 0 ]]; then
+    FAIL_STATUS="$status"
+  fi
+  FAIL=1
+}
+
 for target in "${TARGETS[@]}"; do
   prepare_corpus "$target"
   echo "[fuzz_campaign] running $target ..."
@@ -138,21 +148,27 @@ for target in "${TARGETS[@]}"; do
   set -e
 
   if [[ -n "$SEED_FILE" ]]; then
+    # Detect libFuzzer output before adding the injected input itself as an artifact.
+    crash_artifact="$(find "$ARTIFACT_DIR/$target" -type f -print -quit)"
+    if [[ -n "$crash_artifact" && "$status" -ne 0 ]]; then
+      echo "[fuzz_campaign] injected seed crashed as expected (artifact: $crash_artifact); failing for triage" >&2
+    elif [[ -n "$crash_artifact" ]]; then
+      echo "[fuzz_campaign] seed replay failed: runner exited zero despite crash artifact: $crash_artifact" >&2
+    elif [[ "$status" -ne 0 ]]; then
+      echo "[fuzz_campaign] seed replay failed: runner exited with status $status without crash evidence" >&2
+    else
+      echo "[fuzz_campaign] seed replay failed: injected seed did not trigger a crash" >&2
+    fi
     # Keep the negative-test input even when libFuzzer does not write an artifact.
     cp "$SEED_FILE" "$ARTIFACT_DIR/$target/injected-seed"
-    if [[ "$status" -eq 0 ]]; then
-      echo "[fuzz_campaign] ERROR: injected seed did not trigger a crash" >&2
-    else
-      echo "[fuzz_campaign] injected seed crashed as expected; failing for triage" >&2
-    fi
     # This mode is intentionally a negative test: the workflow must go red.
-    FAIL=1
+    record_failure "$status"
   elif [[ "$status" -ne 0 ]]; then
     echo "[fuzz_campaign] ERROR: $target exited with status $status" >&2
-    FAIL=1
+    record_failure "$status"
   elif find "$ARTIFACT_DIR/$target" -type f -print -quit | grep -q .; then
     echo "[fuzz_campaign] ERROR: $target produced a crash artifact despite exiting zero" >&2
-    FAIL=1
+    record_failure 0
   else
     echo "[fuzz_campaign] ok: $target"
   fi
@@ -160,6 +176,6 @@ done
 
 if [[ "$FAIL" -ne 0 ]]; then
   echo "[fuzz_campaign] FAILURES DETECTED; inspect uploaded crash artifacts" >&2
-  exit 1
+  exit "$FAIL_STATUS"
 fi
 echo "[fuzz_campaign] all fuzz targets passed"

@@ -34,6 +34,8 @@ artifact = next(
 if artifact is None:
     raise SystemExit(2)
 pathlib.Path(artifact).mkdir(parents=True, exist_ok=True)
+if os.environ.get("FAKE_CARGO_INFRA_ERROR") in ("1", target):
+    raise SystemExit(2)
 target_index = args.index(target)
 if target_index + 1 < len(args) and args[target_index + 1] != "--":
     input_path = pathlib.Path(args[target_index + 1])
@@ -66,6 +68,7 @@ class FuzzCampaignTests(unittest.TestCase):
         )
         self.env.pop("FUZZ_SEED_BASE64", None)
         self.env.pop("FAKE_CARGO_CRASH", None)
+        self.env.pop("FAKE_CARGO_INFRA_ERROR", None)
 
     def run_campaign(self, *targets: str, env: dict[str, str] | None = None):
         command_env = self.env.copy()
@@ -117,6 +120,22 @@ class FuzzCampaignTests(unittest.TestCase):
         self.assertIn("crashed as expected", result.stderr)
         artifact = self.work / "artifacts" / "fuzz_jsonrpc" / "injected-seed"
         self.assertEqual(artifact.read_bytes(), seed)
+
+    def test_infrastructure_failure_is_not_reported_as_a_crash(self) -> None:
+        seed = b"known panic input"
+        result = self.run_campaign(
+            "fuzz_jsonrpc",
+            env={
+                "FAKE_CARGO_INFRA_ERROR": "1",
+                "FUZZ_SEED_BASE64": base64.b64encode(seed).decode("ascii"),
+            },
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("seed replay failed", result.stderr)
+        self.assertNotIn("crashed as expected", result.stderr)
+        artifact_dir = self.work / "artifacts" / "fuzz_jsonrpc"
+        self.assertFalse((artifact_dir / "crash-fake").exists())
+        self.assertEqual((artifact_dir / "injected-seed").read_bytes(), seed)
 
     def test_non_crashing_seed_still_fails_and_preserves_input(self) -> None:
         seed = b"not a crash"
