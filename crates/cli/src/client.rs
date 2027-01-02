@@ -52,6 +52,8 @@ impl Client {
         let config = ureq::Agent::config_builder()
             // Read 4xx/5xx bodies so we can surface the gateway's fail-closed error.
             .http_status_as_error(false)
+            // Never replay admin mutations to a redirect destination.
+            .max_redirects(0)
             // Short timeout: the TUI makes seven sequential calls per refresh.
             .timeout_global(Some(Duration::from_secs(2)))
             .build();
@@ -188,7 +190,7 @@ impl Client {
 
 /// Keep the raw Prometheus body; only reject non-success HTTP statuses.
 pub fn metrics_from_text(status: u16, body: String) -> Result<Metrics, String> {
-    if status >= 400 {
+    if !(200..300).contains(&status) {
         return Err(format!("metrics unavailable (HTTP {status})"));
     }
     Ok(Metrics {

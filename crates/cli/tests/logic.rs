@@ -46,6 +46,12 @@ fn metrics_rejects_error_status() {
 }
 
 #[test]
+fn metrics_rejects_redirect_status() {
+    let err = metrics_from_text(302, "redirect".to_string()).expect_err("302 metrics");
+    assert!(err.contains("302"), "{err}");
+}
+
+#[test]
 fn envelope_ok_returns_body() {
     let json = r#"{"status":"Ok","body":{"status":"ok"},"fail_closed":false}"#;
     let env: Envelope<serde_json::Value> = serde_json::from_str(json).expect("valid envelope");
@@ -253,5 +259,137 @@ fn envelope_report_keeps_the_body_next_to_the_failure() {
     assert_eq!(
         failure.as_deref(),
         Some("gateway returned ServiceUnavailable (fail-closed)")
+    );
+}
+
+#[test]
+fn post_client_does_not_follow_redirects() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let destination_listener =
+        TcpListener::bind("127.0.0.1:0").expect("bind redirect destination");
+    destination_listener
+        .set_nonblocking(true)
+        .expect("make destination listener nonblocking");
+    let destination_url = format!(
+        "http://{}",
+        destination_listener.local_addr().expect("destination address")
+    );
+    let destination_hit = Arc::new(AtomicBool::new(false));
+    let destination_hit_thread = Arc::clone(&destination_hit);
+    let destination_thread = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            match destination_listener.accept() {
+                Ok((mut stream, _)) => {
+                    destination_hit_thread.store(true, Ordering::SeqCst);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect server");
+    redirect_listener
+        .set_nonblocking(true)
+        .expect("make redirect listener nonblocking");
+    let redirect_url = format!(
+        "http://{}",
+        redirect_listener.local_addr().expect("redirect server address")
+    );
+    let destination = destination_url.clone();
+    let redirect_thread = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            match redirect_listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(1)))
+                        .expect("set request read timeout");
+
+                    let mut request = [0u8; 2048];
+                    let request_len = stream
+                        .read(&mut request)
+                        .expect("read admin POST request");
+
+                    let request_line = String::from_utf8_lossy(&request[..request_len])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+
+                    assert!(
+                        request_line.starts_with("POST "),
+                        "expected an admin POST, received {request_line:?}"
+                    );
+
+                    let response = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+
+                    stream
+                        .write_all(response.as_bytes())
+                        .expect("send redirect response");
+
+                    return true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        false
+    });
+
+    // Run the real CLI in a child process and remove inherited proxy settings,
+    // matching the isolation used by the other loopback CLI tests.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scopegatectl"));
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        command
+            .env_remove(name)
+            .env_remove(name.to_ascii_lowercase());
+    }
+    let output = command
+        .args([
+            "--url",
+            &redirect_url,
+            "approvals",
+            "resolve",
+            "example",
+            "approve",
+        ])
+        .output()
+        .expect("run scopegatectl");
+
+    let redirect_response_sent = redirect_thread.join().expect("redirect server thread");
+    assert!(
+        redirect_response_sent,
+        "redirect server did not receive the admin POST and send the 302 response"
+    );
+    destination_thread.join().expect("destination server thread");
+
+    assert!(
+        !output.status.success(),
+        "a 302 response must make the CLI command fail"
+    );
+    assert!(
+        !destination_hit.load(Ordering::SeqCst),
+        "the redirected admin request reached the destination server"
     );
 }
