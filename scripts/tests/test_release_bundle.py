@@ -187,6 +187,27 @@ class ReleaseBundleTests(unittest.TestCase):
                 release_bundle.safe_name(bad)
         self.assertEqual(release_bundle.safe_name("scopegate-v0.5.0.tar.gz"), "scopegate-v0.5.0.tar.gz")
 
+    def test_check_artifact_rejects_bool_size_and_non_hex_sha256(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("release_bundle", SCRIPT)
+        assert spec and spec.loader
+        release_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release_bundle)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifact = root / "app.bin"
+            artifact.write_bytes(b"a")
+            digest = sha256(b"a")
+
+            with self.assertRaises(release_bundle.BundleError):
+                release_bundle.check_artifact(root, {"name": "app.bin", "sha256": digest, "size": True})
+            with self.assertRaises(release_bundle.BundleError):
+                release_bundle.check_artifact(root, {"name": "app.bin", "sha256": "z" * 64, "size": 1})
+            with self.assertRaises(release_bundle.BundleError):
+                release_bundle.check_artifact(root, {"name": "app.bin", "sha256": digest.upper(), "size": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

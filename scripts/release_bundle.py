@@ -91,9 +91,9 @@ def check_artifact(base: Path, entry: object) -> dict[str, object]:
     name = safe_name(entry.get("name"))
     expected_hash = entry.get("sha256")
     expected_size = entry.get("size")
-    if not isinstance(expected_hash, str) or len(expected_hash) != 64:
+    if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
         raise BundleError(f"{base}: invalid sha256 for {name}")
-    if not isinstance(expected_size, int) or expected_size < 0:
+    if isinstance(expected_size, bool) or not isinstance(expected_size, int) or expected_size < 0:
         raise BundleError(f"{base}: invalid size for {name}")
     path = base / name
     if not path.is_file():
