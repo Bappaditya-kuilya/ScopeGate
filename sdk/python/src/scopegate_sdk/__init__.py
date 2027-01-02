@@ -519,7 +519,11 @@ class _HttpApprovals(ApprovalsAPI):
         return self._client.request("GET", self._client.endpoint("approvals"), params=params)
 
     def get(self, approval_id: str) -> ApprovalRequest:
-        resp = self._client.request("GET", f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id)}")
+        if not isinstance(approval_id, str) or not approval_id.strip():
+            raise ScopeGateError("approval_id must be non-empty")
+        resp = self._client.request(
+            "GET", f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id, safe='')}"
+        )
         raw = resp if isinstance(resp, Mapping) else {"value": resp}
         body = raw.get("body") if isinstance(raw, Mapping) else None
         rec = body if isinstance(body, Mapping) else (dict(raw) if isinstance(raw, Mapping) else {})
@@ -536,6 +540,8 @@ class _HttpApprovals(ApprovalsAPI):
         return self._client.create_approval(payload)
 
     def resolve(self, approval_id: str, decision: str, reason: Optional[str] = None) -> ApprovalRequest:
+        if not isinstance(approval_id, str) or not approval_id.strip():
+            raise ScopeGateError("approval_id must be non-empty")
         payload: Dict[str, Any] = {"id": approval_id, "action": decision, "decision": decision}
         if reason:
             payload["reason"] = reason
@@ -543,7 +549,7 @@ class _HttpApprovals(ApprovalsAPI):
         try:
             resp = self._client.request(
                 "POST",
-                f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id)}/resolve",
+                f"{self._client.endpoint('approvals')}/{urllib.parse.quote(approval_id, safe='')}/resolve",
                 json_body={k: v for k, v in {"action": decision, "decision": decision, "reason": reason}.items() if v is not None},
             )
         except ScopeGateHTTPError as e:

@@ -35,3 +35,7 @@ path = "src/yaml.rs"
 [[bin]]
 name = "fuzz_config"
 path = "src/config.rs"
+
+[[bin]]
+name = "fuzz_resp"
+path = "src/resp.rs"

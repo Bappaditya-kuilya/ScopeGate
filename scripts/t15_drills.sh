@@ -3,7 +3,7 @@
 # 3 Redis kill SSE fallback, 4 load test (PG), 5 PG backup/restore drill.
 # No set -e: collect PASS/FAIL per drill, exit 0 iff all PASS (SKIP+0 iff no docker).
 # Knobs: T15_PG_PORT=54335 T15_REDIS_PORT=56380 T15_GW_PORT=18089 T15_HEALTH_POLL_SECS=1
-# T15_EVIDENCE_DIR (default e2e/logs/<UTC>-t15) T15_PG_IMAGE=postgres:15-alpine
+# T15_EVIDENCE_DIR (default e2e/logs/<UTC>-t15) T15_PG_IMAGE=postgres:16-alpine
 # T15_REDIS_IMAGE=redis:7-alpine SCOPEGATE_GATEWAY_BIN (optional override).
 # Env verified in crates/gateway/src/config.rs: GATEWAY_STORE_BACKEND,
 # GATEWAY_DATABASE_URL (precedence: GATEWAY_STORE_URL>SCOPEGATE_STORE_URL>
@@ -12,7 +12,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"
 T15_PG_PORT="${T15_PG_PORT:-54335}"; T15_REDIS_PORT="${T15_REDIS_PORT:-56380}"; T15_GW_PORT="${T15_GW_PORT:-18089}"; T15_HEALTH_POLL_SECS="${T15_HEALTH_POLL_SECS:-1}"
-PG_IMAGE="${T15_PG_IMAGE:-postgres:15-alpine}"; REDIS_IMAGE="${T15_REDIS_IMAGE:-redis:7-alpine}"
+PG_IMAGE="${T15_PG_IMAGE:-postgres:16-alpine}"; REDIS_IMAGE="${T15_REDIS_IMAGE:-redis:7-alpine}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 EVIDENCE_DIR="${T15_EVIDENCE_DIR:-$ROOT/e2e/logs/${STAMP}-t15}"; mkdir -p "$EVIDENCE_DIR"
 EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"
