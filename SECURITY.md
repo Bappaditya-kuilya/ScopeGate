@@ -40,7 +40,7 @@ The latest published prerelease is `v0.5.0-beta.1` (signed checksums, SBOMs, pro
   - `[[rule]]` resource globs (`*`/`?`) compile as exact literal matches under Cedar 4.15; use exact resources or a Cedar policy.
   - Secret scrubbing is heuristic (resolved values plus known secret marker patterns), not a guarantee against encoded, transformed, or semantic exfiltration. Postgres/Redis paths are not part of the default local gate.
   - Audit append-before-return and keyed verification are proven on covered MCP/mutating admin API paths; they are not proven for every lifecycle, background, or future path.
-  - Fuzzing evidence is a short smoke run, not a long fuzz campaign. The load baseline is a 30 s loopback smoke run with `target_met: false`, not production capacity or a hot-path proof.
+  - Fuzzing evidence currently consists of short smoke runs. A bounded scheduled cargo-fuzz campaign with persistent corpora is configured but awaiting execution evidence; this is not continuous fuzzing or a security sign-off. The load baseline is a 30 s loopback smoke run with `target_met: false`, not production capacity or a hot-path proof.
   - Release workflow hardening (native four-target build matrix, CycloneDX SBOMs, keyless Sigstore checksum signing, GitHub artifact provenance attestations, native-arch multi-arch GHCR images) is implemented in the beta path; `v0.5.0-beta.1` is published as a prerelease with signed artifacts — still not production-ready or security-signed-off. Compatibility CI builds and smoke-tests the CLI on Linux/macOS x86_64/aarch64; it is not a full cross-platform runtime/security validation.
 
 For factual limits, see [`README.md`](README.md), [`docs/QUICKSTART.md`](docs/QUICKSTART.md), and [`docs/RELEASE.md`](docs/RELEASE.md).

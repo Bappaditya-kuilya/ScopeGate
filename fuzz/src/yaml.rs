@@ -1,3 +1,5 @@
+#![cfg_attr(fuzzing, no_main)]
+
 //! Fuzz target: hand-written YAML-scopes parser and Cedar compiler.
 //! Feeds arbitrary bytes through `compile_yaml_scopes_to_cedar` (and when
 //! compilation succeeds, `CedarPolicyEngine::compile`); must never panic
@@ -7,6 +9,7 @@
 
 use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
 use scopegate_core::policy_yaml::compile_yaml_scopes_to_cedar;
+#[cfg(not(fuzzing))]
 use std::panic;
 
 fn fuzz(data: &[u8]) {
@@ -17,6 +20,12 @@ fn fuzz(data: &[u8]) {
     }
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     let corpus: Vec<Vec<u8>> = vec![
         // Bundled example policy.

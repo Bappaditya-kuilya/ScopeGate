@@ -1,29 +1,41 @@
+#![cfg_attr(fuzzing, no_main)]
 
 use gateway::state::event_bus::RespParser;
+#[cfg(not(fuzzing))]
 use std::panic;
 
+#[cfg(not(fuzzing))]
 const RANDOM_CASES: usize = 2000;
+#[cfg(not(fuzzing))]
 const RANDOM_LEN: usize = 1024;
 
-fn exercise(data: &[u8]) {
-    let result = panic::catch_unwind(|| {
-        let mut parser = RespParser::default();
+fn fuzz(data: &[u8]) {
+    let mut parser = RespParser::default();
 
-        // Feed the input in chunks to exercise split-feed handling.
-        for chunk in data.chunks(7) {
-            if parser.feed(chunk).is_err() {
-                break;
-            }
-
-            match parser.next_frame() {
-                Ok(Some(_)) | Ok(None) | Err(_) => {}
-            }
+    // Feed the input in chunks to exercise split-feed handling.
+    for chunk in data.chunks(7) {
+        if parser.feed(chunk).is_err() {
+            break;
         }
-    });
 
+        match parser.next_frame() {
+            Ok(Some(_)) | Ok(None) | Err(_) => {}
+        }
+    }
+}
+
+#[cfg(not(fuzzing))]
+fn exercise(data: &[u8]) {
+    let result = panic::catch_unwind(|| fuzz(data));
     assert!(result.is_ok(), "RESP parser panicked");
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     let corpus: Vec<Vec<u8>> = vec![
         b"*3\r\n$7\r\nmessage\r\n$5\r\ntopic\r\n$5\r\nhello\r\n".to_vec(),

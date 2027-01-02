@@ -1,8 +1,8 @@
-# ScopeGate Parser Fuzz Smoke Targets
+# ScopeGate Parser Fuzz Targets
 
-Standalone release binaries for smoke-testing ScopeGate's ingress and parser boundaries without requiring `cargo-fuzz` or a nightly Rust toolchain.
+Standalone release binaries for smoke-testing ScopeGate's ingress and parser boundaries without requiring `cargo-fuzz` or a nightly Rust toolchain, with optional coverage-guided campaign support.
 
-> **Scope note:** `scripts/fuzz_smoke.sh` is a short deterministic + PRNG smoke check for CI and local regression screening. It is **not** a long-running coverage-guided fuzz campaign and does not constitute security sign-off.
+> **Scope note:** `scripts/fuzz_smoke.sh` is a short deterministic + PRNG smoke check for CI and local regression screening. It is not a campaign by itself. The optional cargo-fuzz campaign described below provides bounded coverage-guided runs; neither mode constitutes security sign-off.
 
 ## Running the fuzz smoke suite
 
@@ -26,6 +26,32 @@ cargo run --release --locked --manifest-path fuzz/Cargo.toml --bin fuzz_config
 ```
 
 In CI, the `fence` job in `.github/workflows/scaffold-checks.yml` runs `bash scripts/fuzz_smoke.sh`.
+
+## Running the coverage-guided campaign
+
+The six targets also support `cargo-fuzz` through the optional `campaign` feature. This mode requires nightly Rust and a C++ compiler; the stable smoke build does not enable `libfuzzer-sys`.
+
+The **Fuzz campaign** workflow (`.github/workflows/fuzz-campaign.yml`) runs nightly at 04:23 UTC. It builds with nightly Rust, installs `cargo-fuzz` 0.13.2, and runs each of the six targets for six minutes (36 minutes total), with a 60-minute job limit. Corpus directories are cached per ref and seeded from `fuzz/seed_corpus/` plus the bundled YAML and TOML examples. Corpus and crash artifacts are uploaded after every run. A nonzero fuzzer exit or a crash artifact fails the job.
+
+To run the same bounded campaign locally, select nightly and install the pinned runner:
+
+```bash
+rustup override set nightly
+cargo install cargo-fuzz --version 0.13.2 --locked
+bash scripts/fuzz_campaign.sh
+# Optional: shorten a local run or select one target.
+FUZZ_DURATION_SECONDS=60 bash scripts/fuzz_campaign.sh fuzz_jsonrpc
+# Restore the repository's stable default when finished.
+rustup override unset
+```
+
+The runner accepts target names as arguments. `FUZZ_DURATION_SECONDS` defaults to `360` and is capped at `3600`; `FUZZ_MAX_LEN` defaults to `4096`. Generated `fuzz/corpus/`, `fuzz/artifacts/`, and `fuzz/injected/` directories are ignored by Git.
+
+### Manual dispatch and crash-seed replay
+
+Use **Actions → Fuzz campaign → Run workflow** to dispatch manually. Choose `all` for a normal campaign or one target for a focused run. `duration_minutes` accepts 1–6 so the six-target campaign remains within the job bound.
+
+For the negative acceptance test, select exactly one target and provide a non-empty known crashing input as base64 in `crash_seed_base64`. The workflow replays only that input, intentionally exits nonzero, and uploads the supplied input as `injected-seed` together with any libFuzzer crash artifact. A seed that does not crash also fails with a clear error and preserves the input for diagnosis. Do not commit or publicly post sensitive crash inputs; triage potential vulnerabilities privately as described in [`SECURITY.md`](../SECURITY.md).
 
 ## Fuzz targets
 
@@ -54,7 +80,7 @@ Each target runs a deterministic smoke `corpus` followed by `2000` pseudo-random
 
 ## Reproducing and reporting a failure
 
-1. Rerun the failing binary. Inputs are fixed, so the same corpus entry or `randomized input <i>` fails again. `fuzz_config` needs a count greater than `<i>`.
+1. For a smoke failure, rerun the failing binary. Inputs are fixed, so the same corpus entry or `randomized input <i>` fails again. `fuzz_config` needs a count greater than `<i>`. For a campaign failure, replay the uploaded artifact with `cargo fuzz run --features campaign <target> <artifact>` under nightly Rust, or use the manual seed-replay input.
 2. Add the input to the target's corpus as a regression case, and fix the parser rather than the expectation.
 3. If the failure could affect a running gateway, such as a crash or an accepted malformed config, report it privately as described in [`SECURITY.md`](../SECURITY.md). Do not open a public issue with the input.
 
@@ -87,8 +113,8 @@ Any panic in a corpus or randomized input causes the binary to print `FAILURES D
 ### Adding a new fuzz target
 
 1. Create `fuzz/src/<target>.rs` with:
-   - a `fuzz(data: &[u8])` function exercising the parser/boundary,
-   - a `main()` function that runs a deterministic `corpus` and a fixed-seed xorshift PRNG loop inside `std::panic::catch_unwind`, exiting `1` on any panic.
+   - `#![cfg_attr(fuzzing, no_main)]` and a `#[cfg(fuzzing)] libfuzzer_sys::fuzz_target!` wrapper around a `fuzz(data: &[u8])` function exercising the parser/boundary,
+   - a `#[cfg(not(fuzzing))] main()` function that runs a deterministic `corpus` and a fixed-seed xorshift PRNG loop inside `std::panic::catch_unwind`, exiting `1` on any panic. Gate smoke-only imports and helpers with `#[cfg(not(fuzzing))]`.
 2. Add a `[[bin]]` entry in `fuzz/Cargo.toml`:
    ```toml
    [[bin]]

@@ -1,3 +1,5 @@
+#![cfg_attr(fuzzing, no_main)]
+
 //! Fuzz target: Cedar policy compilation.
 //! Feeds arbitrary text through CedarPolicyEngine::compile; must never panic
 //! (invalid policy text returns Err, fail-closed).
@@ -5,6 +7,7 @@
 //! Run: cargo run --release -p scopegate-fuzz --bin fuzz_policy
 
 use scopegate_core::policy::cedar_adapter::CedarPolicyEngine;
+#[cfg(not(fuzzing))]
 use std::panic;
 
 fn fuzz(data: &[u8]) {
@@ -13,6 +16,12 @@ fn fuzz(data: &[u8]) {
     let _: Result<CedarPolicyEngine, _> = CedarPolicyEngine::compile(text);
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     let corpus: Vec<Vec<u8>> = vec![
         b"".to_vec(),

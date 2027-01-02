@@ -1,3 +1,5 @@
+#![cfg_attr(fuzzing, no_main)]
+
 //! Fuzz target: Biscuit capability token verification.
 //! Feeds arbitrary bytes through Biscuit::from_base64 + engine.verify; must
 //! never panic (fail-closed on malformed/tampered tokens).
@@ -11,6 +13,7 @@
 //! Run: cargo run --release -p scopegate-fuzz --bin fuzz_token
 
 use scopegate_core::token::{biscuit_adapter::BiscuitTokenEngine, VerificationContext};
+#[cfg(not(fuzzing))]
 use std::panic;
 
 fn fuzz(data: &[u8]) {
@@ -22,6 +25,12 @@ fn fuzz(data: &[u8]) {
     let _ = engine.verify(std::str::from_utf8(data).unwrap_or(""), &ctx);
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     let corpus: Vec<Vec<u8>> = vec![
         b"".to_vec(),

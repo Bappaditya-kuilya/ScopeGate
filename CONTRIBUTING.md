@@ -13,7 +13,7 @@ ScopeGate is a pre-beta preview. Keep contributions factual, scoped, tested, and
 - Do not claim runtime or security guarantees, release status, or verification results that are not implemented and evidenced by tests/artifacts.
 - Never weaken, skip, or ignore a test to get green. Do not label anything production-ready before all beta/release gates pass.
 - Current state: gateway has Cedar as the single MCP decision source with a starter pack and filtered `tools/list`; split agent/admin listeners with fail-closed admin bearer auth; optional keyed HMAC audit signatures plus fail-closed append-before-return on covered MCP/mutating API paths; four-eyes approvals bound to `args_hash`; transport-edge credential injection/canary scrubbing; request timeout/body/concurrency guards.
-- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hosted demo, live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, long fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
+- Known incomplete areas: security sign-off, native TLS (use a reverse proxy), hosted demo, live PostgreSQL validation beyond the PR/release `pg-tests` jobs (which run the ignored tests explicitly against Postgres 16; a passing release gate run is still pending), Postgres/HA/S2 validation, continuous fuzz campaigns, and production load proof. `v0.5.0-beta.1` is published as a prerelease with signed artifacts via the hardened release workflow (multi-target binaries, SBOMs, keyless signing/attestations, multi-arch images, compatibility CI) — still not production-ready or security-signed-off. `scopegate.toml.example` has permissive demo rules, not a secure default.
 - Coordinate cross-lane edits; avoid changing files outside the scope you own.
 
 ## Contributor lanes
@@ -66,7 +66,8 @@ python3 -m pip install -r bench/requirements.txt
 python3 -m unittest discover -s scripts/tests -v   # release bundle assembler/verifier tests
 python3 -m pytest bench -q                 # unconfigured baseline: 39 passed, 9 xfailed
 ./bench/ci_artifacts.sh matrix            # managed live-gateway matrix, fresh ports/data
-bash scripts/fuzz_smoke.sh                # builds and runs 5 parser fuzz smoke targets
+bash scripts/fuzz_smoke.sh                # builds and runs 6 parser fuzz smoke targets
+# Optional nightly campaign: see fuzz/README.md for scripts/fuzz_campaign.sh setup.
 bash scripts/run_load_test.sh             # 30 s loopback load smoke baseline; target_met=false
 ```
 

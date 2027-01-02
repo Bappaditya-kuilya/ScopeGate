@@ -1,3 +1,5 @@
+#![cfg_attr(fuzzing, no_main)]
+
 //! Fuzz target: strict gateway TOML config parser.
 //! Feeds arbitrary bytes through the production `parse_gateway_config_strict`
 //! (TOML deserialization plus post-parse validation); must never panic, and
@@ -10,11 +12,15 @@
 //! Longer local run: append `-- <randomized input count>` (default 2000).
 
 use gateway::config::parse_gateway_config_strict;
+#[cfg(not(fuzzing))]
 use std::panic;
 
+#[cfg(not(fuzzing))]
 const DEFAULT_RANDOMIZED: usize = 2000;
+#[cfg(not(fuzzing))]
 const RANDOM_LEN: usize = 1024;
 
+#[cfg(not(fuzzing))]
 /// Outcome a corpus input must produce, so that a fail-open regression is
 /// reported as well as a panic.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +45,7 @@ fn fuzz(data: &[u8]) -> bool {
     }
 }
 
+#[cfg(not(fuzzing))]
 fn corpus() -> Vec<(&'static str, Expect, Vec<u8>)> {
     use Expect::*;
     let mut inputs: Vec<(&'static str, Expect, Vec<u8>)> = vec![
@@ -167,6 +174,7 @@ fn corpus() -> Vec<(&'static str, Expect, Vec<u8>)> {
     inputs
 }
 
+#[cfg(not(fuzzing))]
 /// Runs one input; returns false when it panicked or missed its expectation.
 fn check(name: &str, expect: Expect, input: &[u8]) -> bool {
     let shown = String::from_utf8_lossy(&input[..input.len().min(256)]);
@@ -192,6 +200,7 @@ fn check(name: &str, expect: Expect, input: &[u8]) -> bool {
     }
 }
 
+#[cfg(not(fuzzing))]
 fn next(state: &mut u64) -> u64 {
     *state = state
         .wrapping_mul(6364136223846793005)
@@ -199,6 +208,12 @@ fn next(state: &mut u64) -> u64 {
     *state >> 33
 }
 
+#[cfg(fuzzing)]
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    let _ = fuzz(data);
+});
+
+#[cfg(not(fuzzing))]
 fn main() {
     let randomized = match std::env::args().nth(1) {
         None => DEFAULT_RANDOMIZED,

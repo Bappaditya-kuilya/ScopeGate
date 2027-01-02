@@ -21,7 +21,7 @@ Quality and evidence gates (run fresh on candidate commit; record SHA + outputs)
 - [ ] Attack bench unconfigured: python3 -m pytest bench -q (expected 39 passed, 9 xfailed)
 - [ ] Managed matrix: BENCH_OUT_DIR=bench/artifacts bash bench/ci_artifacts.sh matrix
       (expected fresh artifacts: baseline/enforce 48 passed/0 xfailed; dryrun 46 passed/2 xfailed)
-- [ ] Fuzz smoke: bash scripts/fuzz_smoke.sh (5 targets)
+- [ ] Fuzz smoke: bash scripts/fuzz_smoke.sh (6 targets)
 - [ ] Load smoke baseline: bash scripts/run_load_test.sh (30 s loopback; target_met=false; not G3/production proof)
 
 Docs, security, and clean-clone proof
