@@ -23,6 +23,7 @@ crossterm = "0.29"
 scopegate-core = { path = "../core", package = "core", features = ["biscuit", "sha2"] }
 sha2 = "0.10"
 hex = "0.4"
+getrandom = "0.2"
 biscuit-auth = { version = "7" }
 toml = "0.8"
 uuid.workspace = true

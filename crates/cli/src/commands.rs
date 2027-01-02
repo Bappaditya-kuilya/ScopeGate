@@ -58,34 +58,130 @@ fn read_root_key(path: &Path) -> Result<biscuit_auth::PrivateKey, String> {
         .map_err(|e| format!("invalid root key: {e:?}"))
 }
 
-fn write_root_key(path: &Path, key: &biscuit_auth::PrivateKey) -> Result<(), String> {
+fn create_temp_path(target: &Path) -> Result<std::path::PathBuf, String> {
+    let mut suffix = [0u8; 8];
+    getrandom::getrandom(&mut suffix).map_err(|e| format!("failed to read OS randomness: {e}"))?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid target path {}", target.display()))?;
+    let tmp_name = format!(".{name}.tmp.{}", hex::encode(suffix));
+    Ok(match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => std::path::PathBuf::from(tmp_name),
+    })
+}
+
+fn ensure_parent_dir(path: &Path, label: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create key dir: {e}"))?;
-    }
-    let mut file = fs::File::create(path).map_err(|e| format!("cannot create {path:?}: {e}"))?;
-    file.write_all(&key.to_bytes())
-        .map_err(|e| format!("cannot write {path:?}: {e}"))?;
-    // Mode 0600
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = file
-            .metadata()
-            .map_err(|e| format!("cannot stat {path:?}: {e}"))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(path, perms).map_err(|e| format!("cannot set key perms: {e}"))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create {label} dir: {e}"))?;
+        }
     }
     Ok(())
 }
 
-pub fn init(config: &str, key_path: &str) -> Result<(), String> {
-    let key_path = Path::new(key_path);
-    let key = biscuit_auth::PrivateKey::new();
-    write_root_key(key_path, &key)?;
+fn write_temp_file(path: &Path, contents: &[u8], secret_mode: bool) -> Result<(), String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if secret_mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = secret_mode;
 
+    let mut file = opts
+        .open(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    file.write_all(contents)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("cannot sync {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    if secret_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file
+            .metadata()
+            .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
+            .permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(path, perms)
+            .map_err(|e| format!("cannot set key perms on {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn path_exists_or_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn place_new_file(tmp: &Path, target: &Path) -> Result<(), String> {
+    fs::hard_link(tmp, target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "refusing to overwrite existing file: {} (re-run with --force to replace)",
+                target.display()
+            )
+        } else {
+            format!("cannot place {}: {e}", target.display())
+        }
+    })?;
+    let _ = fs::remove_file(tmp);
+    Ok(())
+}
+
+fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    if path_exists_or_symlink(target) {
+        fs::remove_file(target).map_err(|e| format!("cannot replace {}: {e}", target.display()))?;
+    }
+    fs::rename(tmp, target).map_err(|e| format!("cannot place {}: {e}", target.display()))
+}
+
+fn generate_admin_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|e| format!("failed to read OS randomness for admin token: {e}"))?;
+    Ok(hex::encode(bytes))
+}
+
+pub fn init(config: &str, key_path: &str) -> Result<(), String> {
+    init_with_options(config, key_path, false)
+}
+
+pub fn init_with_options(config: &str, key_path: &str, force: bool) -> Result<(), String> {
+    let config_path = Path::new(config);
+    let key_path = Path::new(key_path);
+
+    if config_path == key_path {
+        return Err("config path and key path must be different files".to_string());
+    }
+    if config_path.is_dir() {
+        return Err(format!("config path {config} is a directory"));
+    }
+    if key_path.is_dir() {
+        return Err(format!("key path {} is a directory", key_path.display()));
+    }
+
+    if !force {
+        let existing: Vec<String> = [config_path, key_path]
+            .into_iter()
+            .filter(|p| path_exists_or_symlink(p))
+            .map(|p| p.display().to_string())
+            .collect();
+        if !existing.is_empty() {
+            return Err(format!(
+                "refusing to overwrite existing file(s): {} (re-run with --force to replace)",
+                existing.join(", ")
+            ));
+        }
+    }
+
+    let key = biscuit_auth::PrivateKey::new();
     let pub_hex = hex::encode(key.public().to_bytes());
-    let admin_token: String = (0..32).map(|_| format!("{:02x}", rand_byte())).collect();
+    let admin_token = generate_admin_token()?;
     let admin_sha = hex::encode(sha2::Sha256::digest(admin_token.as_bytes()).as_slice());
 
     let file_config = FileConfig {
@@ -105,21 +201,65 @@ pub fn init(config: &str, key_path: &str) -> Result<(), String> {
         ..Default::default()
     };
     let toml = toml::to_string(&file_config).map_err(|e| format!("serialize config: {e}"))?;
-    fs::write(config, &toml).map_err(|e| format!("cannot write {config}: {e}"))?;
+
+    ensure_parent_dir(key_path, "key")?;
+    ensure_parent_dir(config_path, "config")?;
+
+    let key_tmp = create_temp_path(key_path)?;
+    let cfg_tmp = create_temp_path(config_path)?;
+
+    if let Err(e) = write_temp_file(&key_tmp, &key.to_bytes(), true) {
+        let _ = fs::remove_file(&key_tmp);
+        return Err(e);
+    }
+    if let Err(e) = write_temp_file(&cfg_tmp, toml.as_bytes(), false) {
+        let _ = fs::remove_file(&key_tmp);
+        let _ = fs::remove_file(&cfg_tmp);
+        return Err(e);
+    }
+
+    let prev_key_bytes = if force && key_path.is_file() {
+        fs::read(key_path).ok()
+    } else {
+        None
+    };
+
+    let place_key = if force {
+        replace_file(&key_tmp, key_path)
+    } else {
+        place_new_file(&key_tmp, key_path)
+    };
+    if let Err(e) = place_key {
+        let _ = fs::remove_file(&key_tmp);
+        let _ = fs::remove_file(&cfg_tmp);
+        return Err(e);
+    }
+
+    let place_cfg = if force {
+        replace_file(&cfg_tmp, config_path)
+    } else {
+        place_new_file(&cfg_tmp, config_path)
+    };
+    if let Err(e) = place_cfg {
+        let _ = fs::remove_file(&cfg_tmp);
+        if let Some(prev) = prev_key_bytes {
+            if let Ok(rollback_tmp) = create_temp_path(key_path) {
+                if write_temp_file(&rollback_tmp, &prev, true).is_ok() {
+                    let _ = replace_file(&rollback_tmp, key_path);
+                } else {
+                    let _ = fs::remove_file(&rollback_tmp);
+                }
+            }
+        } else {
+            let _ = fs::remove_file(key_path);
+        }
+        return Err(e);
+    }
 
     println!("init: wrote {config}");
     println!("init: wrote {} (mode 0600)", key_path.display());
     println!("ADMIN_TOKEN={admin_token}  (store it now — shown once)");
     Ok(())
-}
-
-fn rand_byte() -> u8 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    std::time::SystemTime::now().hash(&mut hasher);
-    std::process::id().hash(&mut hasher);
-    (hasher.finish() & 0xff) as u8
 }
 
 pub fn token_issue(agent: &str, scope: &str, ttl_secs: u64, max_calls: u32) -> Result<(), String> {
