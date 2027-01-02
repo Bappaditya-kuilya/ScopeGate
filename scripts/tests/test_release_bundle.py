@@ -187,6 +187,24 @@ class ReleaseBundleTests(unittest.TestCase):
                 release_bundle.safe_name(bad)
         self.assertEqual(release_bundle.safe_name("scopegate-v0.5.0.tar.gz"), "scopegate-v0.5.0.tar.gz")
 
+    def test_validate_cyclonedx_rejects_blank_spec_version_and_bad_components(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("release_bundle", SCRIPT)
+        assert spec and spec.loader
+        release_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(release_bundle)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sbom = Path(tmp) / "sbom.cdx.json"
+            sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "   ", "components": []}), encoding="utf-8")
+            with self.assertRaises(release_bundle.BundleError):
+                release_bundle.validate_cyclonedx(sbom)
+
+            sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": ["bad"]}), encoding="utf-8")
+            with self.assertRaises(release_bundle.BundleError):
+                release_bundle.validate_cyclonedx(sbom)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -205,11 +205,13 @@ def validate_cyclonedx(path: Path, require_components: bool = False) -> None:
         raise BundleError(f"{path}: SBOM must be a JSON object")
     if data.get("bomFormat") != "CycloneDX":
         raise BundleError(f"{path}: bomFormat is not CycloneDX")
-    if not isinstance(data.get("specVersion"), str) or not data.get("specVersion"):
+    if not isinstance(data.get("specVersion"), str) or not data["specVersion"].strip():
         raise BundleError(f"{path}: missing specVersion")
     components = data.get("components", [])
     if not isinstance(components, list):
         raise BundleError(f"{path}: components must be a list when present")
+    if any(not isinstance(item, dict) for item in components):
+        raise BundleError(f"{path}: components entries must be JSON objects")
     if require_components and not components:
         raise BundleError(f"{path}: expected non-empty components")
 
