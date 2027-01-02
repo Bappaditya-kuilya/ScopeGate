@@ -471,6 +471,115 @@ impl InMemoryRateLimitTracker {
         }
     }
 
+    /// Enforce configured window rate limits without charging token `max_calls`
+    /// (`total_calls`) or unit budget. Used for exempt MCP methods.
+    pub fn enforce_rate_windows(
+        &mut self,
+        token_id: impl Into<String>,
+        tool: impl Into<String>,
+        now: u64,
+    ) -> LimitDecision {
+        let token_id = token_id.into();
+        let tool = tool.into();
+        let decision = self.check_rate_windows(&token_id, &tool, now);
+        if !decision.is_allowed() {
+            return decision;
+        }
+        if self.limits.per_token_window.is_none() && self.limits.per_token_tool_window.is_none() {
+            return decision;
+        }
+        let state = self.tokens.entry(token_id).or_default();
+        if let Some(limit) = self.limits.per_token_window {
+            state.token_window.record(now, limit);
+        }
+        if let Some(limit) = self.limits.per_token_tool_window {
+            state
+                .tool_windows
+                .entry(tool)
+                .or_default()
+                .record(now, limit);
+        }
+        self.mutation_count = self.mutation_count.saturating_add(1);
+        decision
+    }
+
+    fn check_rate_windows(&self, token_id: &str, tool: &str, now: u64) -> LimitDecision {
+        let state = self.tokens.get(token_id);
+        let mut reasons = Vec::new();
+        let rate_limit = self
+            .limits
+            .per_token_tool_window
+            .map(|limit| {
+                let calls = state
+                    .and_then(|s| s.tool_windows.get(tool))
+                    .map(|w| w.snapshot(now, limit).0)
+                    .unwrap_or(0);
+                RateLimitHint {
+                    calls_in_window: calls,
+                    limit: limit.max_calls,
+                    exceeded: calls >= limit.max_calls,
+                }
+            })
+            .or_else(|| {
+                self.limits.per_token_window.map(|limit| {
+                    let calls = state
+                        .map(|s| s.token_window.snapshot(now, limit).0)
+                        .unwrap_or(0);
+                    RateLimitHint {
+                        calls_in_window: calls,
+                        limit: limit.max_calls,
+                        exceeded: calls >= limit.max_calls,
+                    }
+                })
+            });
+        if rate_limit.as_ref().is_some_and(|h| h.exceeded) {
+            reasons.push("rate limit exceeded".into());
+        }
+        let decision = if reasons.is_empty() {
+            PolicyDecision::Permit
+        } else {
+            PolicyDecision::RequireApproval
+        };
+        LimitDecision {
+            decision,
+            reasons,
+            rate_limit,
+            budget: None,
+            call_count: None,
+        }
+    }
+
+    /// Atomically enforce a signed-token `max_calls` cap against `total_calls`.
+    /// Caller must hold any outer lock for the duration when concurrent requests
+    /// share this tracker; other configured limits are applied via `enforce` only
+    /// when the token cap has remaining capacity, and denied attempts do not consume.
+    pub fn reserve_token_max_calls(
+        &mut self,
+        token_id: impl Into<String>,
+        tool: impl Into<String>,
+        now: u64,
+        budget_units: u64,
+        max_calls: u32,
+    ) -> LimitDecision {
+        let token_id = token_id.into();
+        let tool = tool.into();
+        let already = self.token_total_calls(&token_id);
+        if already >= max_calls {
+            return LimitDecision {
+                decision: PolicyDecision::RequireApproval,
+                reasons: vec!["token budget exhausted".into()],
+                rate_limit: None,
+                budget: None,
+                call_count: Some(CallCountHint {
+                    count: already,
+                    limit: Some(max_calls),
+                    exceeded: true,
+                }),
+            };
+        }
+        self.enforce(token_id, tool, now, budget_units)
+    }
+
     /// Check limits/budget for an isolated per-task bucket `(token, task)`.
     /// This enables per-token/tool/task enforcement as feasible without changing
     /// existing token-scoped behavior.
@@ -721,6 +830,40 @@ mod tests {
         assert!(d.reasons.iter().any(|r| r.contains("budget")));
         // other token independent
         assert!(tracker.check("b", "x", 0, 1).is_allowed());
+    }
+
+    #[test]
+    fn reserve_token_max_calls_denies_at_cap_without_consuming() {
+        let mut tracker = InMemoryRateLimitTracker::default();
+        tracker.consume("t", "a", 0, 0);
+        let denied = tracker.reserve_token_max_calls("t", "b", 1, 0, 1);
+        assert_eq!(denied.decision, PolicyDecision::RequireApproval);
+        assert!(denied
+            .reasons
+            .iter()
+            .any(|r| r.contains("token budget exhausted")));
+        assert_eq!(tracker.token_total_calls("t"), 1);
+        let ok = tracker.reserve_token_max_calls("u", "a", 1, 0, 2);
+        assert!(ok.is_allowed());
+        assert_eq!(tracker.token_total_calls("u"), 1);
+    }
+
+    #[test]
+    fn enforce_rate_windows_does_not_charge_total_calls() {
+        let mut tracker = InMemoryRateLimitTracker::new(Limits {
+            per_token_window: Some(WindowLimit {
+                max_calls: 1,
+                window_secs: 60,
+            }),
+            ..Limits::default()
+        });
+        assert!(tracker
+            .enforce_rate_windows("t", "tools/list", 10)
+            .is_allowed());
+        assert_eq!(tracker.token_total_calls("t"), 0);
+        let denied = tracker.enforce_rate_windows("t", "tools/list", 11);
+        assert_eq!(denied.decision, PolicyDecision::RequireApproval);
+        assert_eq!(tracker.token_total_calls("t"), 0);
     }
 
     #[test]

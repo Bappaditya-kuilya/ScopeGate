@@ -621,6 +621,8 @@ fn fail_closed_code_for_context(reason: &str) -> i64 {
     }
 }
 
+/// MCP methods that do not consume a signed token's `max_calls` budget.
+/// Configured per-token window rate limits still apply to these methods.
 fn is_exempt_method(method: &str) -> bool {
     matches!(method, "initialize" | "tools/list" | "ping")
 }
@@ -985,47 +987,90 @@ async fn validate_token_auth(
     Ok(())
 }
 
+async fn persist_rate_tracker_mutation(state: &AppState, mutated: bool) -> Result<(), String> {
+    if !mutated {
+        return Ok(());
+    }
+    state
+        .rate_limit_snapshot_dirty
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    if state.config.runtime_hooks.enable_rate_limit_state
+        && state.config.runtime_hooks.persist_rate_limit_state
+        && state.store.is_some()
+    {
+        state
+            .persist_rate_limit_snapshot_to_store()
+            .await
+            .map_err(|e| format!("rate_limit_snapshot_persist_failed:{e}"))?;
+    }
+    Ok(())
+}
+
+fn rate_tracker_denial(reasons: &[String]) -> String {
+    if reasons.is_empty() {
+        "rate_or_budget_limited".into()
+    } else {
+        format!("rate_or_budget_limited:{}", reasons.join(","))
+    }
+}
+
 async fn apply_rate_tracker(
     state: &AppState,
     token_key: &str,
     action: &str,
+    method: &str,
     now: u64,
     units: u64,
+    token_max_calls: Option<u32>,
 ) -> Result<(), String> {
+    if is_exempt_method(method) {
+        // Exempt methods skip token budget charging, but window rate limits still apply.
+        state.configure_rate_limit_state();
+        let (allowed, reasons, mutated) = {
+            let mut rt = state.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(tracker) = rt.as_mut() else {
+                return Ok(());
+            };
+            let before = tracker.mutation_count();
+            let decision = tracker.enforce_rate_windows(token_key, action, now);
+            let mutated = tracker.mutation_count() != before;
+            (decision.is_allowed(), decision.reasons, mutated)
+        };
+        persist_rate_tracker_mutation(state, mutated).await?;
+        return if allowed {
+            Ok(())
+        } else {
+            Err(rate_tracker_denial(&reasons))
+        };
+    }
+    // Zero-cap tokens stay exhausted even when rate-limit state is disabled and
+    // no tracker exists. Positive caps still require the tracker to count calls.
+    if token_max_calls == Some(0) {
+        return Err("token budget exhausted".into());
+    }
     state.configure_rate_limit_state();
-    let (decision, mutated) = {
+    if token_max_calls.is_some() {
+        state.ensure_token_budget_tracker();
+    }
+    let (allowed, reasons, mutated) = {
         let mut rt = state.rate_tracker.lock().unwrap_or_else(|e| e.into_inner());
         let Some(tracker) = rt.as_mut() else {
             return Ok(());
         };
         let before = tracker.mutation_count();
-        let decision = tracker.consume(token_key, action, now, units);
+        let decision = if let Some(max_calls) = token_max_calls {
+            tracker.reserve_token_max_calls(token_key, action, now, units, max_calls)
+        } else {
+            tracker.enforce(token_key, action, now, units)
+        };
         let mutated = tracker.mutation_count() != before;
-        (decision, mutated)
+        (decision.is_allowed(), decision.reasons, mutated)
     };
-    if mutated {
-        state
-            .rate_limit_snapshot_dirty
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        if state.config.runtime_hooks.enable_rate_limit_state
-            && state.config.runtime_hooks.persist_rate_limit_state
-            && state.store.is_some()
-        {
-            state
-                .persist_rate_limit_snapshot_to_store()
-                .await
-                .map_err(|e| format!("rate_limit_snapshot_persist_failed:{e}"))?;
-        }
-    }
-    if decision.is_allowed() {
+    persist_rate_tracker_mutation(state, mutated).await?;
+    if allowed {
         Ok(())
-    } else if decision.reasons.is_empty() {
-        Err("rate_or_budget_limited".into())
     } else {
-        Err(format!(
-            "rate_or_budget_limited:{}",
-            decision.reasons.join(",")
-        ))
+        Err(rate_tracker_denial(&reasons))
     }
 }
 
@@ -1566,61 +1611,35 @@ pub async fn handle_mcp_request_async_with_context(
     }
     if let Some(tok) = &provided_token {
         let token_key = tok.revocation_id.0.clone();
-        // Ensure rate tracker is initialized before budget check.
-        state.configure_rate_limit_state();
-        // Enforce per-token max_calls budget (sg_budget) at dispatch.
-        // Token budget is a hard cap: once reached, the token is exhausted.
-        if let Some(max_calls) = tok.budget.max_calls {
-            state.ensure_token_budget_tracker();
-            let already = {
-                let guard = state.rate_tracker.lock();
-                match guard {
-                    Ok(rt) => rt
-                        .as_ref()
-                        .map(|t| t.token_total_calls(&token_key))
-                        .unwrap_or(0),
-                    Err(_) => 0,
-                }
-            };
-            if already >= max_calls {
-                emit(
-                    state,
-                    "mcp.denied",
-                    "Token budget exhausted (fail-closed)",
-                    task_id.clone(),
-                );
-                if append_mcp_audit(
-                    state,
-                    task_id.clone(),
-                    &method,
-                    "deny",
-                    Some("token_budget_exhausted".into()),
-                    Some(digest(&parsed.to_string())),
-                    None,
-                )
-                .await
-                .is_err()
-                    && state.config.fail_closed
-                {
-                    return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
-                }
-                return jsonrpc_error(id, -32003, "Token budget exhausted (fail-closed)");
-            }
-        }
         let units = budget_hint.as_ref().map(|b| b.used.min(1)).unwrap_or(0);
-        if let Err(reason) = apply_rate_tracker(state, &token_key, &action, now, units).await {
-            emit(
-                state,
-                "mcp.denied",
-                "Rate/budget tracker denied (fail-closed)",
-                task_id.clone(),
-            );
+        if let Err(reason) = apply_rate_tracker(
+            state,
+            &token_key,
+            &action,
+            &method,
+            now,
+            units,
+            tok.budget.max_calls,
+        )
+        .await
+        {
+            let audit_reason = if reason.contains("token budget exhausted") {
+                "token_budget_exhausted".to_string()
+            } else {
+                reason.clone()
+            };
+            let deny_message = if audit_reason == "token_budget_exhausted" {
+                "Token budget exhausted (fail-closed)"
+            } else {
+                "Rate/budget tracker denied (fail-closed)"
+            };
+            emit(state, "mcp.denied", deny_message, task_id.clone());
             if append_mcp_audit(
                 state,
                 task_id.clone(),
                 &method,
                 "deny",
-                Some(reason),
+                Some(audit_reason),
                 Some(digest(&parsed.to_string())),
                 None,
             )
@@ -1630,7 +1649,7 @@ pub async fn handle_mcp_request_async_with_context(
             {
                 return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
             }
-            return jsonrpc_error(id, -32003, "Rate/budget tracker denied (fail-closed)");
+            return jsonrpc_error(id, -32003, deny_message);
         }
     }
 
@@ -5441,6 +5460,427 @@ permit(principal, action, resource);
         // Everything else (tool calls) is deny-all unless explicitly granted.
         assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "demo.echo").await);
         assert!(!policy_allows_mcp(&state, "anonymous", "tools/call", "gateway.health").await);
+    }
+
+    #[tokio::test]
+    async fn token_max_calls_skips_exempt_methods_then_enforces_tools_call() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = false;
+
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("exempt-budget-token"),
+            vec![
+                Scope::new("initialize"),
+                Scope::new("tools/list"),
+                Scope::new("tools/call"),
+            ],
+            Budget::limited(1),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+
+        let with_token = |id: i64, method: &str, params: Value| McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":method,"params":params
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let init = with_token(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion":"2024-11-05",
+                "capabilities":{},
+                "clientInfo":{"name":"test","version":"0"},
+                "token":encoded
+            }),
+        );
+        assert!(
+            handle_mcp_request_async(&state, init).await.ok,
+            "initialize with token must not burn max_calls"
+        );
+
+        let list = with_token(2, "tools/list", json!({"token": encoded}));
+        assert!(
+            handle_mcp_request_async(&state, list).await.ok,
+            "tools/list with token must not burn max_calls"
+        );
+
+        let call = |id: i64| {
+            with_token(
+                id,
+                "tools/call",
+                json!({"name":"gateway.health","token":encoded}),
+            )
+        };
+        assert!(
+            handle_mcp_request_async(&state, call(3)).await.ok,
+            "first tools/call must succeed"
+        );
+        let denied = handle_mcp_request_async(&state, call(4)).await;
+        assert!(!denied.ok, "second tools/call must be budget-denied");
+        let v: Value = serde_json::from_str(&denied.payload_json).unwrap();
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("budget exhausted"));
+    }
+
+    fn counting_stdio_state(
+        server_path: &std::path::Path,
+        counter_path: &std::path::Path,
+    ) -> AppState {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = false;
+        let python_command = if cfg!(windows) { "python" } else { "python3" };
+        let server = mcp_pool::UpstreamServerConfig::with_stdio(
+            "demo",
+            python_command,
+            vec![
+                server_path.to_string_lossy().to_string(),
+                counter_path.to_string_lossy().to_string(),
+            ],
+        );
+        state.config.mcp_upstreams = vec![crate::config::McpUpstreamConfig {
+            server,
+            pool: mcp_pool::UpstreamConfig::default(),
+        }];
+        state.config.mcp_default_upstream = Some("demo".into());
+        state
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn token_max_calls_enforces_cap_under_concurrent_tools_call() {
+        let dir = std::env::temp_dir().join(format!(
+            "scopegate-budget-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let server_path = dir.join("counting_mcp_server.py");
+        let counter_path = dir.join("upstream_calls.txt");
+        std::fs::write(
+            &server_path,
+            r#"
+import json, sys
+COUNTER = sys.argv[1]
+
+def write(msg):
+    sys.stdout.write(json.dumps(msg, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+def result(req_id, payload):
+    return {"jsonrpc": "2.0", "id": req_id, "result": payload}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if method == "initialize":
+        write(result(req_id, {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "scopegate-counting-stdio", "version": "0"},
+        }))
+    elif method == "notifications/initialized":
+        continue
+    elif method == "ping":
+        write(result(req_id, {}))
+    elif method == "tools/list":
+        write(result(req_id, {"tools": [{
+            "name": "demo.echo",
+            "description": "counting echo",
+            "inputSchema": {"type": "object"},
+        }]}))
+    elif method == "tools/call":
+        with open(COUNTER, "a", encoding="utf-8") as fh:
+            fh.write("1\n")
+        write(result(req_id, {
+            "content": [{"type": "text", "text": "ok"}],
+            "isError": False,
+            "structuredContent": {"ok": True, "tool": params.get("name")},
+        }))
+    elif req_id is not None:
+        write({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
+"#,
+        )
+        .expect("write counting server");
+
+        let mut state = counting_stdio_state(&server_path, &counter_path);
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("concurrent-budget-token"),
+            vec![Scope::new("tools/call")],
+            Budget::limited(5),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+
+        let init = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let init_resp = handle_mcp_request_async(&state, init).await;
+        assert!(init_resp.ok, "initialize: {}", init_resp.payload_json);
+
+        let state = std::sync::Arc::new(state);
+        let mut set = tokio::task::JoinSet::new();
+        for id in 0..32i64 {
+            let state = state.clone();
+            let encoded = encoded.clone();
+            set.spawn(async move {
+                let req = McpRequest {
+                    method: String::new(),
+                    payload_json: json!({
+                        "jsonrpc":"2.0","id":id,"method":"tools/call",
+                        "params":{"name":"demo.echo","arguments":{"n":id},"token":encoded}
+                    })
+                    .to_string(),
+                    upstream: None,
+                };
+                handle_mcp_request_async(&state, req).await
+            });
+        }
+
+        let mut successes = 0u32;
+        let mut budget_denials = 0u32;
+        let mut other = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            let resp = joined.expect("join task");
+            if resp.ok {
+                successes += 1;
+                continue;
+            }
+            let payload = resp.payload_json.to_ascii_lowercase();
+            if payload.contains("budget exhausted") {
+                budget_denials += 1;
+            } else {
+                other.push(resp.payload_json);
+            }
+        }
+
+        let upstream_dispatches = std::fs::read_to_string(&counter_path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let audit = state
+            .store
+            .as_ref()
+            .unwrap()
+            .query_audit(store::AuditQuery {
+                limit: Some(100),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let denial_audits = audit
+            .iter()
+            .filter(|e| {
+                e.decision == "deny" && e.reason.as_deref() == Some("token_budget_exhausted")
+            })
+            .count();
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            other.is_empty(),
+            "unexpected non-budget failures: {other:?}"
+        );
+        assert_eq!(
+            successes, 5,
+            "exactly five concurrent tools/call may succeed"
+        );
+        assert_eq!(
+            upstream_dispatches, 5,
+            "exactly five upstream tools/call dispatches"
+        );
+        assert_eq!(
+            budget_denials, 27,
+            "the other 27 requests must be budget-denied"
+        );
+        assert_eq!(
+            denial_audits, 27,
+            "each budget denial must append a token_budget_exhausted audit"
+        );
+    }
+
+    #[tokio::test]
+    async fn token_max_calls_zero_denied_when_rate_limit_state_disabled() {
+        let mut state = state_with_store();
+        state.config = permit_all_config();
+        state.config.runtime_hooks.enable_rate_limit_state = false;
+
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("zero-cap-disabled-tracker"),
+            vec![Scope::new("initialize"), Scope::new("tools/call")],
+            Budget::limited(0),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+
+        let init = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{
+                    "protocolVersion":"2024-11-05",
+                    "capabilities":{},
+                    "clientInfo":{"name":"test","version":"0"},
+                    "token":encoded
+                }
+            })
+            .to_string(),
+            upstream: None,
+        };
+        assert!(
+            handle_mcp_request_async(&state, init).await.ok,
+            "initialize remains exempt when max_calls=0"
+        );
+
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"gateway.health","token":encoded}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(!resp.ok, "max_calls=0 must deny even without a tracker");
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("budget exhausted"));
+    }
+
+    #[tokio::test]
+    async fn token_max_calls_exempt_methods_still_honor_window_limits() {
+        let mut state = state_with_store();
+        state.config = permit_all_config().with_rate_limits(scopegate_core::rate_limit::Limits {
+            per_token_window: Some(scopegate_core::rate_limit::WindowLimit {
+                max_calls: 2,
+                window_secs: 60,
+            }),
+            ..scopegate_core::rate_limit::Limits::default()
+        });
+        state.config.runtime_hooks.enable_rate_limit_state = true;
+        state.config.runtime_hooks.persist_rate_limit_state = false;
+
+        let key = biscuit_auth::PrivateKey::new();
+        state.config.biscuit_root_public_key = Some(key.public().to_bytes_hex());
+        let engine = BiscuitTokenEngine::new(key);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = TaskToken::new(
+            RevocationId::new("exempt-window-token"),
+            vec![
+                Scope::new("initialize"),
+                Scope::new("tools/list"),
+                Scope::new("tools/call"),
+            ],
+            Budget::limited(5),
+            Some(Expiry(now + 3600)),
+        );
+        let encoded = engine.issue(&token).expect("issue token");
+
+        let init = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{
+                    "protocolVersion":"2024-11-05",
+                    "capabilities":{},
+                    "clientInfo":{"name":"test","version":"0"},
+                    "token":encoded
+                }
+            })
+            .to_string(),
+            upstream: None,
+        };
+        assert!(handle_mcp_request_async(&state, init).await.ok);
+
+        let list = |id: i64| McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/list","params":{"token":encoded}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        assert!(
+            handle_mcp_request_async(&state, list(2)).await.ok,
+            "second exempt call still within the window"
+        );
+        let denied = handle_mcp_request_async(&state, list(3)).await;
+        assert!(!denied.ok, "tools/list must still hit the window limit");
+        let v: Value = serde_json::from_str(&denied.payload_json).unwrap();
+        let message = v["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            message.contains("rate") || message.contains("limit"),
+            "window denial message: {}",
+            v["error"]["message"]
+        );
+
+        let total_calls = state
+            .rate_tracker
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|tracker| tracker.token_total_calls("exempt-window-token"))
+            .unwrap_or(0);
+        assert_eq!(
+            total_calls, 0,
+            "exempt methods must not charge token max_calls"
+        );
     }
 
     #[tokio::test]
