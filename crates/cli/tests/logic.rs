@@ -1,7 +1,7 @@
 //! Small, network-free tests for the client's pure logic.
 //! These are written before the implementation (RED).
 
-use scopegate_ctl::client::{encode, join_url, metrics_from_text, resolve_action_to_decision};
+use scopegate_ctl::client::{encode, join_url, metrics_from_text, resolve_action_to_decision, Client};
 use scopegate_ctl::model::Envelope;
 
 #[test]
@@ -253,5 +253,87 @@ fn envelope_report_keeps_the_body_next_to_the_failure() {
     assert_eq!(
         failure.as_deref(),
         Some("gateway returned ServiceUnavailable (fail-closed)")
+    );
+}
+
+
+#[test]
+fn post_client_does_not_follow_redirects() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    // This listener represents the redirect destination. It must never receive
+    // the original admin POST or its body.
+    let destination_listener =
+        TcpListener::bind("127.0.0.1:0").expect("bind redirect destination");
+    destination_listener
+        .set_nonblocking(true)
+        .expect("make destination listener nonblocking");
+    let destination_url = format!(
+        "http://{}",
+        destination_listener.local_addr().expect("destination address")
+    );
+    let destination_hit = Arc::new(AtomicBool::new(false));
+    let destination_hit_thread = Arc::clone(&destination_hit);
+    let destination_thread = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            match destination_listener.accept() {
+                Ok((mut stream, _)) => {
+                    destination_hit_thread.store(true, Ordering::SeqCst);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\n{}",
+                    );
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // The first server issues a redirect to the destination listener.
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect server");
+    let redirect_url = format!(
+        "http://{}",
+        redirect_listener.local_addr().expect("redirect server address")
+    );
+    let destination = destination_url.clone();
+    let redirect_thread = thread::spawn(move || {
+        let (mut stream, _) = redirect_listener.accept().expect("accept original request");
+        let mut request = [0u8; 2048];
+        let _ = stream.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 302 Found\\r\\nLocation: {destination}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("send redirect response");
+    });
+
+    let client = Client::new(redirect_url, None);
+    let result = client.post_envelope::<serde_json::Value>(
+        "/v1/approvals/example/resolve",
+        &serde_json::json!({ "decision": "approve" }),
+    );
+
+    redirect_thread.join().expect("redirect server thread");
+    destination_thread.join().expect("destination server thread");
+
+    assert!(
+        result.is_err(),
+        "a 302 response must fail instead of being followed"
+    );
+    assert!(
+        !destination_hit.load(Ordering::SeqCst),
+        "the redirected admin request reached the destination server"
     );
 }
