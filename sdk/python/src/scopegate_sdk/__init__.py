@@ -423,7 +423,10 @@ class ScopeGateClient:
         try:
             return self._open(req, timeout=to, context=context)
         except urllib.error.HTTPError as e:
-            raw = e.read()
+            try:
+                raw = e.read()
+            except (OSError, http.client.HTTPException) as read_error:
+                raise ScopeGateHTTPError(e.code, e.reason, body=None, url=url) from read_error
             body: Any
             try:
                 body = json.loads(raw.decode("utf-8")) if raw else None

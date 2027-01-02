@@ -517,6 +517,26 @@ class StreamAndTlsTests(ScriptedTestCase):
         self.assertEqual(cm.exception.status, 401)
         self.assertEqual(cm.exception.body, {"fail_closed": True})
 
+    def test_stream_preserves_status_when_error_body_read_fails(self):
+        for error in (
+            ConnectionResetError("reset"),
+            http.client.IncompleteRead(b"partial"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                failed = urllib.error.HTTPError(
+                    f"{BASE}/v1/stream",
+                    401,
+                    "Unauthorized",
+                    hdrs=None,
+                    fp=BrokenBodyResponse(error),
+                )
+
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    self.run_scripted(lambda c: c.stream(), failed)
+
+                self.assertEqual(cm.exception.status, 401)
+                self.assertIsNone(cm.exception.body)
+
     def test_tls_verification_disabled_only_on_explicit_opt_out(self):
         for verify in (True, False):
             for name, call in [("request", lambda c: c.health()), ("stream", lambda c: c.stream())]:
