@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use base64::Engine as _;
 use scopegate_core::config_schema::{FileConfig, GatewaySection};
 use scopegate_core::token::{
     biscuit_adapter::BiscuitTokenEngine, Attenuation, Budget, Expiry, RevocationId, Scope,
@@ -400,16 +401,142 @@ fn is_valid_audit_key(raw: &str) -> bool {
     if is_hex {
         return true;
     }
-    if !trimmed.len().is_multiple_of(4) {
-        return false;
+    base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .is_ok()
+}
+
+fn env_nonblank(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn validate_doctor_admin_credentials(gateway: &GatewaySection, problems: &mut Vec<String>) {
+    // SCOPEGATE_ADMIN_TOKEN overrides admin_token_sha256 while preserving any
+    // labeled [[gateway.admin_credentials]] (matching gateway/src/config.rs).
+    let mut single_admin_hash = env_nonblank("SCOPEGATE_ADMIN_TOKEN")
+        .map(|v| hex::encode(sha2::Sha256::digest(v.as_bytes())));
+    if single_admin_hash.is_none() {
+        if let Some(raw) = gateway.admin_token_sha256.as_deref() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                    problems
+                        .push("invalid admin_token_sha256: expected 64 hex characters".to_string());
+                } else {
+                    single_admin_hash = Some(trimmed.to_ascii_lowercase());
+                }
+            }
+        }
     }
-    let bytes = trimmed.as_bytes();
-    let pad = bytes.iter().rev().take(2).filter(|&&b| b == b'=').count();
-    let data_len = bytes.len() - pad;
-    bytes[..data_len]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
-        && bytes[data_len..].iter().all(|&b| b == b'=')
+
+    let mut creds_valid = false;
+    if let Some(creds) = gateway.admin_credentials.as_ref() {
+        if !creds.is_empty() {
+            let mut seen_labels = std::collections::BTreeSet::new();
+            let mut seen_digests = std::collections::BTreeSet::new();
+            creds_valid = true;
+            for cred in creds {
+                let label = cred.label.trim();
+                if label.is_empty() || label.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    problems.push(
+                        "invalid admin credential label: must be non-empty without whitespace/control"
+                            .to_string(),
+                    );
+                    creds_valid = false;
+                }
+                let hash = cred.token_sha256.trim();
+                if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                    problems.push(format!(
+                        "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
+                    ));
+                    creds_valid = false;
+                }
+                if !seen_labels.insert(label.to_ascii_lowercase()) {
+                    problems.push(format!("duplicate admin credential label '{label}'"));
+                    creds_valid = false;
+                }
+                if !seen_digests.insert(hash.to_ascii_lowercase()) {
+                    problems.push(format!(
+                        "duplicate admin token_sha256 for credential '{label}': distinct labels must not share a token"
+                    ));
+                    creds_valid = false;
+                }
+            }
+            if let Some(ref single_hash) = single_admin_hash {
+                if seen_labels.contains("admin") {
+                    problems.push(
+                        "conflicting admin credential label 'admin': cannot combine labeled credential 'admin' with admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN"
+                            .to_string(),
+                    );
+                    creds_valid = false;
+                }
+                if seen_digests.contains(single_hash) {
+                    problems.push(
+                        "conflicting admin credential token_sha256: admin_token_sha256 / SCOPEGATE_ADMIN_TOKEN matches a labeled credential in [[gateway.admin_credentials]]"
+                            .to_string(),
+                    );
+                    creds_valid = false;
+                }
+            }
+        }
+    }
+
+    if single_admin_hash.is_none() && !creds_valid {
+        problems
+            .push("admin_token_sha256 not set: /v1/* admin plane is unauthenticated".to_string());
+    }
+}
+
+fn validate_doctor_audit(gateway: &GatewaySection, problems: &mut Vec<String>) {
+    // Gateway decodes any non-blank file audit_key during config build before env overrides.
+    let file_key_valid = match gateway
+        .audit_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        Some(k) => {
+            if is_valid_audit_key(k) {
+                true
+            } else {
+                problems.push("invalid audit_key: expected hex or valid base64".to_string());
+                false
+            }
+        }
+        None => false,
+    };
+
+    // Apply non-blank GATEWAY_AUDIT_ALGORITHM override before normalizing (trim/lowercase, blank -> sha256).
+    let audit_algo = env_nonblank("GATEWAY_AUDIT_ALGORITHM")
+        .or_else(|| gateway.audit_algorithm.clone())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    match audit_algo.as_deref().unwrap_or("sha256") {
+        "sha256" => {}
+        "fnv1a64" => {
+            problems.push("audit_algorithm=fnv1a64: non-cryptographic hash chain".to_string());
+        }
+        "hmac-sha256" => {
+            let env_key_valid = env_nonblank("GATEWAY_AUDIT_KEY")
+                .map(|v| is_valid_audit_key(&v))
+                .unwrap_or(false);
+            if !env_key_valid && !file_key_valid {
+                problems.push(
+                    "audit_algorithm=\"hmac-sha256\" requires non-empty valid audit_key"
+                        .to_string(),
+                );
+            }
+        }
+        other => {
+            problems.push(format!(
+                "unsupported audit_algorithm {other:?}; expected sha256, fnv1a64, or hmac-sha256"
+            ));
+        }
+    }
 }
 
 /// Validate config using the gateway's own schema and fail nonzero on unsafe settings.
@@ -435,61 +562,7 @@ pub fn doctor(config: &str) -> Result<(), String> {
             "require_token_scope_for_action=false: tokens not required for calls".to_string(),
         );
     }
-    // Admin token must be configured via env or file; when SCOPEGATE_ADMIN_TOKEN
-    // is set, it overrides and clears file credentials before validation.
-    let env_admin_token_set = std::env::var("SCOPEGATE_ADMIN_TOKEN")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    let mut admin_token_set = env_admin_token_set;
-    if !env_admin_token_set {
-        if let Some(raw) = gateway.admin_token_sha256.as_deref() {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                    problems
-                        .push("invalid admin_token_sha256: expected 64 hex characters".to_string());
-                } else {
-                    admin_token_set = true;
-                }
-            }
-        }
-        if let Some(creds) = gateway.admin_credentials.as_ref() {
-            if !creds.is_empty() {
-                let mut seen = std::collections::BTreeSet::new();
-                let mut creds_valid = true;
-                for cred in creds {
-                    let label = cred.label.trim();
-                    if label.is_empty()
-                        || label.chars().any(|c| c.is_control() || c.is_whitespace())
-                    {
-                        problems.push(
-                            "invalid admin credential label: must be non-empty without whitespace/control"
-                                .to_string(),
-                        );
-                        creds_valid = false;
-                    }
-                    let hash = cred.token_sha256.trim();
-                    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                        problems.push(format!(
-                            "invalid admin token_sha256 for credential '{label}': expected 64 hex characters"
-                        ));
-                        creds_valid = false;
-                    }
-                    if !seen.insert(label.to_ascii_lowercase()) {
-                        problems.push(format!("duplicate admin credential label '{label}'"));
-                        creds_valid = false;
-                    }
-                }
-                if creds_valid {
-                    admin_token_set = true;
-                }
-            }
-        }
-    }
-    if !admin_token_set {
-        problems
-            .push("admin_token_sha256 not set: /v1/* admin plane is unauthenticated".to_string());
-    }
+    validate_doctor_admin_credentials(&gateway, &mut problems);
     // Bind address must be loopback.
     if let Some(addr) = gateway.listen_addr.as_deref() {
         if !is_loopback_addr(addr) {
@@ -506,53 +579,17 @@ pub fn doctor(config: &str) -> Result<(), String> {
             ));
         }
     }
-    // Audit algorithm: normalize (trim/lowercase, blank -> unset/sha256).
-    let audit_algo = gateway
-        .audit_algorithm
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    match audit_algo.as_deref().unwrap_or("sha256") {
-        "sha256" => {}
-        "fnv1a64" => {
-            problems.push("audit_algorithm=fnv1a64: non-cryptographic hash chain".to_string());
-        }
-        "hmac-sha256" => {
-            let env_key_valid = std::env::var("GATEWAY_AUDIT_KEY")
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .map(|v| is_valid_audit_key(&v))
-                .unwrap_or(false);
-            let file_key_valid = gateway
-                .audit_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .map(is_valid_audit_key)
-                .unwrap_or(false);
-            if !env_key_valid && !file_key_valid {
-                problems.push(
-                    "audit_algorithm=\"hmac-sha256\" requires non-empty valid audit_key"
-                        .to_string(),
-                );
-            }
-        }
-        other => {
-            problems.push(format!(
-                "unsupported audit_algorithm {other:?}; expected sha256, fnv1a64, or hmac-sha256"
-            ));
-        }
-    }
-    // Cedar policy options are mutually exclusive (blank values count as unset).
-    let has_cedar_inline = gateway
-        .cedar_policy
+    validate_doctor_audit(&gateway, &mut problems);
+    // Cedar policy options are mutually exclusive (blank values count as unset; non-blank env overrides file).
+    let cedar_inline =
+        env_nonblank("GATEWAY_CEDAR_POLICY").or_else(|| gateway.cedar_policy.clone());
+    let cedar_path =
+        env_nonblank("GATEWAY_CEDAR_POLICY_PATH").or_else(|| gateway.cedar_policy_path.clone());
+    let has_cedar_inline = cedar_inline
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
-    let has_cedar_path = gateway
-        .cedar_policy_path
+    let has_cedar_path = cedar_path
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
@@ -566,7 +603,11 @@ pub fn doctor(config: &str) -> Result<(), String> {
     if gateway.max_body_bytes == Some(0) {
         problems.push("max_body_bytes must be greater than 0".to_string());
     }
-    if gateway.max_concurrent_requests == Some(0) {
+    // Parsable GATEWAY_MAX_CONCURRENT_REQUESTS overrides file; unparsable values are ignored.
+    let max_concurrent = env_nonblank("GATEWAY_MAX_CONCURRENT_REQUESTS")
+        .and_then(|v| v.parse::<usize>().ok())
+        .or(gateway.max_concurrent_requests);
+    if max_concurrent == Some(0) {
         problems.push("max_concurrent_requests must be greater than 0".to_string());
     }
 
