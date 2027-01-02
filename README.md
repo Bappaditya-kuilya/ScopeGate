@@ -1,4 +1,9 @@
-# ScopeGate
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
+    <img src="assets/brand/banner-light.svg" alt="ScopeGate — Least-privilege MCP gateway for AI agents">
+  </picture>
+</h1>
 
 Least-privilege MCP gateway for AI agents (Rust workspace). **Pre-beta preview: `v0.5.0-beta.1` is published as a prerelease tag (binaries, SBOMs, provenance attestations, multi-arch container images). Not production-ready and no security or release sign-off.**
 
@@ -88,7 +93,7 @@ Mounts `docker/scopegate.toml` read-only. Beyond the built-in starter pack (`ini
 - `dashboard/` — Vite + React + TypeScript preview dashboard with mock fallback and CSP headers
 - `sdk/python` / `sdk/ts` — thin preview HTTP/MCP clients
 - `docker/` — distroless gateway image, nginx-unprivileged dashboard image, loopback-bound preview Compose
-- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy, YAML scopes, gateway config) run via `scripts/fuzz_smoke.sh`
+- `fuzz/` — parser fuzz targets (JSON-RPC, token, policy, YAML scopes, gateway config, Redis RESP) run via `scripts/fuzz_smoke.sh`
 - `bench/` — pytest attack bench, managed live-gateway matrix, and recorded loopback load baseline
 
 ## Local checks
@@ -115,7 +120,7 @@ python3 -m pytest bench -q          # unconfigured baseline: 39 passed, 9 xfaile
 ./bench/ci_artifacts.sh matrix     # expected next matrix: baseline/enforce 48 passed, 0 xfailed; dryrun 46 passed, 2 xfailed (not yet verified)
 ```
 
-Fuzz smoke (five parser targets, short smoke run — not a long fuzz campaign):
+Fuzz smoke (six parser targets, short smoke run — not a long fuzz campaign):
 
 ```bash
 bash scripts/fuzz_smoke.sh

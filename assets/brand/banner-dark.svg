@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFC531"/>
+      <stop offset="0.5" stop-color="#FF7A18"/>
+      <stop offset="1" stop-color="#E8470A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FF7A18" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FF7A18" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="640" fill="#0B0D10"/>
+  <circle cx="300" cy="320" r="330" fill="url(#glow)"/>
+  <g transform="translate(140 190) scale(2.6)">
+    <path d="M 69.3 27.0 A 30 30 0 1 0 69.3 73.0" fill="none" stroke="url(#g)" stroke-width="11" stroke-linecap="round"/>
+    <rect x="52" y="46" width="36" height="8" rx="4" fill="url(#g)"/>
+  </g>
+  <text x="470" y="318" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-size="92" font-weight="700" fill="#FFFFFF" letter-spacing="-1">Scope<tspan fill="#FFB020">Gate</tspan></text>
+  <text x="474" y="372" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-size="28" fill="#9AA0A6">Least-privilege MCP gateway for AI agents</text>
+  <rect x="474" y="404" width="96" height="4" rx="2" fill="#FF7A18"/>
+</svg>
