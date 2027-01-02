@@ -1,7 +1,7 @@
 //! Configuration loading from `scopegate.toml`/env with fail-closed defaults.
 
 use base64::Engine as _;
-use mcp_pool::{UpstreamConfig, UpstreamServerConfig};
+use mcp_pool::{TransportSpec, UpstreamConfig, UpstreamServerConfig};
 use scopegate_core::config_schema::{FileConfig, McpUpstreamSection};
 use scopegate_core::policy::{PolicyDecision, Rule};
 use scopegate_core::rate_limit::Limits;
@@ -357,9 +357,6 @@ fn upstream_from_section(sec: &McpUpstreamSection) -> Option<McpUpstreamConfig> 
     if let Some(v) = &sec.program {
         map.insert("program".into(), v.clone());
     }
-    if !sec.args.is_empty() {
-        map.insert("args".into(), sec.args.join(","));
-    }
     if let Some(v) = &sec.cwd {
         map.insert("cwd".into(), v.clone());
     }
@@ -372,7 +369,11 @@ fn upstream_from_section(sec: &McpUpstreamSection) -> Option<McpUpstreamConfig> 
     for (k, v) in &sec.headers {
         map.insert(format!("header.{k}"), v.clone());
     }
-    let server = UpstreamServerConfig::from_config_map(&sec.id, &map).ok()?;
+    let mut server = UpstreamServerConfig::from_config_map(&sec.id, &map).ok()?;
+    if let TransportSpec::Stdio(stdio) = &mut server.transport_spec {
+        // TOML already separates arguments. The map's CSV parser would split and trim them.
+        stdio.args.clone_from(&sec.args);
+    }
     let mut pool = UpstreamConfig::default();
     if let Some(v) = sec.max_leases {
         pool.max_leases = v.max(1);
@@ -1246,6 +1247,22 @@ use_approval_store = true
         // Durable defaults still enable other live-proof hooks when unspecified.
         assert!(cfg.runtime_hooks.persist_audit_events);
         assert!(cfg.runtime_hooks.sync_revocations_from_store);
+    }
+
+    #[test]
+    fn preserves_stdio_upstream_args_from_toml() {
+        let cfg = parse_gateway_config(
+            r#"
+[[mcp_upstream]]
+id = "demo"
+program = "demo-server"
+args = ["--opt=a,b", "", "x", " padded "]
+"#,
+        );
+        let TransportSpec::Stdio(stdio) = &cfg.mcp_upstreams[0].server.transport_spec else {
+            panic!("expected a stdio upstream");
+        };
+        assert_eq!(stdio.args, ["--opt=a,b", "", "x", " padded "]);
     }
 
     #[test]
