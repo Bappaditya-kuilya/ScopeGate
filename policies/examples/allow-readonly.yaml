@@ -12,7 +12,6 @@ description: Illustrative policy granting read/list-style access while denying m
 
 subjects:
   - id: example-agent
-    roles: ["reader"]
     # principals/tokens: planned (Biscuit-bound identity)
 
 tools:
