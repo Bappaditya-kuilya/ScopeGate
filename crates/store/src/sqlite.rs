@@ -170,6 +170,111 @@ impl Store for SqliteStore {
         }
     }
 
+    /// Check for an existing (tool, args_digest) and append inside one
+    /// BEGIN IMMEDIATE transaction, which serializes writers.
+    async fn append_audit_event_unless_present(
+        &self,
+        event: AuditEvent,
+        tool: &str,
+        args_digest: &str,
+    ) -> StoreResult<Option<AuditEvent>> {
+        #[cfg(feature = "sqlite-sqlx")]
+        {
+            event.validate_for_append()?;
+            let pool = self.pool()?;
+            let mut conn = pool
+                .acquire()
+                .await
+                .map_err(|e| map_durable_error("sqlite acquire audit append", e))?;
+            sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| map_durable_error("sqlite begin audit append", e))?;
+            let existing = match sqlx::query(
+                "SELECT 1 FROM audit_events WHERE tool = ?1 AND args_digest = ?2 LIMIT 1",
+            )
+            .bind(tool)
+            .bind(args_digest)
+            .fetch_optional(&mut *conn)
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    return Err(map_durable_error("sqlite lookup audit event", e));
+                }
+            };
+            if existing.is_some() {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Ok(None);
+            }
+            let head =
+                match sqlx::query("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+                    .fetch_optional(&mut *conn)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                        return Err(map_durable_error("sqlite read audit head", e));
+                    }
+                };
+            let (next_seq, prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
+                let seq: i64 = match r.try_get("seq") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                        return Err(StoreError::Invalid(e.to_string()));
+                    }
+                };
+                let h: Option<Vec<u8>> = r.try_get("hash").ok();
+                (seq + 1, h)
+            } else {
+                (1, None)
+            };
+            let event = match crate::AuditAppendPlan::for_tail(event, prev_hash.clone())
+                .materialize(next_seq, prev_hash)
+            {
+                Ok(ev) => ev,
+                Err(e) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    return Err(e);
+                }
+            };
+            let ins = sqlx::query(
+                "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )
+            .bind(event.seq)
+            .bind(&event.ts)
+            .bind(&event.task_id)
+            .bind(&event.tool)
+            .bind(&event.decision)
+            .bind(&event.reason)
+            .bind(&event.args_digest)
+            .bind(&event.result_digest)
+            .bind(&event.prev_hash)
+            .bind(&event.hash)
+            .bind(&event.signature)
+            .execute(&mut *conn)
+            .await;
+            if let Err(e) = ins {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(map_durable_error("sqlite insert audit event", e));
+            }
+            if let Err(e) = sqlx::query("COMMIT").execute(&mut *conn).await {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(map_durable_error("sqlite commit audit append", e));
+            }
+            Ok(Some(event))
+        }
+        #[cfg(not(feature = "sqlite-sqlx"))]
+        {
+            let _ = (event, tool, args_digest);
+            Err(self.durable_unavailable("sqlite append_audit_event_unless_present"))
+        }
+    }
+
     /// Batch override: one `BEGIN IMMEDIATE` transaction around all inserts, head
     /// read once, consecutive seqs, single commit. All-or-nothing per batch.
     async fn append_audit_events(&self, events: &[AuditEvent]) -> StoreResult<Vec<AuditEvent>> {
@@ -622,6 +727,45 @@ impl Store for SqliteStore {
         {
             let _ = task;
             Err(self.durable_unavailable("sqlite upsert_task"))
+        }
+    }
+
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        #[cfg(feature = "sqlite-sqlx")]
+        {
+            if task.id.is_empty() {
+                return Err(StoreError::Invalid("task id required".into()));
+            }
+            let pool = self.pool()?;
+            let res = sqlx::query(
+                "INSERT INTO tasks (id, parent_id, token_id, scopes, budget, expires_at, revoked, revocation_reason, taint_snapshot_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&task.id)
+            .bind(&task.parent_id)
+            .bind(&task.token_id)
+            .bind(&task.scopes)
+            .bind(task.budget)
+            .bind(&task.expires_at)
+            .bind(if task.revoked { 1_i64 } else { 0_i64 })
+            .bind(&task.revocation_reason)
+            .bind(&task.taint_snapshot_id)
+            .execute(pool)
+            .await
+            .map_err(|e| map_durable_error("sqlite create_task_if_absent", e))?;
+            if res.rows_affected() == 0 {
+                return Err(StoreError::Conflict(format!(
+                    "task '{}' already exists",
+                    task.id
+                )));
+            }
+            return Ok(task);
+        }
+        #[cfg(not(feature = "sqlite-sqlx"))]
+        {
+            let _ = task;
+            Err(self.durable_unavailable("sqlite create_task_if_absent"))
         }
     }
 
@@ -1346,6 +1490,44 @@ mod tests {
         s.connect().await.unwrap();
         s.migrate().await.unwrap();
         s
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sqlite_concurrent_unless_present_appends_once() {
+        let store = std::sync::Arc::new(setup("audit_unless_present").await);
+        let mut tasks = Vec::new();
+        for i in 0..12 {
+            let store = store.clone();
+            tasks.push(tokio::spawn(async move {
+                let event = AuditEvent {
+                    ts: format!("{i}"),
+                    task_id: Some("task-a".into()),
+                    tool: Some("approval.resolve".into()),
+                    decision: "approved".into(),
+                    args_digest: Some("approval_id=a1;principal=admin".into()),
+                    ..Default::default()
+                };
+                store
+                    .append_audit_event_unless_present(
+                        event,
+                        "approval.resolve",
+                        "approval_id=a1;principal=admin",
+                    )
+                    .await
+                    .unwrap()
+                    .is_some()
+            }));
+        }
+        let mut inserted = 0;
+        for task in tasks {
+            if task.await.unwrap() {
+                inserted += 1;
+            }
+        }
+        assert_eq!(inserted, 1);
+        let events = store.query_audit(AuditQuery::default()).await.unwrap();
+        assert_eq!(events.len(), 1);
     }
 
     #[cfg(feature = "sqlite-sqlx")]
@@ -2441,6 +2623,68 @@ mod tests {
         assert_eq!(loaded.snapshot_json, rec.snapshot_json);
         assert_eq!(loaded.updated_at, rec.updated_at);
         assert_eq!(loaded.version, 1);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path}-shm"));
+        let _ = std::fs::remove_file(format!("{path}-wal"));
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[tokio::test]
+    async fn sqlite_create_task_if_absent_rejects_duplicate_and_preserves_existing() {
+        let path = format!(
+            "/tmp/opencode/store-task-if-absent-{}.db",
+            std::process::id()
+        );
+        let url = format!("sqlite://{path}?mode=rwc");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path}-shm"));
+        let _ = std::fs::remove_file(format!("{path}-wal"));
+
+        let mut store = SqliteStore::new(StoreConfig {
+            backend: BackendKind::SqliteWal,
+            database_url: url,
+            fail_closed_on_audit_error: true,
+        })
+        .unwrap();
+        store.connect().await.unwrap();
+        store.migrate().await.unwrap();
+
+        let initial = TaskRecord {
+            id: "t-atomic".into(),
+            token_id: "tok-1".into(),
+            scopes: r#"["tool.invoke"]"#.into(),
+            budget: 5,
+            expires_at: "100".into(),
+            revoked: true,
+            revocation_reason: Some("revoked-in-sqlite".into()),
+            ..Default::default()
+        };
+        store.create_task_if_absent(initial.clone()).await.unwrap();
+
+        let err = store
+            .create_task_if_absent(TaskRecord {
+                id: "t-atomic".into(),
+                token_id: "tok-2".into(),
+                scopes: r#"["tool.admin"]"#.into(),
+                budget: 99,
+                expires_at: "999".into(),
+                revoked: false,
+                revocation_reason: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Conflict(_)));
+
+        let stored = store.get_task("t-atomic").await.unwrap().unwrap();
+        assert!(stored.revoked);
+        assert_eq!(
+            stored.revocation_reason.as_deref(),
+            Some("revoked-in-sqlite")
+        );
+        assert_eq!(stored.scopes, initial.scopes);
+        assert_eq!(stored.token_id, "tok-1");
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{path}-shm"));

@@ -1,5 +1,4 @@
 """Behavior tests for the Python SDK client (mocked transport, no live gateway)."""
-
 import http.client
 import io
 import json
@@ -9,13 +8,14 @@ import sys
 import unittest
 import urllib.error
 import urllib.request
+from collections import UserDict
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from scopegate_sdk import ScopeGateClient, ScopeGateError, ScopeGateHTTPError  # noqa: E402
 import scopegate_sdk as sdkmod  # noqa: E402
+from scopegate_sdk import ScopeGateClient, ScopeGateError, ScopeGateHTTPError  # noqa: E402
 
 BASE = "http://localhost:8081"
 
@@ -404,6 +404,7 @@ class AuditQueryTests(ScriptedTestCase):
             ("keyword arguments", lambda c: c.audit.query(**filters)),
             ("dict", lambda c: c.audit.query(filters)),
             ("AuditQuery", lambda c: c.audit.query(sdkmod.AuditQuery(**filters))),
+            ("UserDict", lambda c: c.audit.query(UserDict(filters))),
         ]
         for name, call in cases:
             with self.subTest(name):
@@ -516,6 +517,26 @@ class StreamAndTlsTests(ScriptedTestCase):
             self.run_scripted(lambda c: c.stream(), http_error(401, b'{"fail_closed": true}'))
         self.assertEqual(cm.exception.status, 401)
         self.assertEqual(cm.exception.body, {"fail_closed": True})
+
+    def test_stream_preserves_status_when_error_body_read_fails(self):
+        for error in (
+            ConnectionResetError("reset"),
+            http.client.IncompleteRead(b"partial"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                failed = urllib.error.HTTPError(
+                    f"{BASE}/v1/stream",
+                    401,
+                    "Unauthorized",
+                    hdrs=None,
+                    fp=BrokenBodyResponse(error),
+                )
+
+                with self.assertRaises(ScopeGateHTTPError) as cm:
+                    self.run_scripted(lambda c: c.stream(), failed)
+
+                self.assertEqual(cm.exception.status, 401)
+                self.assertIsNone(cm.exception.body)
 
     def test_tls_verification_disabled_only_on_explicit_opt_out(self):
         for verify in (True, False):
@@ -789,6 +810,28 @@ class ToolCallTests(unittest.TestCase):
             with self.assertRaises(ScopeGateError):
                 client.tools.call("echo", {}, timeout_hint=5)
         self.assertEqual(fake.requests, [])
+
+    def test_approvals_encode_slash_and_reject_empty_id(self):
+        client = ScopeGateClient(base_url=BASE)
+        fake_err = FakeOpener(response=FakeResponse({}))
+        patcher_err, _ = patched_opener(fake_err)
+        with patcher_err:
+            for call in (
+                lambda: client.approvals.get("   "),
+                lambda: client.approvals.resolve("", "approve"),
+                lambda: client.approvals.resolve("   ", "approve"),
+            ):
+                with self.assertRaisesRegex(ScopeGateError, "approval_id must be non-empty"):
+                    call()
+        self.assertEqual(fake_err.requests, [])
+
+        fake = FakeOpener(response=FakeResponse({"body": {"id": "a/b", "status": "pending"}}))
+        patcher, _ = patched_opener(fake)
+        with patcher:
+            client.approvals.get("a/b")
+            client.approvals.resolve("a/b", "approve")
+        self.assertEqual(fake.requests[0].full_url, f"{BASE}/v1/approvals/a%2Fb")
+        self.assertEqual(fake.requests[1].full_url, f"{BASE}/v1/approvals/a%2Fb/resolve")
 
 
 if __name__ == "__main__":

@@ -12,9 +12,8 @@
 //! version: 1                 # required, must be 1
 //! name: allow-readonly       # optional metadata (ignored)
 //! description: ...           # optional metadata (ignored)
-//! subjects:                  # accepted, validated, NOT compiled (see gaps)
-//!   - id: example-agent
-//!     roles: ["reader"]
+//! subjects:                  # optional; if non-empty, permits only listed `Principal::"<id>"`
+//!   - id: example-agent      # wildcards (`*`) are rejected; `roles` are rejected fail-closed
 //! tools:
 //!   allow:                   # required, at least one entry
 //!     - server: "*"          # only "*" is supported
@@ -41,8 +40,12 @@
 //!
 //! # Gaps
 //!
-//! `subjects`/`roles` and `audit` are validated but have no runtime effect yet,
-//! and only the subset above is supported (no full YAML or Cedar parity).
+//! A non-empty `subjects` list limits permits to the listed `Principal::"<id>"` values.
+//! Omitting `subjects` or setting `subjects: []` emits `permit(principal, ...)`,
+//! so any principal can perform otherwise allowed operations.
+//! Non-empty `roles` are rejected at compile time. `audit` is
+//! validated but has no runtime effect yet, and only the subset above is supported
+//! (no full YAML or Cedar parity).
 
 use std::fmt;
 
@@ -102,6 +105,7 @@ pub fn compile_yaml_scopes_to_cedar(yaml: &str) -> Result<String, YamlCompileErr
 
 #[derive(Debug, Default)]
 struct Scopes {
+    subjects: Vec<String>,
     allow_tools: Vec<String>,
     deny_tools: Vec<String>,
     allow_resources: Vec<String>,
@@ -128,15 +132,27 @@ fn render(scopes: &Scopes) -> Result<String, YamlCompileError> {
     let mut out =
         String::from("// Generated from YAML scopes. Deny-by-default; forbid overrides permit.\n");
 
-    for tool in &scopes.allow_tools {
-        let mut condition = format!("context.action_name like \"{tool}\"");
-        if let Some(resource) = resource_condition.as_ref() {
-            condition.push_str(" && ");
-            condition.push_str(resource);
+    let principals: Vec<String> = if scopes.subjects.is_empty() {
+        vec!["principal".to_string()]
+    } else {
+        scopes
+            .subjects
+            .iter()
+            .map(|id| format!("principal == Principal::\"{id}\""))
+            .collect()
+    };
+
+    for principal in &principals {
+        for tool in &scopes.allow_tools {
+            let mut condition = format!("context.action_name like \"{tool}\"");
+            if let Some(resource) = resource_condition.as_ref() {
+                condition.push_str(" && ");
+                condition.push_str(resource);
+            }
+            out.push_str(&format!("permit({principal}, action, resource)\nwhen {{ "));
+            out.push_str(&condition);
+            out.push_str(" };\n");
         }
-        out.push_str("permit(principal, action, resource)\nwhen { ");
-        out.push_str(&condition);
-        out.push_str(" };\n");
     }
 
     for tool in &scopes.deny_tools {
@@ -262,7 +278,7 @@ impl Parser {
                 if is_seq_item(&line.text) {
                     self.parse_seq(indent)
                 } else {
-                    self.parse_map(indent)
+                    self.parse_map(indent, Vec::new())
                 }
             }
             Some(line) => Err(YamlCompileError::yaml(
@@ -276,8 +292,11 @@ impl Parser {
         }
     }
 
-    fn parse_map(&mut self, indent: usize) -> Result<Yaml, YamlCompileError> {
-        let mut pairs: Vec<(String, Yaml)> = Vec::new();
+    fn parse_map(
+        &mut self,
+        indent: usize,
+        mut pairs: Vec<(String, Yaml)>,
+    ) -> Result<Yaml, YamlCompileError> {
         while let Some(line) = self.current() {
             if line.indent < indent {
                 break;
@@ -378,17 +397,12 @@ impl Parser {
                     } else {
                         parse_inline_value(&value, number)?
                     };
-                    let mut pairs = vec![(key, first_value)];
-                    if let Some(next) = self.current() {
-                        if next.indent > indent {
-                            let child_indent = next.indent;
-                            match self.parse_map(child_indent)? {
-                                Yaml::Map(more) => pairs.extend(more),
-                                _ => unreachable!("parse_map always returns a mapping"),
-                            }
-                        }
-                    }
-                    items.push(Yaml::Map(pairs));
+                    let pairs = vec![(key, first_value)];
+                    let item = match self.current() {
+                        Some(next) if next.indent > indent => self.parse_map(next.indent, pairs)?,
+                        _ => Yaml::Map(pairs),
+                    };
+                    items.push(item);
                 }
                 Err(_) => items.push(Yaml::Scalar(parse_scalar(&rest, number)?)),
             }
@@ -571,7 +585,7 @@ fn validate(document: Yaml) -> Result<Scopes, YamlCompileError> {
             "name" | "description" => {
                 as_scalar(&value, &key)?;
             }
-            "subjects" => validate_subjects(&value)?,
+            "subjects" => validate_subjects(&value, &mut scopes)?,
             "tools" => validate_tools(&value, &mut scopes)?,
             "resources" => validate_resources(&value, &mut scopes)?,
             "conditions" => validate_conditions(&value)?,
@@ -588,19 +602,30 @@ fn validate(document: Yaml) -> Result<Scopes, YamlCompileError> {
     Ok(scopes)
 }
 
-fn validate_subjects(value: &Yaml) -> Result<(), YamlCompileError> {
+fn validate_subjects(value: &Yaml, scopes: &mut Scopes) -> Result<(), YamlCompileError> {
     for (idx, item) in as_seq(value, "subjects")?.iter().enumerate() {
         let path = format!("subjects[{idx}]");
-        let mut has_id = false;
+        let mut id_val: Option<String> = None;
         for (key, value) in as_map(item, &path)? {
             match key.as_str() {
                 "id" => {
-                    as_scalar(value, &format!("{path}.id"))?;
-                    has_id = true;
+                    let id = as_scalar(value, &format!("{path}.id"))?;
+                    let checked = check_pattern(id, &format!("{path}.id"))?;
+                    if checked.contains('*') {
+                        return Err(YamlCompileError::schema(
+                            format!("{path}.id"),
+                            "wildcards (`*`) are not allowed in subject ids",
+                        ));
+                    }
+                    id_val = Some(checked);
                 }
                 "roles" => {
-                    for role in as_seq(value, &format!("{path}.roles"))? {
-                        as_scalar(role, &format!("{path}.roles"))?;
+                    let roles = as_seq(value, &format!("{path}.roles"))?;
+                    if !roles.is_empty() {
+                        return Err(YamlCompileError::schema(
+                            format!("{path}.roles"),
+                            "roles are not supported yet; omit `roles` or leave empty",
+                        ));
                     }
                 }
                 other => {
@@ -611,11 +636,14 @@ fn validate_subjects(value: &Yaml) -> Result<(), YamlCompileError> {
                 }
             }
         }
-        if !has_id {
-            return Err(YamlCompileError::schema(
-                format!("{path}.id"),
-                "missing required key",
-            ));
+        match id_val {
+            Some(id) => scopes.subjects.push(id),
+            None => {
+                return Err(YamlCompileError::schema(
+                    format!("{path}.id"),
+                    "missing required key",
+                ));
+            }
         }
     }
     Ok(())
@@ -994,5 +1022,57 @@ mod tests {
                 .decision,
             PolicyDecision::Forbid
         );
+    }
+
+    #[test]
+    fn declared_subjects_permit_only_listed_principals() {
+        let cedar = compile_yaml_scopes_to_cedar(include_str!(
+            "../../../policies/examples/allow-readonly.yaml"
+        ))
+        .expect("compile example");
+        let engine = CedarPolicyEngine::compile(&cedar).expect("cedar text compiles");
+
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("example-agent", "read_file", "docs/x"))
+                .decision,
+            PolicyDecision::Permit
+        );
+        assert_eq!(
+            engine
+                .evaluate(&PolicyRequest::new("mallory", "read_file", "docs/x"))
+                .decision,
+            PolicyDecision::Forbid
+        );
+    }
+
+    #[test]
+    fn non_empty_roles_fail_closed() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: \"1\"\nsubjects:\n  - id: a\n    roles:\n      - reader\ntools:\n  allow:\n    - read_*\n",
+        )
+        .expect_err("roles must fail closed");
+        assert!(err.to_string().contains("roles"), "{err}");
+    }
+
+    #[test]
+    fn repeated_inline_subject_id_is_rejected_at_the_duplicate_line() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: 1\nsubjects:\n  - id: alice\n    id: mallory\ntools:\n  allow:\n    - read_file\n",
+        )
+        .expect_err("a continuation cannot replace an inline subject id");
+        assert!(matches!(
+            err,
+            YamlCompileError::Yaml { line: 4, message } if message == "duplicate key `id`"
+        ));
+    }
+
+    #[test]
+    fn wildcard_in_subject_id_fails_closed() {
+        let err = compile_yaml_scopes_to_cedar(
+            "version: \"1\"\nsubjects:\n  - id: \"agent-*\"\ntools:\n  allow:\n    - read_*\n",
+        )
+        .expect_err("wildcard subject id must fail closed");
+        assert!(err.to_string().contains("subjects[0].id"), "{err}");
     }
 }

@@ -419,6 +419,57 @@ fn store_policy_allows(body: &str, principal: &str, action: &str, resource: &str
     allowed
 }
 
+fn store_policy_vetoes_dispatch(body: &str, principal: &str, action: &str, resource: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<StorePolicyBody>(body) else {
+        return true;
+    };
+    if parsed.allow_all && parsed.decision.as_deref() != Some("permit") {
+        return true;
+    }
+
+    let mut rules = parsed.rules;
+    if let Some(decision) = parsed.decision {
+        let has_rule_fields =
+            parsed.principal.is_some() || parsed.action.is_some() || parsed.resource.is_some();
+        if !parsed.allow_all || has_rule_fields {
+            rules.push(StorePolicyRule {
+                principal: parsed.principal,
+                action: parsed.action,
+                resource: parsed.resource,
+                decision,
+            });
+        }
+    }
+
+    rules
+        .iter()
+        .any(|rule| rule.matches(principal, action, resource) && rule.decision != "permit")
+}
+
+async fn store_policy_allows_dispatch(
+    state: &AppState,
+    principal: &str,
+    action: &str,
+    resource: &str,
+) -> Result<bool, String> {
+    let Some(store) = &state.store else {
+        return Ok(true);
+    };
+    let active_policy = store
+        .get_active_policy()
+        .await
+        .map_err(|e| format!("store_policy_read_failed:{e}"))?;
+    match active_policy {
+        Some(policy) => Ok(!store_policy_vetoes_dispatch(
+            &policy.body,
+            principal,
+            action,
+            resource,
+        )),
+        None => Ok(true),
+    }
+}
+
 /// Cedar is the single grant source. A store-backed active policy can veto
 /// (forbid) but never grant beyond what Cedar permits.
 async fn policy_allows_mcp(
@@ -1754,7 +1805,7 @@ pub async fn handle_mcp_request_async_with_context(
         return jsonrpc_error(id, code, msg);
     }
 
-    // Store-backed policy gate for mutating/dispatch methods (fail-closed).
+    // Evaluate the Cedar policy for this method and its current context.
     let policy_eval = {
         // The taint gate above already decided this request. Only expose taint
         // hints to policy when taint actually gates this call; exposing a benign
@@ -1812,6 +1863,63 @@ pub async fn handle_mcp_request_async_with_context(
             ),
         }
     };
+    if method == "tools/call" {
+        let store_policy_check =
+            store_policy_allows_dispatch(state, &principal, &action, &resource).await;
+        let (reason, message, preview) = match store_policy_check {
+            Ok(true) => (None, "", false),
+            Ok(false) => (
+                Some("store_policy_denied".to_string()),
+                "Denied by store policy (fail-closed)",
+                state.config.dry_run,
+            ),
+            Err(reason) => (
+                Some(reason),
+                "Store policy unavailable (fail-closed)",
+                false,
+            ),
+        };
+        if let Some(reason) = reason {
+            emit(
+                state,
+                if preview {
+                    "mcp.would_deny"
+                } else {
+                    "mcp.denied"
+                },
+                if preview {
+                    "Denied by store policy (dry-run would-deny)"
+                } else {
+                    message
+                },
+                task_id.clone(),
+            );
+            if append_mcp_audit(
+                state,
+                task_id.clone(),
+                &method,
+                if preview { "would-deny" } else { "deny" },
+                Some(reason),
+                Some(digest(&parsed.to_string())),
+                None,
+            )
+            .await
+            .is_err()
+                && state.config.fail_closed
+            {
+                emit(
+                    state,
+                    "mcp.error",
+                    "Audit append failed (fail-closed)",
+                    task_id.clone(),
+                );
+                return jsonrpc_error(id, -32000, "Audit append failed (fail-closed)");
+            }
+            if !preview {
+                return jsonrpc_error(id, -32003, message);
+            }
+        }
+    }
     let demo_forbidden_call = method == "tools/call" && tool_name == "demo.forbidden";
     // Store-backed policy can veto (forbid) but never grant beyond Cedar.
     let policy_permit = !demo_forbidden_call
@@ -3093,9 +3201,10 @@ mod tests {
         state.config = permit_all_config();
         let server_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../e2e/stdio_demo_mcp_server.py");
+        let python_command = if cfg!(windows) { "python" } else { "python3" };
         let server = mcp_pool::UpstreamServerConfig::with_stdio(
             "demo",
-            "python3",
+            python_command,
             vec![server_path.to_string_lossy().to_string()],
         );
         state.config.mcp_upstreams = vec![crate::config::McpUpstreamConfig {
@@ -3211,6 +3320,182 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn store_forbid_denies_tools_call_before_upstream_dispatch() {
+        let state = demo_stdio_state();
+        state.initialize_cedar_engine().expect("cedar engine init");
+        assert!(
+            policy_allows_mcp(&state, "anonymous", "tools/call", "demo.echo").await,
+            "Cedar must permit demo.echo before the store veto"
+        );
+        let store = state.store.as_ref().unwrap();
+        store
+        .upsert_policy(store::PolicyRecord {
+            id: "p-forbid-demo-echo".into(),
+            version: 1,
+            body: r#"{"principal":"anonymous","action":"tools/call","resource":"demo.echo","decision":"forbid"}"#.into(),
+            created_at: "0".into(),
+            active: true,
+        })
+        .await
+        .unwrap();
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":25,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"must-not-run"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert_eq!(
+            v["error"]["message"],
+            "Denied by store policy (fail-closed)"
+        );
+
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(
+            !events.iter().any(|event| {
+                event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+            }),
+            "store-forbidden call reached upstream dispatch: {events:?}"
+        );
+
+        let audit = store
+            .query_audit(store::AuditQuery {
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(audit.iter().any(|event| {
+            event.tool.as_deref() == Some("tools/call")
+                && event.decision == "deny"
+                && event
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason == "store_policy_denied")
+        }));
+    }
+
+    #[tokio::test]
+    async fn store_dispatch_policy_is_a_pure_veto_and_malformed_policy_denies() {
+        let mut state = state_with_store();
+        state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+            "anonymous",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        )]);
+        state.initialize_cedar_engine().expect("cedar engine init");
+        let store = state.store.as_ref().unwrap();
+        store
+            .upsert_policy(store::PolicyRecord {
+                id: "p-forbid-demo-echo".into(),
+                version: 1,
+                body: r#"{"principal":"anonymous","action":"tools/call","resource":"demo.echo","decision":"forbid"}"#.into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":139,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let value: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(value["result"]["structuredContent"]["ok"], true);
+
+        let mut malformed_state = state_with_store();
+        malformed_state.config = GatewayConfig::default().with_rules(vec![Rule::exact(
+            "anonymous",
+            "tools/call",
+            "gateway.health",
+            PolicyDecision::Permit,
+        )]);
+        malformed_state
+            .initialize_cedar_engine()
+            .expect("cedar engine init");
+        malformed_state
+            .store
+            .as_ref()
+            .unwrap()
+            .upsert_policy(store::PolicyRecord {
+                id: "p-malformed".into(),
+                version: 1,
+                body: "not valid JSON".into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":140,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&malformed_state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let value: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(value["error"]["code"], -32003);
+    }
+
+    #[tokio::test]
+    async fn store_permit_does_not_override_cedar_deny_on_tools_call() {
+        let mut state = state_with_store();
+        state.config = GatewayConfig::default();
+        state.initialize_cedar_engine().expect("cedar engine init");
+        let store = state.store.as_ref().unwrap();
+        store
+        .upsert_policy(store::PolicyRecord {
+            id: "p-permit-health".into(),
+            version: 1,
+            body: r#"{"principal":"anonymous","action":"tools/call","resource":"gateway.health","decision":"permit"}"#.into(),
+            created_at: "0".into(),
+            active: true,
+        })
+        .await
+        .unwrap();
+
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":26,"method":"tools/call",
+                "params":{"name":"gateway.health"}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Denied by policy"));
+    }
+
+    #[tokio::test]
     async fn parse_error_returns_jsonrpc_safe_fail_closed_response() {
         let state = state_with_store();
         let req = McpRequest {
@@ -3268,6 +3553,77 @@ mod tests {
                 "msg={msg}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn store_forbid_in_dry_run_audits_would_deny_and_dispatches_upstream() {
+        let mut state = demo_stdio_state();
+        state.config.dry_run = true;
+        state.initialize_cedar_engine().expect("cedar engine init");
+        let list = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":27,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: None,
+        };
+        let list_resp = handle_mcp_request_async(&state, list).await;
+        assert!(list_resp.ok, "{}", list_resp.payload_json);
+        let store = state.store.as_ref().unwrap();
+        store
+            .upsert_policy(store::PolicyRecord {
+                id: "p-forbid-demo-echo-dry-run".into(),
+                version: 1,
+                body: r#"{"principal":"anonymous","action":"tools/call","resource":"demo.echo","decision":"forbid"}"#.into(),
+                created_at: "0".into(),
+                active: true,
+            })
+            .await
+            .unwrap();
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":27,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"dry-run-dispatch"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(
+            v["result"]["structuredContent"]["echo"]["message"],
+            "dry-run-dispatch"
+        );
+
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(events.iter().any(|event| {
+            event["kind"] == "mcp.would_deny"
+                && event["message"] == "Denied by store policy (dry-run would-deny)"
+        }));
+        assert!(events.iter().any(|event| {
+            event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+        }));
+
+        let audit = store
+            .query_audit(store::AuditQuery {
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(audit.iter().any(|event| {
+            event.tool.as_deref() == Some("tools/call")
+                && event.decision == "would-deny"
+                && event
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason == "store_policy_denied")
+        }));
     }
 
     #[tokio::test]
@@ -4098,11 +4454,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_pin_store_read_failure_is_fail_closed() {
+    async fn store_policy_read_failure_denies_dispatch_and_pin_read_failure_denies_list() {
         #[derive(Debug)]
-        struct FailingToolPinReadStore;
+        struct FailingMcpStore {
+            audit_events: Arc<std::sync::Mutex<Vec<store::AuditEvent>>>,
+            fail_tool_pin_read: bool,
+        }
         #[async_trait::async_trait]
-        impl store::Store for FailingToolPinReadStore {
+        impl store::Store for FailingMcpStore {
             fn backend(&self) -> store::BackendKind {
                 store::BackendKind::InMemory
             }
@@ -4110,6 +4469,7 @@ mod tests {
                 &self,
                 event: store::AuditEvent,
             ) -> store::StoreResult<store::AuditEvent> {
+                self.audit_events.lock().unwrap().push(event.clone());
                 Ok(event)
             }
             async fn query_audit(
@@ -4169,7 +4529,7 @@ mod tests {
                 Ok(policy)
             }
             async fn get_active_policy(&self) -> store::StoreResult<Option<store::PolicyRecord>> {
-                Ok(None)
+                Err(store::StoreError::Unavailable("policy read boom".into()))
             }
             async fn record_revocation(
                 &self,
@@ -4200,7 +4560,11 @@ mod tests {
                 _upstream_id: &str,
                 _tool_name: &str,
             ) -> store::StoreResult<Option<store::ToolPinRecord>> {
-                Err(store::StoreError::Unavailable("pin read boom".into()))
+                if self.fail_tool_pin_read {
+                    Err(store::StoreError::Unavailable("pin read boom".into()))
+                } else {
+                    Ok(None)
+                }
             }
             async fn upsert_tool_pin(
                 &self,
@@ -4225,7 +4589,10 @@ mod tests {
             }
         }
 
-        let store: Arc<dyn store::Store> = Arc::new(FailingToolPinReadStore);
+        let store: Arc<dyn store::Store> = Arc::new(FailingMcpStore {
+            audit_events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_tool_pin_read: true,
+        });
         let mut state = AppState::fail_closed().with_store(store);
         state.config = permit_all_config();
         let req = McpRequest {
@@ -4239,6 +4606,107 @@ mod tests {
         let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
         let msg = v["error"]["message"].as_str().unwrap_or("");
         assert!(msg.contains("tool_pin_store_read_failed"), "{msg}");
+
+        let mut state = AppState::fail_closed().with_store(Arc::new(FailingMcpStore {
+            audit_events: Arc::new(std::sync::Mutex::new(Vec::new())),
+            fail_tool_pin_read: false,
+        }));
+        state.config = permit_all_config();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({"jsonrpc":"2.0","id":215,"method":"tools/list","params":{}})
+                .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.ok, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert!(v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "gateway.health"));
+
+        let mut state = demo_stdio_state();
+        state.initialize_cedar_engine().expect("cedar engine init");
+        assert!(
+            policy_allows_mcp(&state, "anonymous", "tools/call", "demo.echo").await,
+            "Cedar must permit demo.echo before the store read failure"
+        );
+        let audit_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        state.store = Some(Arc::new(FailingMcpStore {
+            audit_events: Arc::clone(&audit_events),
+            fail_tool_pin_read: false,
+        }));
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":214,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"must-not-run"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert_eq!(
+            v["error"]["message"],
+            "Store policy unavailable (fail-closed)"
+        );
+
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(
+            !events.iter().any(|event| {
+                event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+            }),
+            "store read failure reached upstream dispatch: {events:?}"
+        );
+        {
+            let audit = audit_events.lock().unwrap();
+            assert!(audit.iter().any(|event| {
+                event.tool.as_deref() == Some("tools/call")
+                    && event.decision == "deny"
+                    && event
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.starts_with("store_policy_read_failed:"))
+            }));
+        }
+
+        state.config.dry_run = true;
+        let mut rx = state.events_tx.subscribe();
+        let req = McpRequest {
+            method: String::new(),
+            payload_json: json!({
+                "jsonrpc":"2.0","id":216,"method":"tools/call",
+                "params":{"name":"demo.echo","arguments":{"message":"must-not-run"}}
+            })
+            .to_string(),
+            upstream: None,
+        };
+        let resp = handle_mcp_request_async(&state, req).await;
+        assert!(resp.fail_closed, "{}", resp.payload_json);
+        let v: Value = serde_json::from_str(&resp.payload_json).unwrap();
+        assert_eq!(v["error"]["code"], -32003);
+        assert_eq!(
+            v["error"]["message"],
+            "Store policy unavailable (fail-closed)"
+        );
+        let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| serde_json::from_str(&event).ok())
+            .collect();
+        assert!(
+            !events.iter().any(|event| {
+                event["kind"] == "mcp.upstream.dispatch" && event["message"] == "tools/call"
+            }),
+            "store read failure in dry-run reached upstream dispatch: {events:?}"
+        );
     }
 
     #[tokio::test]

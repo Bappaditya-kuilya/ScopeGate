@@ -159,6 +159,84 @@ impl Store for PostgresStore {
         Err(self.durable_unavailable("postgres append_audit_event"))
     }
 
+    /// Check for an existing (tool, args_digest) and append in one transaction
+    /// while holding the audit-tail advisory lock.
+    async fn append_audit_event_unless_present(
+        &self,
+        event: AuditEvent,
+        tool: &str,
+        args_digest: &str,
+    ) -> StoreResult<Option<AuditEvent>> {
+        #[cfg(not(feature = "postgres-sqlx"))]
+        let _ = (&event, tool, args_digest);
+        #[cfg(feature = "postgres-sqlx")]
+        {
+            event.validate_for_append()?;
+            let pool = self.pool()?;
+            let mut tx = pool
+                .begin()
+                .await
+                .map_err(|e| map_durable_error("postgres begin audit append", e))?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(AUDIT_TAIL_ADVISORY_LOCK_KEY)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_durable_error("postgres advisory lock audit tail", e))?;
+            let existing = sqlx::query(
+                "SELECT 1 FROM audit_events WHERE tool = $1 AND args_digest = $2 LIMIT 1",
+            )
+            .bind(tool)
+            .bind(args_digest)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_durable_error("postgres lookup audit event", e))?;
+            if existing.is_some() {
+                return Ok(None);
+            }
+            let head = sqlx::query("SELECT seq, hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| map_durable_error("postgres read audit head", e))?;
+            let (next_seq, prev_hash): (i64, Option<Vec<u8>>) = if let Some(r) = head {
+                let seq: i64 = r
+                    .try_get("seq")
+                    .map_err(|e| StoreError::Invalid(e.to_string()))?;
+                let h: Option<Vec<u8>> = r.try_get::<Option<Vec<u8>>, _>("hash").unwrap_or(None);
+                (seq + 1, h)
+            } else {
+                (1, None)
+            };
+            let event = crate::AuditAppendPlan::for_tail(event, prev_hash.clone())
+                .materialize(next_seq, prev_hash)?;
+            let ins = sqlx::query(
+                "INSERT INTO audit_events (seq, ts, task_id, tool, decision, reason, args_digest, result_digest, prev_hash, hash, signature)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            )
+            .bind(event.seq)
+            .bind(&event.ts)
+            .bind(&event.task_id)
+            .bind(&event.tool)
+            .bind(&event.decision)
+            .bind(&event.reason)
+            .bind(&event.args_digest)
+            .bind(&event.result_digest)
+            .bind(&event.prev_hash)
+            .bind(&event.hash)
+            .bind(&event.signature)
+            .execute(&mut *tx)
+            .await;
+            if let Err(e) = ins {
+                return Err(map_durable_error("postgres insert audit event", e));
+            }
+            tx.commit()
+                .await
+                .map_err(|e| map_durable_error("postgres commit audit append", e))?;
+            Ok(Some(event))
+        }
+        #[cfg(not(feature = "postgres-sqlx"))]
+        Err(self.durable_unavailable("postgres append_audit_event_unless_present"))
+    }
+
     /// Batch override: one transaction, one advisory lock on the tail, consecutive
     /// seqs, all-or-nothing commit. Replaces whole-table LOCK TABLE EXCLUSIVE with
     /// a narrow per-tx advisory lock so readers/other writers are not blocked.
@@ -595,6 +673,45 @@ impl Store for PostgresStore {
         {
             let _ = task;
             Err(self.durable_unavailable("postgres upsert_task"))
+        }
+    }
+
+    async fn create_task_if_absent(&self, task: TaskRecord) -> StoreResult<TaskRecord> {
+        #[cfg(feature = "postgres-sqlx")]
+        {
+            if task.id.is_empty() {
+                return Err(StoreError::Invalid("task id required".into()));
+            }
+            let pool = self.pool()?;
+            let res = sqlx::query(
+                "INSERT INTO tasks (id, parent_id, token_id, scopes, budget, expires_at, revoked, revocation_reason, taint_snapshot_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&task.id)
+            .bind(&task.parent_id)
+            .bind(&task.token_id)
+            .bind(&task.scopes)
+            .bind(task.budget)
+            .bind(&task.expires_at)
+            .bind(task.revoked)
+            .bind(&task.revocation_reason)
+            .bind(&task.taint_snapshot_id)
+            .execute(pool)
+            .await
+            .map_err(|e| map_durable_error("postgres create_task_if_absent", e))?;
+            if res.rows_affected() == 0 {
+                return Err(StoreError::Conflict(format!(
+                    "task '{}' already exists",
+                    task.id
+                )));
+            }
+            return Ok(task);
+        }
+        #[cfg(not(feature = "postgres-sqlx"))]
+        {
+            let _ = task;
+            Err(self.durable_unavailable("postgres create_task_if_absent"))
         }
     }
 
